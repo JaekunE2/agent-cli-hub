@@ -204,6 +204,7 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
     }
     document.removeEventListener('keydown', onKey);
     d.remove();
+    d.dispatchEvent(new Event('close'));
     onClose?.();
     if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
     return true;
@@ -291,10 +292,13 @@ async function switchAgyAccount(email, btn = null) {
     const doneMsg = isEnUI()
       ? (swCount ? `Switched to ${email} and resumed ${swCount} terminal(s).` : `Switched active Antigravity account to ${email} — new terminals will use it.`)
       : (swCount ? `${email} 계정으로 전환하고 기존 터미널 ${swCount}개를 이어서 재시작했습니다.` : `Antigravity 활성 계정을 ${email}로 전환했습니다. 새 터미널부터 적용됩니다.`);
-    toast(doneMsg);
+    const skipped = r.skippedTerms?.length || 0;
+    const restored = r.skippedTerms?.find(x => x.restoredId && state.sel.kind === 'term' && String(state.sel.id) === String(x.oldId));
+    toast(doneMsg + (skipped ? (isEnUI() ? ` Skipped ${skipped} terminals.` : ` 작업 중이거나 전환이 불가능한 ${skipped}개는 제외했습니다.`) : ''));
     paintBrandStatus();
     await Promise.all([refreshOverview(), refreshUsage(true)]);
-    if (replaced) select({ kind: 'term', id: replaced.newId });
+    if (restored) select({kind:'term',id:restored.restoredId});
+    else if (replaced) select({ kind: 'term', id: replaced.newId });
     return true;
   } catch (err) {
     toast(err.message, 6000, 'danger');
@@ -663,7 +667,8 @@ function codexAnswerTokensHTML(groups, turn, open) {
 async function refreshCodexTokenCards() {
   try { state.codexTokenGroups = (await api('/api/codex/tokens?week', { requireOk: true })).groups || []; }
   catch { state.codexTokenGroups = []; }
-  if (state.sel.kind === 'usage') paintUsage();
+  // Only legacy cards render this response. Keep pending clicks on the ring view intact.
+  if (state.sel.kind === 'usage' && state.usageLegacyGrid) paintUsage();
 }
 
 function codexTokenCardHTML(account) {
@@ -908,12 +913,25 @@ function shortMonthDay(iso) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+// The underlying stroke retains the exact percentage, including fractional limits.
+function ringDigits(r, count) {
+  const x=[], y=[];
+  for(let i=0;i<count;i++){
+    const a=2*Math.PI*(i+.5)/count;
+    x.push((50+r*Math.sin(a)).toFixed(1));
+    y.push((50-r*Math.cos(a)+2.6).toFixed(1));
+  }
+  const digits='0181080100'.repeat(Math.ceil(count/10)).slice(0,count);
+  return `<text class="ax-dial" transform="rotate(90 50 50)" text-anchor="middle" x="${x.join(' ')}" y="${y.join(' ')}">${digits}</text>`;
+}
+const usageDigits = {43:ringDigits(43,44),33:ringDigits(33,34)};
+
 function ringArc(r, pct, cls) {
   const c = +(2 * Math.PI * r).toFixed(2);
   const clamped = Math.max(0, Math.min(100, pct));
   const offset = +(c * (1 - clamped / 100)).toFixed(2);
   return `<circle class="uring-track" cx="50" cy="50" r="${r}" />
-    <circle class="uring-fill ${cls}" cx="50" cy="50" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${offset}" />`;
+    <circle class="uring-fill ${cls}" cx="50" cy="50" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${offset}" />${usageDigits[r] || ''}`;
 }
 
 function dedupeUsageAccounts(accounts) {
@@ -946,21 +964,21 @@ function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, e
   const ringTone = used => limitLow(used) ? 'bad' : used >= 75 ? 'warn' : (tone || 'ok');
   const mainLabel = outerRem == null ? '5시간 남음' : hasInner ? '주간 남음' : '남음';
   const outerLine = statusText || (outerRem != null
-    ? `${tone === 'cursor' ? '잔여' : '주'} ${outerRem}%${outerReset ? ` · ${outerReset}` : ''}`
-    : '한도 수치 없음');
-  const innerLine = hasInner
-    ? `5h ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 주의' : ''}`
+    ? `${tone === 'cursor' ? '잔여' : '주간'} ${outerRem}%${outerReset ? ` · ${outerReset}` : ''}`
+    : hasInner ? '주간 정보 없음' : '한도 수치 없음');
+  const innerLine = hasInner && (outerRem != null || limitLow(innerUsed))
+    ? `5시간 ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 주의' : ''}`
     : (extraLabel || '');
   const action = cardId == null ? '' : `data-usage-card="${esc(cardId)}" role="button" tabindex="0" aria-pressed="${!!selected}" title="${esc(title)} 상세 보기"`;
   return `<div class="uring-item${low ? ' tight' : ''}${selected ? ' selected' : ''}" ${action}>
     <span class="uring-title">${esc(title)}</span>
-    <span class="uring-svg-wrap">
+    <span class="uring-svg-wrap"${mainRem == null ? ' data-unavailable' : ''}>
       <svg viewBox="0 0 100 100" aria-hidden="true">
         ${mainRem != null ? ringArc(43, mainRem, ringTone(outerRem != null ? outerUsed : innerUsed)) : '<circle class="uring-track" cx="50" cy="50" r="43" />'}
         ${hasInner && outerRem != null ? ringArc(33, innerRem, `${ringTone(innerUsed)} inner`) : ''}
       </svg>
       <span class="uring-center">
-        <strong class="${low ? 'bad' : ''}">${mainRem != null ? `${mainRem}%` : statusText === '미연결' ? '—' : '유효'}</strong>
+        <strong class="${low ? 'bad' : ''}">${mainRem != null ? `${mainRem}%` : '—'}</strong>
         <small>${mainRem != null ? mainLabel : (statusText === '미연결' ? '로그인' : '상태')}</small>
       </span>
     </span>
@@ -1053,7 +1071,7 @@ function usageOverviewRingsHTML(allAccs, swapAccs, generatedAt, filter, showFall
     <div class="uring-head">
       <div>
         <h2>AI 사용량 요약</h2>
-        <p class="ums">${stamp ? `${esc(stamp)} 업데이트 · ` : ''}외곽 주간 · 내부 5시간 (잔여량 기준 · 클릭 시 상세 보기)</p>
+        <p class="ums">${stamp ? `${esc(stamp)} 업데이트 · ` : ''}잔여량 · 계정 선택 시 상세 보기</p>
       </div>
       <button type="button" class="ghost icon-btn btn-sm" id="uRingRefresh" aria-label="사용량 새로고침" title="사용량 새로고침" ${state.usageLoading ? 'disabled' : ''}>${ICO.refresh}</button>
     </div>
@@ -1149,7 +1167,18 @@ function paintUsage() {
     </select>
   </div>`;
 
-  const cards = filtered.map((a) => {
+  function compareUsage(a, b, worst, label) {
+    if (us === 'name') return String(label(a)).localeCompare(String(label(b)), 'ko');
+    const wa=worst(a), wb=worst(b);
+    if (wa == null || wb == null) return Number(wa == null) - Number(wb == null);
+    return us === 'headroom-asc' ? wb - wa : wa - wb;
+  }
+  if (!state.usageLegacyGrid) {
+    filtered.sort((a,b)=>compareUsage(a,b,usageWorstOf,shortLabel));
+    const agyName = a => a.name || a.email || 'Antigravity';
+    shownSwapAgy.sort((a,b)=>compareUsage(a,b,swapWorstOf,agyName));
+  }
+  const cards = !state.usageLegacyGrid ? [] : filtered.map((a) => {
     const worst = usageWorstOf(a);
     const rem = worst != null ? usageLeft(worst) : null;
     const soon = a.ok && (a.meters || []).some((m) => /주간|weekly/i.test(m.name || '') && (isResetTodayIso(m.resetsAt) || isResetTodayText(m.detail)));
@@ -1174,29 +1203,16 @@ function paintUsage() {
       <div class="ucard-foot"><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(resetHint)}</span><span class="ico">${ICO.chevRight}</span></div>
     </div>` };
   });
-  for (const sa of shownSwapAgy) {
+  for (const sa of state.usageLegacyGrid ? shownSwapAgy : []) {
     const sw = swapWorstOf(sa);
     cards.push({ attention: !!sa.error || limitLow(sw), worst: sw, label: String(sa.name || sa.email || 'Antigravity'), html: agyCardHTML(sa) });
   }
-  if (showFallbackAgy) {
+  if (state.usageLegacyGrid && showFallbackAgy) {
     cards.push({ attention: !!state.agyError || limitLow(agyWorst), worst: agyWorst, label: 'Antigravity', html: agyCardHTML() });
   }
   cards.sort((a, b) => {
     if (a.attention!==b.attention) return a.attention ? -1 : 1;
-    const wa = a.worst, wb = b.worst;
-    if (us === 'headroom-desc') {
-      if (wa == null && wb == null) return 0;
-      if (wa == null) return 1;
-      if (wb == null) return -1;
-      return wa - wb;
-    }
-    if (us === 'headroom-asc') {
-      if (wa == null && wb == null) return 0;
-      if (wa == null) return 1;
-      if (wb == null) return -1;
-      return wb - wa;
-    }
-    return a.label.localeCompare(b.label, 'ko');
+    return compareUsage(a,b,card=>card.worst,card=>card.label);
   });
   const notice = u.stale ? `<p role="status" class="usage-stale">대시보드 조회 실패 · 마지막 성공 ${esc(usageStamp(u.generatedAt))}
     <button class="btn-sm" data-usage-retry ${state.usageLoading?'disabled':''}>다시 확인</button></p>` : '';
@@ -1218,7 +1234,8 @@ function paintUsage() {
   if (filter) {
     const buttons = [...filter.nextElementSibling.querySelectorAll('[data-ufilt]')];
     for (const button of buttons) {
-      filter.add(new Option(button.textContent.trim(), button.dataset.ufilt, false, button.dataset.ufilt === uf));
+      const label = button.dataset.ufilt === 'tight' ? `10% 이하 ${counts.tight}` : button.textContent.trim();
+      filter.add(new Option(label, button.dataset.ufilt, false, button.dataset.ufilt === uf));
     }
     filter.onchange = () => buttons[filter.selectedIndex]?.click();
   }

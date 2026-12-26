@@ -58,6 +58,33 @@ test('보조 작업 전용 취소와 재시작 기록, 세션 교체 방지',asy
   await pending
   assert.equal((await history()).cancelled,true)
   assert.equal(term.exited,null)
+  assert.equal(term.meta?.queuedChat,undefined)
+  hub.codexLaunch=()=>({cmd:process.execPath,args:['-e','process.stdin.resume();console.log("independent result")']})
+  hub.agentOf=()=>'agy'
+  hub.ptyPost=async()=>({ok:true})
+  const retry={...data,callId:'dc-coop-retry',reviewWithMain:true}
+  const done=await run(base,retry)
+  assert.equal(done.mainReview,'queued')
+  assert.equal(term.meta.queuedChat[0].review.agent,'agy')
+  assert.match(term.meta.queuedChat[0].text,/independent result/)
+  assert.equal((await run(base,retry)).code,409)
+  assert.equal(term.meta.queuedChat.length,1)
+  const entries=(await run('/api/transcript/direct-calls?termId=1')).directCalls
+  assert.equal(entries.find(e=>e.id===retry.callId).mainReview,'queued')
+
+  let ack
+  const endpoint=new URL(base,'http://localhost')
+  const work=routes.handleSessionRoutes(base,endpoint,{method:'POST'}, {},
+    async()=>({...data,callId:'dc-coop-remote',transport:'socket',stream:true}),
+    (_,code,value)=>{assert(!ack);ack={code,...value}},()=>true)
+  for(let i=0;i<100&&!ack;i++)await new Promise(r=>setTimeout(r,5))
+  assert.equal(ack.code,202)
+  assert.equal(ack.transport,'socket')
+  await work
+  const completed=await run(base+'/status?jobId='+ack.jobId)
+  assert.equal(completed.status,'done')
+  assert.match(completed.reply,/independent result/)
+  assert.equal(term.meta.queuedChat.length,1)
 })
 
 test('협업은 내부 인증으로만 요청하고 세션 및 AI 정책 검사를 유지한다',async t=>{

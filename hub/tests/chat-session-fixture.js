@@ -19,6 +19,7 @@ module.exports = async function sessionFixture(options) {
       res.end(JSON.stringify(body));
       return true;
     };
+    if (data.sidechat && url.pathname.startsWith('/api/transcript/sidechat')) return data.sidechat(url,req,res,send);
     const id = url.searchParams.get('id');
     switch (url.pathname) {
       case '/api/overview': return send({terms:[term, other], consoles:[], live:[]});
@@ -30,8 +31,10 @@ module.exports = async function sessionFixture(options) {
         if (id === other.sessionId) return send({messages:[{role:'user', text:'other'}]});
         await data.live;
         const limit = Number(url.searchParams.get('limit')) || 120;
-        const base = Math.max(0, messages.length - limit);
-        return send({cwd:term.cwd, messages:messages.slice(base), base, rev:data.rev, total:messages.length});
+        const at = Number(url.searchParams.get('at') ?? -1);
+        const base = Math.max(0, at >= 0 ? at - 40 : messages.length - limit);
+        const end = at >= 0 ? at + 40 : messages.length;
+        return send({cwd:term.cwd, messages:messages.slice(base,end), base, rev:data.rev, total:messages.length});
       }
       case '/api/term/read':
         if (id === other.id) return send({ok:true, status:'idle', lines:[]});

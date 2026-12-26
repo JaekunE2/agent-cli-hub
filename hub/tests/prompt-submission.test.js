@@ -576,6 +576,24 @@ test('composerText still reads idle/pasted Codex prompt when ConPTY parks cursor
   assert.equal(composerText(withMenu, 3), null);
 });
 
+test('Codex Korean draft with a wrapped SMART tag and queue plus goal footer submits once', async () => {
+  const {composerText,submitPrompt}=require('../prompt-submission');
+  const id='a'.repeat(24);
+  const text='협업 검토 요청 [Hub SMART '+id+']';
+  const footer='\n\n  GPT-6.3-Astra high · D:\\project\n  tab to queue message                    Goal achieved (14m)';
+  const draft='› 협업 검토 요청 [Hub SMART\n  '+id+']'+footer;
+  assert.equal(composerText(draft,4).replace(/\s+/g,' '),text);
+  assert.equal(composerText(draft+'\nChoose a mode',5),null);
+  for(const retry of [false,true]){
+    let screen=retry?draft:'› Ask Codex to do anything'+footer;
+    const writes=[];
+    await submitPrompt({text,pasteMarker:'codex',resend:retry,read:()=>({screen,cursorLine:4,busy:true}),
+      write:key=>{writes.push(key); screen=key==='\r'?'› Ask Codex to do anything'+footer:draft},
+      guard:()=>{},sleep:async()=>{},waitFor:check=>check(),started:()=>true});
+    assert.deepEqual(writes,retry?['\r']:[text,'\r']);
+  }
+});
+
 test('Codex clearDraft never sends Ctrl+C (\\x03) which would exit an idle Codex process', async () => {
   const { submitPrompt } = require('../prompt-submission');
   const writes = [];

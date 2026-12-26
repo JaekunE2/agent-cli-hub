@@ -118,11 +118,16 @@ function diffCounts(lines) {
   return plus || minus ? `<span class="diff-counts" aria-label="${'추가'} ${plus}줄, 삭제 ${minus}줄"><b>+${plus}</b> <b>-${minus}</b></span>` : '';
 }
 
-function diffMarkup(text) {
+function diffMarkup(text, lineNumber) {
   const lines = String(text || '').split('\n');
+  if (!Number.isSafeInteger(lineNumber)) lineNumber = 0;
+  let changed = false;
   const html = lines.map(line => {
     const kind = gitDiffLineClass(line);
-    return kind ? `<span class="${kind}">${esc(line)}</span>` : esc(line);
+    const marker = lineNumber && kind && !changed ? ' data-change-line="' + lineNumber + '"' : '';
+    if (lineNumber && kind !== 'pg-dl-del') lineNumber++;
+    changed = !!kind;
+    return kind ? `<span class="${kind}"${marker}>${esc(line)}</span>` : esc(line);
   }).join('\n');
   return { html, counts: diffCounts(lines) };
 }
@@ -159,19 +164,20 @@ async function openProjectCi(id, task) {
         uncertain: '수정 요청 접수 확인 필요', 'needs-review': '수정 요청 상태 확인 필요', stale: '요청 또는 작업 커밋 변경', cancelled: '감시 해제' };
       let watch = result.watch;
       const paint = () => {
-        watchStatus.textContent = watch ? states[watch.state] || '' : '';
+        const changed=watch && watch.commit!==result.pull.commit;
+        watchStatus.textContent = changed ? '감시 대상 변경 · '+watch.commit.slice(0,8)+' → '+result.pull.commit.slice(0,8) : watch ? states[watch.state] || '' : '';
         if (!button) return;
-        button.hidden = watch?.state !== 'watching' && (result.pull.state !== 'OPEN' ||
+        button.hidden = (changed || watch?.state !== 'watching') && (result.pull.state !== 'OPEN' ||
           !['pending', 'failed', 'no-checks', 'uncertain'].includes(result.state) ||
           (watch?.commit === result.pull.commit && watch.state !== 'cancelled'));
-        button.textContent = watch?.state === 'watching' ? '자동 후속 지시 끄기' : '이 커밋의 CI 실패 시 한 번 수정 요청';
+        button.textContent = changed ? '새 커밋으로 CI 감시 변경' : watch?.state === 'watching' ? '자동 후속 지시 끄기' : '이 커밋의 CI 실패 시 한 번 수정 요청';
       };
       paint();
       if (button) button.onclick = async () => {
         button.disabled = true;
         try {
           ({ watch } = await api('/api/projects/ci?' + query, { method: 'POST', requireOk: true,
-            body: { enabled: watch?.state !== 'watching', commit: result.pull.commit } }));
+            body: { enabled: watch?.commit!==result.pull.commit || watch?.state !== 'watching', commit: result.pull.commit } }));
           paint();
         } catch (error) { watchStatus.textContent = error.message; }
         finally { button.disabled = false; }

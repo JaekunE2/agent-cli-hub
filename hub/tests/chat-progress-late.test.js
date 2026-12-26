@@ -44,3 +44,26 @@ test('오래된 신호, CLI 실패 및 다른 활성 요청 보호',t=>{
   report(second);
   assert.equal(view().recent[0].status,'failed');
 });
+test('전송 실패 후 새 보고가 확인된 작업만 표시하고 재시도와 실패 기록을 유지한다',t=>{
+  let now=100000;
+  t.mock.method(Date,'now',()=>now);
+  const {p,send,report,view}=setup(t);
+  const active=send('active');
+  report(active);
+  now+=2000;
+  const later=send('later');
+  later.state('failed',{deliveryFailed:true});
+  assert.equal(view().currentId,later.id);
+  now+=1000;
+  p.change('a',active.id,'report',{percent:72,message:'확인 중',at:now});
+  assert.equal(view().currentId,active.id);
+  assert.equal(view().recent[0].reason,'delivery');
+  assert.equal(view().recent[0].requestId,later.id);
+  report(later);
+  assert.equal(view().currentId,later.id);
+  assert.equal(view().recent[0].status,'running');
+  p.change('a',later.id,'failed');
+  now+=1000;
+  p.change('a',active.id,'report',{percent:81,message:'검증',at:now});
+  assert.equal(view().currentId,later.id);
+});

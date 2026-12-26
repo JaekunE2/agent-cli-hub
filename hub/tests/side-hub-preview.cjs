@@ -22,8 +22,8 @@ module.exports=async(page,term)=>{
     await page.locator('[data-selection] code').waitFor();
     await page.selectOption('[data-style] select','padding');
     await page.click('[data-style] button[type=submit], [data-style] button:not([type])');
-    page.once('dialog',d=>d.accept());
     await page.click('[data-save]');
+    await page.locator('dialog.hub-confirm[open] [value=ok]').click();
     await page.getByText('HTML에 스타일을 반영했습니다.').waitFor();
     assert.match(fs.readFileSync(file,'utf8'),/padding: 12px/);
     await page.fill('[data-check] input','42');

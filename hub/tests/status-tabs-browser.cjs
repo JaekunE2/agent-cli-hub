@@ -5,14 +5,30 @@ const { chromium } = require('playwright');
 (async () => {
   const terms = ['1','2','3'].map(id => ({ id, agent:'codex', title:'test '+id,
     status:'idle', exited:null, startedAt:Date.now(), responseKind:id === '2' ? 'approval' : '' }));
-  const app = await require('./browser-fixture')({list:()=>[], hidden:()=>new Set()}, (url, req, res) => {
+  const prefs=require('../routes-workspace-prefs').createWorkspacePrefs({
+    hub:{terms:new Map(terms.map(t=>[t.id,t])),termInfo:t=>t},parentSession:()=>'',overviewStale(){}
+  });
+  const app = await require('./browser-fixture')({list:()=>[], hidden:()=>new Set()}, async (url, req, res) => {
+    if (url.pathname==='/api/term/seen') {
+      let data='';
+      for await (const chunk of req) data+=chunk;
+      return prefs.handle(url.pathname,url,req,res,async()=>JSON.parse(data),(_,code,body)=>{
+        res.writeHead(code,{'content-type':'application/json'}).end(JSON.stringify(body));
+      });
+    }
     if (url.pathname !== '/api/overview') return false;
-    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({terms, consoles:[], live:[]}));
+    const rows=terms.map(t=>{
+      const seenAt=Math.max(t.startedAt,prefs.loadTermSeen().get('term:'+t.id)||0);
+      return {...t,seenAt,unreadDone:t.turnEndedAt>seenAt};
+    });
+    res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({terms:rows, consoles:[], live:[],features:{completionBatch:true}}));
     return true;
   });
   const browser = await chromium.launch({ args: ['--disable-gpu'] });
   try {
     for (const width of [320, 1200]) {
+      const start=Date.now()-100;
+      for (const t of terms) Object.assign(t,{startedAt:start,lastInputAt:start+1,turnEndedAt:t.id==='3'?start+100:0});
       const p = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: true });
       await p.goto(app.url);
       await p.waitForFunction(() => booted && state.terms.length);
@@ -25,7 +41,6 @@ const { chromium } = require('playwright');
         hubMotion.setMotion('standard');
         applyNavEffect('full');
         hubVfx.setLevel('vivid');
-        state.unreadTerms = new Set(['3']);
         renderSide();
         return [...document.querySelectorAll('.status-alert')].map(b =>
           getComputedStyle(b).animationIterationCount === 'infinite' && b.parentElement.scrollWidth <= b.parentElement.clientWidth);
@@ -89,6 +104,7 @@ const { chromium } = require('playwright');
       await done.tap();
       const row = p.locator('.side-history .srow').first();
       assert.equal(await row.getAttribute('data-key'), 'term:3');
+      assert.equal(await row.evaluate(el=>getComputedStyle(el).contentVisibility),'visible');
       assert.match(await row.innerText(), /미확인 완료/);
       await row.locator('.srow-open').tap();
       assert.equal(await p.evaluate(() => state.unreadTerms.has('3')), false);
@@ -96,14 +112,23 @@ const { chromium } = require('playwright');
       if (width === 320) await p.tap('#btnMenu');
       await done.waitFor({state:'visible'});
       assert.equal(await done.locator('.status-alert').count(), 0);
-      await p.evaluate(() => { state.unreadTerms.add('1'); renderSide(); });
+      terms[0].turnEndedAt=Date.now();
+      await p.evaluate(async () => { await refreshOverview(); renderSide(); });
+      assert.equal(await p.evaluate(()=>state.unreadTerms.has('1')),true);
       await menu.tap();
-      await p.getByRole('menuitem', { name: /모두 읽음 처리/ }).tap();
+      const [saved]=await Promise.all([
+        p.waitForResponse(r=>r.url().endsWith('/api/term/seen') && !!r.request().postDataJSON()?.items,{timeout:5000}),
+        p.getByRole('menuitem', { name: /모두 읽음 처리/ }).tap({timeout:5000})
+      ]);
+      assert.equal(saved.status(),200);
+      await done.locator('.status-alert').waitFor({state:'detached',timeout:2500});
+      assert.equal(await p.evaluate(()=>state.unreadTerms.has('1')),false);
       assert.equal(await done.locator('.status-alert').count(), 0);
       await p.tap('[data-sfilt=attention]');
       assert.equal(await row.getAttribute('data-key'), 'term:2');
       await p.tap('[data-sfilt=""]');
       assert.equal(await done.isVisible(), true);
+      await p.close(); // This test client must not acknowledge the next viewport's completion.
       console.log('PASS compact session filters', width);
     }
   } finally {

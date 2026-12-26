@@ -42,8 +42,10 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
     row.state = 'ready';
     save(row);
   };
-  const messagesFor = (sid, termId) => {
-    const term = terms?.get(termId);
+  const messagesFor = ({targetSid:sid, targetTerm, targetStartedAt, createdAt}) => {
+    const term = terms?.get(targetTerm);
+    const start = term?.startedAt || term?.meta?.spawnedAt;
+    if (!sid && (targetStartedAt != null ? start !== targetStartedAt : start > createdAt)) return [];
     const key = sid || (term && termSessionId?.(term)) || term?.sessionId || term?.meta?.sessionId;
     return (key && index?.get(key)?.msgs) || [];
   };
@@ -55,11 +57,16 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
       const file = q.get('path') || '';
       const scope = sid || (termId && 'term:' + termId);
       if (!scope || !file) fail(400, 'Review requires a session and an artifact.');
-      const matches = rows(reviewDir(scope, file));
       const id = q.get('id');
-      let row = id && matches.find(item => item.id === id);
-      if (id && !row) fail(404, 'Review not found.');
+      const find = key => {
+        if (typeof key !== 'string' || !ID.test(key)) return;
+        try {
+          const item = read({scope,path:file,id:key});
+          if (item.id === key && item.scope === scope && item.path === file) return item;
+        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      };
       if (req.method === 'GET' && q.has('version')) {
+        const row = find(id);
         const version = q.get('version');
         if (!row || !['before', 'after'].includes(version) || (version === 'after' && !['ready', 'done'].includes(row.state))) {
           fail(404, 'Review snapshot not found.');
@@ -68,10 +75,12 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
         return serve(req, res, fileFor(row, version), region && { region, marker: 'review-' + row.id });
       }
       if (req.method === 'GET') {
+        const matches = rows(reviewDir(scope, file));
+        if (id && !matches.some(row => row.id === id)) fail(404, 'Review not found.');
         const pending = matches.filter(row => ['pending', 'uncertain'].includes(row.state));
         if (pending.length === 1) {
           const [review] = pending;
-          const msgs = messagesFor(review.targetSid, review.targetTerm);
+          const msgs = messagesFor(review);
           const user = msgs.findLastIndex(msg => msg.role === 'user');
           if (user >= 0 && String(msgs[user].text).includes('Review-ID: ' + review.id) &&
               msgs.slice(user + 1).some(msg => msg.role === 'assistant' && !String(msg.text).startsWith('⚙'))) {
@@ -95,7 +104,8 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
       }
       if (req.method !== 'POST') fail(405, 'Method not allowed.');
       const input = await body();
-      if (row) row = read(row);
+      let row = id && find(id);
+      if (id && !row) fail(404, 'Review not found.');
       if (input.operation === 'complete') {
         if (row?.state !== 'ready') fail(409, 'Capture a changed file before completing the review.');
         row.state = 'done';
@@ -103,8 +113,12 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
         return send(200, { review: row });
       }
       if (['discard', 'sent', 'uncertain'].includes(input.operation)) {
+        const next = { sent: 'pending', discard: 'discarded', uncertain: 'uncertain' }[input.operation];
+        if (row?.state === next || (next === 'pending' && ['ready','done'].includes(row?.state))) {
+          return send(200, { review: row });
+        }
         if (row?.state !== 'draft') fail(409, 'Review has already been sent.');
-        row.state = { sent: 'pending', discard: 'discarded', uncertain: 'uncertain' }[input.operation];
+        row.state = next;
         save(row);
         if (row.state === 'discarded') fs.rmSync(fileFor(row, 'before'), { force: true });
         return send(200, { review: row });
@@ -122,16 +136,22 @@ function createArtifactReviews(root, { list, index, terms, termSessionId, serve 
       if (input.operation !== 'create' || id || typeof input.comment !== 'string' ||
           !input.comment.trim() || input.comment.length > 4000 || typeof input.message !== 'string' ||
           input.message.length > 8000) fail(400, 'Invalid review comment.');
-      if (input.parentId && !matches.some(review => review.id === input.parentId && ['ready', 'done'].includes(review.state))) {
+      if (input.parentId && !['ready','done'].includes(find(input.parentId)?.state)) {
         fail(400, 'Original review was not found.');
       }
-      const data = snapshot(item.path);
       const targetTerm = String(input.targetTerm || '').slice(0, 32);
       const term = terms?.get(targetTerm);
+      const targetStartedAt = term?.startedAt || term?.meta?.spawnedAt;
+      const session = term && (termSessionId?.(term) || term.sessionId || term.meta?.sessionId);
+      if ((targetTerm && (!term || term.exited !== null || term.restoring || (input.targetSid && session !== input.targetSid))) ||
+          (input.expectedStartedAt != null && targetStartedAt !== input.expectedStartedAt)) {
+        return send(409,{error:'세션 상태가 변경되었습니다. 보낼 세션을 확인해 주세요.',delivery:'not-sent'});
+      }
+      const data = snapshot(item.path);
       const review = {
         id: randomUUID(), scope, path: file, kind: item.kind, ext: path.extname(item.path),
         state: 'draft', comment: input.comment.trim(), message: input.message, parentId: input.parentId || '',
-        targetSid: String((term && termSessionId?.(term)) || term?.sessionId || input.targetSid || '').slice(0, 128), targetTerm,
+        targetSid: String(session || input.targetSid || '').slice(0, 128), targetTerm, targetStartedAt,
         targetLabel: String(input.targetLabel || '').slice(0, 150),
         createdAt: Date.now(),
       };

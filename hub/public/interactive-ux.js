@@ -365,8 +365,8 @@ async function bindChecklist(host, scope, initial, changed) {
 }
 
 window.HUB_UX = (() => {
-  const DRAFT_KEY = 'ach.chatDrafts.v1';
-  const SEEN_KEY = 'ach.lastSeenGi.v1';
+  const DRAFT_KEY = 'ach.chatDrafts.v1' + hubRelayPrefix;
+  const SEEN_KEY = 'ach.lastSeenGi.v1' + hubRelayPrefix;
   const gitCache = new Map(); // cwd -> { at, data }
   const codeCache = new Map(); // key -> { at, data }
   let gpuCache = { at: 0, data: null };
@@ -381,33 +381,56 @@ window.HUB_UX = (() => {
   function loadMap(key) {
     try {
       const o = JSON.parse(localStorage.getItem(key) || '{}');
-      return o && typeof o === 'object' ? o : {};
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
     } catch { return {}; }
   }
   function saveMap(key, obj) {
     try { localStorage.setItem(key, JSON.stringify(obj)); } catch {}
   }
+  // Share one read across a synchronous sidebar render, never across events or tabs.
+  let draftSnapshot;
+  function readDraft(k) {
+    if (!k) return '';
+    if (!draftSnapshot) {
+      draftSnapshot = loadMap(DRAFT_KEY);
+      queueMicrotask(() => { draftSnapshot = null; });
+    }
+    const text = draftSnapshot[k];
+    return typeof text === 'string' ? text : '';
+  }
+  const mirrorText = value => String(value || '').slice(0, 8000);
   const drafts = {
-    get(k) { return k ? String(loadMap(DRAFT_KEY)[String(k)] || '') : ''; },
+    get: readDraft,
     set(k, val) {
       if (!k) return;
+      draftSnapshot = null;
       const all = loadMap(DRAFT_KEY);
       const txt = String(val || '');
-      if (txt.trim()) all[String(k)] = txt.slice(0, 8000);
-      else delete all[String(k)];
+      const before = !!all[k];
+      delete all[k];
+      if (txt.trim()) all[k] = mirrorText(txt);
       // Keep most recent 40 drafts
       const keys = Object.keys(all);
-      if (keys.length > 40) delete all[keys[0]];
+      const evicted = keys.length > 40 ? keys[0] : null;
+      if (evicted) delete all[evicted];
       saveMap(DRAFT_KEY, all);
+      if (before !== !!all[k] || evicted) {
+        if (typeof syncSideDrafts === 'function') syncSideDrafts(evicted ? [k, evicted] : [k]);
+      }
     },
-    clear(k) { this.set(k, ''); },
+    clear(k, expected) {
+      if (expected === undefined || readDraft(k) === mirrorText(expected)) this.set(k, '');
+    },
     has(sid, termId) {
-      const all = loadMap(DRAFT_KEY);
-      if (sid) return !!all[String(sid)]?.trim();
-      if (termId && all[`term:${termId}`]?.trim()) return true;
-      return false;
+      return !!readDraft(sid || (termId && termDraftKey(termId))).trim();
     },
   };
+
+  window.addEventListener('storage', event => {
+    if (event.key !== DRAFT_KEY && event.key !== null) return;
+    draftSnapshot = null;
+    if (typeof syncSideDrafts === 'function') syncSideDrafts();
+  });
 
   // ---------- #5 Last-Seen Message Index (Unread Divider) ----------
   const seen = {
@@ -440,10 +463,13 @@ window.HUB_UX = (() => {
     if (newReplies) {
       label = '새 응답 ' + newReplies + '건 · 첫 새 응답으로 이동';
       html = '<span>새 응답 ' + newReplies + '건</span>' + icoDown;
+    } else if (actionText === '선택 대기 중' && !hasMore) {
+      label = '선택 대기 중 · 맨 아래로 이동';
+      html = '<span>선택 대기 중</span>' + icoDown;
     } else if (working) {
-      const shortAct = actionText ? ` · ${actionText}` : '';
-      html = `<span class="dot busy" style="width:6px;height:6px"></span><span>작업 중${safeEsc(shortAct)} · 보기</span>${icoDown}`;
-      label = `작업 중${shortAct} · 보기`;
+      const work = !actionText ? '작업 중' : actionText.startsWith('작업 중') ? actionText : '작업 중 · ' + actionText;
+      html = `<span class="dot busy" style="width:6px;height:6px"></span><span>${safeEsc(work)}</span>${icoDown}`;
+      label = `${work} · 맨 아래로 이동`;
     } else if (deferred) {
       html = `<span>최근 변경 보기</span>${icoDown}`;
       label = '최근 변경 보기 · 맨 아래로 이동';
@@ -459,7 +485,7 @@ window.HUB_UX = (() => {
       btn.innerHTML = html;
       btn.setAttribute('aria-label', label);
       btn.title = label;
-      if (newReplies) window.hubSakuga?.feedback?.(btn,'unread');
+      if (newReplies) window.hubStyleFx?.feedback?.(btn,'unread');
     }
   }
 
@@ -648,63 +674,118 @@ window.HUB_UX = (() => {
 
   // Question rail. Assistant output can grow the transcript without adding a question.
   const qCache = new Map();
-  async function fetchFullQuestions(sid, total, latest) {
-    if (!sid || typeof api !== 'function') return null;
+  async function fetchFullQuestions(sid, total, latest, signal) {
+    if (!sid || signal?.aborted || typeof api !== 'function') return null;
     const hit = qCache.get(sid);
-    if (hit?.pending) return hit.pending;
-    if (hit && total >= hit.total && latest <= (hit.questions.at(-1)?.gi ?? -1)
-        && Date.now() - hit.at < 20000) return hit;
-    const rec = { total, questions: hit?.questions || [], at: 0 };
+    if (hit?.pending && hit.owner === signal) return hit.pending;
+    const cached = hit?.at && total >= hit.total && latest <= (hit.questions.at(-1)?.gi ?? -1) ? hit : null;
+    if (cached && Date.now() - cached.at < 20000) return cached;
+    const rec = { total, questions: [], at: 0, owner: signal };
     qCache.delete(sid);
     if (qCache.size >= 12) qCache.delete(qCache.keys().next().value);
     qCache.set(sid, rec);
-    rec.pending = api('/api/transcript/questions?id=' + encodeURIComponent(sid)).then(res => {
-      if (res?.ok && Array.isArray(res.questions)) {
-        rec.total = Number(res.total) || total;
-        rec.questions = res.questions;
-        rec.at = Date.now();
-      }
+    const timeout = AbortSignal.timeout(8000);
+    const opts = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
+    rec.pending = api('/api/transcript/questions?id=' + encodeURIComponent(sid), opts).then(res => {
+      if (signal?.aborted || !res?.ok || !Array.isArray(res.questions)) return null;
+      rec.total = Number(res.total) || total;
+      rec.questions = res.questions;
+      rec.at = Date.now();
       return rec;
-    }).catch(() => hit || null).finally(() => { delete rec.pending; });
+    }).catch(() => cached).finally(() => {
+      delete rec.pending;
+      delete rec.owner;
+      if (!rec.at && qCache.get(sid) === rec) qCache.delete(sid);
+    });
     return rec.pending;
   }
 
-  async function syncQuestionRail(container, msgsHost, { sid = '', total = 0, localQuestions = null } = {}) {
-    if (!container || !msgsHost) return;
+  async function syncQuestionRail(container, msgsHost, { sid = '', total = 0, localQuestions = null, signal } = {}) {
+    if (!container?.isConnected || !msgsHost || signal?.aborted) return;
     const shell = container.closest('.chat-shell');
     if (!shell) return;
+    const request = container._railRequest = { since: container._railRequest?.since ?? Date.now() };
+    const current = () => !signal?.aborted && container.isConnected && request === container._railRequest;
+    const count = total || container._chatMsgTotal || 0;
+    const paint = (questions, size, source = 'full') => {
+      if (!current()) return;
+      const rail = shell.querySelector('.chat-q-rail');
+      if (rail?.classList.contains('scrubbing')) {
+        rail._afterScrub = () => paint(questions, size, source);
+        return;
+      }
+      paintQuestionRail(container, msgsHost, shell, questions, size, source);
+    };
+    if (localQuestions) {
+      delete request.since;
+      return paint(localQuestions, count);
+    }
 
-    const users = localQuestions ? [] : msgsHost.querySelectorAll('.msg.user[data-gi]');
+    const users = msgsHost.querySelectorAll('.msg.user[data-gi]');
     const latest = Number(users[users.length - 1]?.dataset.gi ?? -1);
-    const request = container._railRequest = {};
-    let full = sid && !localQuestions ? await fetchFullQuestions(sid, total, latest) : null;
-    if (!container.isConnected || request !== container._railRequest) return;
-    if (sid && full?.at && latest >= full.total && total > full.total) {
-      full = await fetchFullQuestions(sid, total, latest);
-      if (!container.isConnected || request !== container._railRequest) return;
+    let loaded;
+    const fromPage = () => loaded ??= [...users].map(el => ({
+      gi: Number(el.dataset.gi),
+      text: (el.querySelector('.msg-body')?.textContent || '').slice(0, 240).replace(/\s+/g, ' ').trim().slice(0, 120),
+      ts: '',
+    })).filter(x => x.text);
+    // Offer the loaded page on a slow link. Streaming updates must not restart the wait.
+    let fallback;
+    if (sid && users.length >= 3 && !shell.querySelector('.chat-q-rail')) {
+      fallback = setTimeout(() => {
+        if (current()) paint(fromPage(), count, 'pending');
+      }, Math.max(0, 120 - (Date.now() - request.since)));
     }
-    let questions = localQuestions || full?.questions || [];
-    let totalMsgs = Math.max(full?.total || 0, total || container._chatMsgTotal || 0);
-    if (!localQuestions && !questions.length) {
-      questions = [...users].map((el) => ({
-        gi: Number(el.dataset.gi),
-        text: (el.querySelector('.msg-body')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
-        ts: '',
-      })).filter((x) => x.text);
+    try {
+      let full = await fetchFullQuestions(sid, total, latest, signal);
+      if (!current()) return;
+      if (full && latest >= full.total && total > full.total) {
+        full = await fetchFullQuestions(sid, total, latest, signal);
+        if (!current()) return;
+      }
+      if (full?.questions.length) paint(full.questions, Math.max(full.total, count));
+      else paint(fromPage(), count, 'page');
+    } finally {
+      clearTimeout(fallback);
+      delete request.since;
     }
+  }
+
+  function paintQuestionRail(container, msgsHost, shell, questions, totalMsgs, source) {
     let rail = shell.querySelector('.chat-q-rail');
     if (questions.length < 3) {
       if (rail) rail.remove();
+      shell.querySelector('.chat-q-tip')?.remove();
       return;
     }
     if (!rail) {
-      rail = document.createElement('nav');
+      rail = document.createElement('div');
+      rail.tabIndex = 0;
+      rail.setAttribute('role','slider');
+      rail.setAttribute('aria-orientation','vertical');
+      rail.setAttribute('aria-valuemin','1');
+      rail.setAttribute('aria-valuenow','1');
+      rail.setAttribute('aria-description','방향키로 질문을 고르고 Enter로 이동합니다. Esc로 취소합니다.');
       rail.className = 'chat-q-rail';
-      rail.setAttribute('aria-label', '전체 질문 빠른 이동');
       shell.append(rail);
     }
-    rail._uxQuestions = questions;
     rail._uxTotal = totalMsgs;
+    if (rail._uxQuestions === questions && rail._uxSource === source) {
+      rail._queueDot?.();
+      return;
+    }
+    rail._uxSource = source;
+    rail.setAttribute('aria-busy', String(source === 'pending'));
+    rail.setAttribute('aria-label', source === 'full' ? '전체 질문 빠른 이동' : '질문 빠른 이동');
+    rail._uxQuestions = questions;
+    rail.setAttribute('aria-valuemax',questions.length);
+    const setIndex = idx => {
+      const list = rail._uxQuestions;
+      const text = `${idx+1}/${list.length} · ${list[idx].text.slice(0,64)}`;
+      if (rail.getAttribute('aria-valuetext') === text) return;
+      rail.setAttribute('aria-valuenow',idx+1);
+      rail.setAttribute('aria-valuetext',text);
+    };
 
     // Represent the FULL conversation (#1 to #N) with up to 20 evenly distributed dots; scrubbing accesses every single question 1..N
     const maxDots = 20;
@@ -716,9 +797,9 @@ window.HUB_UX = (() => {
         dotIndices.push(Math.round((i * (questions.length - 1)) / (maxDots - 1)));
       }
     }
-    const sig = `${questions.length}:${dotIndices[0]}:${dotIndices[dotIndices.length - 1]}`;
-    if (rail.dataset.sig !== sig) {
-      rail.dataset.sig = sig;
+    const sig = JSON.stringify([questions.length, ...dotIndices.map(i => questions[i].text.slice(0, 48))]);
+    if (rail._dotSig !== sig) {
+      rail._dotSig = sig;
       rail.innerHTML = dotIndices.map((qIdx, dIdx) => {
         const q = questions[qIdx];
         const tip = `#${qIdx + 1}/${questions.length} · ${q.text.slice(0, 48)}`;
@@ -726,9 +807,25 @@ window.HUB_UX = (() => {
       }).join('');
     }
 
+    function highlightQuestion(idx, animate = false) {
+      setIndex(idx);
+      let bestDot = null, bestDiff = Infinity;
+      for (const d of rail.querySelectorAll('.chat-q-dot')) {
+        const diff = Math.abs(Number(d.dataset.qIdx) - idx);
+        if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
+      }
+      const old = rail.querySelector('.chat-q-dot.on');
+      if (old === bestDot) return;
+      if (animate) {
+        for (const a of rail.getAnimations({subtree:true})) if (a.id === 'sk-question') a.cancel();
+        window.hubStyleFx?.traceDot?.(bestDot, old);
+      }
+      old?.classList.remove('on');
+      bestDot?.classList.add('on');
+    }
     const updateActiveDot = () => {
       const qs = rail._uxQuestions || [];
-      if (!qs.length) return;
+      if (!qs.length || rail.classList.contains('scrubbing') || shell.querySelector('.chat-q-tip:not([hidden])')) return;
       const cTop = container.getBoundingClientRect().top + 48;
       let visGi = -1;
       // Messages are in scroll order. Avoid measuring every offscreen bubble.
@@ -740,41 +837,55 @@ window.HUB_UX = (() => {
         else hi = mid;
       }
       if (lo) visGi = Number(rows[lo - 1].dataset.gi);
+      // Several short questions can share the same final scroll position.
+      const atEnd = container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
+      if (rail._uxAtEnd && !atEnd) delete rail._uxTarget;
+      rail._uxAtEnd = atEnd;
+      if (atEnd && rows.length) {
+        const end = Number(rows[rows.length - 1].dataset.gi);
+        const chosen = rail._uxTarget;
+        visGi = chosen >= visGi && chosen <= end ? chosen : end;
+      }
       if (visGi < 0) return;
-      let activeQ = 0;
-      for (let i = 0; i < qs.length; i++) {
-        if (qs[i].gi <= visGi) activeQ = i;
-        else break;
+      lo = 0;
+      hi = qs.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (qs[mid].gi <= visGi) lo = mid + 1;
+        else hi = mid;
       }
-      let bestDot = null, bestDiff = Infinity;
-      for (const d of rail.querySelectorAll('.chat-q-dot')) {
-        const diff = Math.abs(Number(d.dataset.qIdx) - activeQ);
-        if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
-      }
-      if (rail.classList.contains('scrubbing')) return;
-      rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
+      highlightQuestion(Math.max(0, lo - 1));
     };
     // Merge history refreshes and scroll events before measuring the active question.
     const queueDot = () => {
       if (container._railFrame) return;
-      container._railFrame = requestAnimationFrame(() => {
+      // Let the chat paint before measuring the secondary scroll indicator.
+      container._railFrame = requestAnimationFrame(() => setTimeout(() => {
         container._railFrame = 0;
-        if (rail.isConnected) updateActiveDot();
-      });
+        if (rail.isConnected && !rail.classList.contains('scrubbing') &&
+            rail.matches('.visible,:hover,:focus-within')) updateActiveDot();
+      }, 0));
     };
     rail._queueDot = queueDot;
     queueDot();
 
     if (!rail._uxScrubBound) {
       rail._uxScrubBound = true;
+      rail.addEventListener('pointerenter', () => rail._queueDot?.());
+      rail.addEventListener('focusin', () => rail._queueDot?.());
       let tipEl = null;
       let dragging = false;
-      let startY = null;
+      let startY = null, moveY, moveFrame;
+      function cancelMove() {
+        if (moveFrame) cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
 
       const ensureTip = () => {
         if (!tipEl || !tipEl.isConnected) {
           tipEl = document.createElement('div');
           tipEl.className = 'chat-q-tip';
+          tipEl.innerHTML = '<span class="qtip-num"></span><span class="qtip-txt"></span>';
           tipEl.hidden = true;
           shell.append(tipEl);
         }
@@ -783,7 +894,7 @@ window.HUB_UX = (() => {
       const hideTip = () => {
         if (tipEl) tipEl.hidden = true;
       };
-      const pickAtY = (clientY) => {
+      const pickAtY = (clientY, keyIndex) => {
         const qs = rail._uxQuestions || [];
         if (!qs.length) return -1;
         const dots = rail.querySelectorAll('.chat-q-dot');
@@ -793,37 +904,59 @@ window.HUB_UX = (() => {
         if (startY !== null && Math.abs(clientY - startY) > 4) startY = null;
         const ratio = Math.max(0, Math.min(1, ((startY ?? clientY) - top) / span));
         // Tap the displayed question. Drag continuously through the omitted ones.
-        const idx = dragging && startY === null ? Math.round(ratio * (qs.length - 1))
-          : Number(dots[Math.round(ratio * (dots.length - 1))].dataset.qIdx);
-        const q = qs[idx];
-        const t = ensureTip();
+        const idx = keyIndex ?? (dragging && startY === null ? Math.round(ratio * (qs.length - 1))
+          : Number(dots[Math.round(ratio * (dots.length - 1))].dataset.qIdx));
         const shellR = shell.getBoundingClientRect();
-        t.innerHTML = `<span class="qtip-num">#${idx + 1}/${qs.length}</span><span class="qtip-txt">${safeEsc(q.text.slice(0, 64))}</span>`;
-        t.hidden = false;
         const relY = Math.max(16, Math.min(shellR.height - 44, clientY - shellR.top - 14));
+        const t = ensureTip();
+        const num = `#${idx + 1}/${qs.length}`, text = qs[idx].text.slice(0, 64);
+        if (t.firstChild.textContent !== num) t.firstChild.textContent = num;
+        if (t.lastChild.textContent !== text) t.lastChild.textContent = text;
+        if (t.hidden) t.hidden = false;
         t.style.top = `${relY}px`;
-        // Highlight closest dot while scrubbing
-        let bestDot = null, bestDiff = Infinity;
-        for (const d of rail.querySelectorAll('.chat-q-dot')) {
-          const diff = Math.abs(Number(d.dataset.qIdx) - idx);
-          if (diff < bestDiff) { bestDiff = diff; bestDot = d; }
-        }
-        const old = rail.querySelector('.chat-q-dot.on');
-        if (old !== bestDot) {
-          for (const a of rail.getAnimations({subtree:true})) if (a.id === 'sk-question') a.cancel();
-          window.hubSakuga?.traceDot?.(bestDot, old);
-        }
-        rail.querySelectorAll('.chat-q-dot').forEach((d) => d.classList.toggle('on', d === bestDot));
+        highlightQuestion(idx, true);
         return idx;
       };
       const commitJump = (idx) => {
         const qs = rail._uxQuestions || [];
         if (idx < 0 || idx >= qs.length) return;
         const q = qs[idx];
+        rail._uxTarget = q.gi;
         container._jumpToIndex?.(q.gi, rail._uxTotal || 0);
       };
+      function endPreview() {
+        if (dragging) return;
+        cancelMove();
+        rail.classList.remove('scrubbing');
+        hideTip();
+        const apply = rail._afterScrub;
+        rail._afterScrub = null;
+        apply?.();
+        if (rail.isConnected) rail._queueDot?.();
+      }
+      rail.addEventListener('blur',endPreview);
+      rail.addEventListener('keydown',e=>{
+        if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || dragging) return;
+        const last = rail._uxQuestions.length - 1;
+        const current = Math.min(last,Number(rail.getAttribute('aria-valuenow'))-1);
+        const step = {ArrowUp:-1,ArrowLeft:-1,ArrowDown:1,ArrowRight:1,Home:-last,End:last};
+        if (Object.hasOwn(step,e.key)) {
+          cancelMove();
+          const idx = Math.min(last,Math.max(0,current+step[e.key]));
+          const r = rail.getBoundingClientRect();
+          rail.classList.add('scrubbing');
+          pickAtY(r.top+idx*r.height/last,idx);
+        } else if (e.key==='Enter' || e.key===' ') {
+          commitJump(current);
+          endPreview();
+        } else if (e.key==='Escape') endPreview();
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+      });
 
       rail.addEventListener('pointerdown', (e) => {
+        cancelMove();
         dragging = true;
         startY = e.clientY;
         rail.classList.add('scrubbing');
@@ -831,26 +964,30 @@ window.HUB_UX = (() => {
         pickAtY(e.clientY);
       });
       rail.addEventListener('pointermove', (e) => {
-        if (dragging || e.pointerType === 'mouse') pickAtY(e.clientY);
+        if (!dragging && (e.pointerType !== 'mouse' || rail.classList.contains('scrubbing'))) return;
+        moveY = e.clientY;
+        if (moveFrame) return;
+        moveFrame = requestAnimationFrame(() => {
+          moveFrame = 0;
+          if (rail.isConnected) pickAtY(moveY);
+        });
       });
       rail.addEventListener('pointerup', (e) => {
         if (!dragging) return;
         const idx = pickAtY(e.clientY);
         dragging = false;
         startY = null;
-        rail.classList.remove('scrubbing');
         try { rail.releasePointerCapture(e.pointerId); } catch {}
-        hideTip();
         commitJump(idx);
+        endPreview();
       });
       rail.addEventListener('pointercancel', () => {
         dragging = false;
         startY = null;
-        rail.classList.remove('scrubbing');
-        hideTip();
+        endPreview();
       });
       rail.addEventListener('pointerleave', () => {
-        if (!dragging) { hideTip(); updateActiveDot(); }
+        if (!rail.classList.contains('scrubbing')) endPreview();
       });
     }
 
@@ -861,7 +998,7 @@ window.HUB_UX = (() => {
         if (!rEl) return;
         rEl.classList.add('visible');
         clearTimeout(container._railHideTimer);
-        container._railHideTimer = setTimeout(() => { if (!rEl.classList.contains('scrubbing')) rEl.classList.remove('visible'); }, 1800);
+        container._railHideTimer = setTimeout(() => rEl.classList.remove('visible'), 1800);
         rEl._queueDot?.();
       }, { passive: true });
     }
@@ -1064,8 +1201,9 @@ window.HUB_UX = (() => {
       el.className = 'hub-done-banner';
       el.setAttribute('role', 'status');
       el.setAttribute('aria-live', 'polite');
-      document.body.append(el);
+      document.querySelector('main').append(el);
     }
+    el.dataset.termId = String(termId);
     const statusTxt = nextState === 'exited' ? '세션 종료됨' : '작업 완료';
     el.innerHTML = `<span class="hub-done-ico">✓</span>
       <span class="hub-done-txt"><b>${safeEsc(title || `t:${termId}`)}</b> · ${safeEsc(statusTxt)}</span>
@@ -1114,7 +1252,7 @@ window.HUB_UX = (() => {
       activeMsg.style.transform = `translateX(${dx * 0.65}px)`;
       const action = dx > trigger ? 'quote' : dx < -trigger ? 'copy' : '';
       if (action !== (activeMsg.dataset.swipeDir || ''))
-        window.hubSakuga?.swipe?.(activeMsg,dx,e.touches[0].clientY,!!action);
+        window.hubStyleFx?.swipe?.(activeMsg,dx,e.touches[0].clientY,!!action);
       activeMsg.dataset.swipeDir = action;
     }, { passive: true });
 
@@ -1282,11 +1420,12 @@ window.HUB_UX = (() => {
       if(details.hidden===!!data.enabled) details.hidden=!data.enabled;
       percent=null;
       if (data.enabled) {
-        const {row,status,label}=progressSummary(data,offline);
-        const number=row?.percent;
+        const {row,status,measured,label}=progressSummary(data,offline);
+        const reference=row?.channel==='goal' && progressWindow(row,measured,data.recent,data.timings);
+        const {number,label:reading,basis,plan,title}=smartReading(row,measured,reference);
         const known=Number.isInteger(number) && number>=0 && number<=100;
         if (known) percent=number;
-        const text=status==='running' && !row.confirming && !known ? '진행률 보고 대기' : label;
+        const text=status==='running' && !row.confirming && !known ? title ? title+' · '+reading : reading || '진행률 보고 대기' : label;
         if(details.dataset.status!==(status || 'idle')) details.dataset.status=status || 'idle';
         if(!details.firstChild) details.innerHTML='<div><b>SMART</b><span></span></div>';
         setProgressText(details.querySelector('span'),text);
@@ -1297,8 +1436,9 @@ window.HUB_UX = (() => {
             details.firstChild.insertAdjacentHTML('afterend','<div class="smart-meter" role="progressbar" aria-label="AI 작업 진행률"><i></i></div>');
             meter=details.querySelector('.smart-meter');
           }
+          meter.setAttribute('aria-label',basis?'시간 기준 추정 진행률':plan?'계획 완료 비율':'AI 작업 진행률');
+          setProgressText(details.querySelector('strong'),reading);
           if(meter.getAttribute('aria-valuenow')!==String(number)){
-            details.querySelector('strong').textContent='AI 추정 '+number+'%';
             meter.setAttribute('aria-valuenow',number);
             meter.firstChild.style.width=number+'%';
           }
@@ -1485,30 +1625,23 @@ window.HUB_UX = (() => {
   // ---------- #17 Mobile LTE / Hub Reconnect Micro-Bar ----------
   function syncNetStatus(isDown) {
     const down = !!isDown || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    if (!down && !lastNetDown) return;
     let bar = document.getElementById('hubNetBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'hubNetBar';
+      bar.setAttribute('role', 'status');
+      document.querySelector('main').append(bar);
+    }
     if (down) {
       lastNetDown = true;
       clearTimeout(netHideTimer);
-      if (!bar) {
-        bar = document.createElement('div');
-        bar.id = 'hubNetBar';
-        bar.className = 'hub-net-bar';
-        bar.setAttribute('role', 'status');
-        document.body.append(bar);
-      }
       bar.className = 'hub-net-bar show down';
       bar.innerHTML = '<span class="dot busy" style="width:6px;height:6px"></span><span>연결이 불안정합니다 · 재연결 중…</span>';
       return;
     }
     if (lastNetDown) {
       lastNetDown = false;
-      if (!bar) {
-        bar = document.createElement('div');
-        bar.id = 'hubNetBar';
-        bar.className = 'hub-net-bar';
-        bar.setAttribute('role', 'status');
-        document.body.append(bar);
-      }
       bar.className = 'hub-net-bar show ok';
       bar.innerHTML = '<span>✓ 연결 복구 · 최신 상태 동기화됨</span>'; window.hubVfx?.notify?.('reconnect', bar);
       clearTimeout(netHideTimer);
@@ -1743,6 +1876,7 @@ window.HUB_UX = (() => {
     },
     invalidateGit: (cwd) => gitCache.delete(String(cwd).toLowerCase()),
     syncQuestionRail,
+    forgetQuestions: sid => qCache.delete(sid),
     syncSmartFollowups,
     detectComposerIntent,
     detectPasteIntent,

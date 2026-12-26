@@ -4,7 +4,7 @@ const path=require('node:path');
 const {fixture,subscription}=require('./web-push-fixture');
 const manifest=require('../plugins/mobile-web/plugin.json');
 const root=path.resolve(__dirname,'..');
-module.exports=async function site(){
+module.exports=async function site({holdInstall=false}={}){
   const device=subscription();
   const messages=[];
   const box=fixture(async(_,req)=>{
@@ -16,7 +16,12 @@ module.exports=async function site(){
   const html=fs.readFileSync(root+'/public/index.html','utf8').replace('<!--plugins-->',tags);
   const term={id:'7',title:'Private session',agent:'codex',status:'idle',exited:null,cwd:'D:/demo'};
   const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async(url,req,res)=>{
-    const p=url.pathname;
+    const p=url.pathname.replace(/^\/h\/[a-z0-9-]+(?=\/)/i,'');
+    if (p==='/sw.js') {
+      res.writeHead(200,{'content-type':'application/javascript'});
+      res.end(fs.readFileSync(root+'/public/sw.js'));
+      return true;
+    }
     const send=(_,code,data)=>{
       res.writeHead(code,{'content-type':'application/json'});
       res.end(JSON.stringify(data));
@@ -24,6 +29,10 @@ module.exports=async function site(){
     if(p==='/') { res.setHeader('content-type','text/html;charset=utf-8');res.end(html);return true; }
     if(p.startsWith(base) && [...manifest.scripts,...manifest.assets].includes(p.slice(base.length))){
       res.writeHead(200,{'content-type':'application/javascript','service-worker-allowed':'/'});
+      // Reproduce an installed push worker waiting behind the navigation worker.
+      if(holdInstall && p===base+'sw.js') res.write(
+        'const activatePush=self.skipWaiting.bind(self);self.skipWaiting=async()=>{self.skipWaiting=activatePush;};\n'
+      );
       res.end(fs.readFileSync(root+p));
       return true;
     }

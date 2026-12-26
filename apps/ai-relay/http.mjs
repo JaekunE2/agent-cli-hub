@@ -36,7 +36,7 @@ export function handler(remote,api){
       }
       const input=JSON.parse(body)
       if(!input||typeof input!=='object')return send(400,{})
-      if(['integrated','direct'].includes(input.action)&&(remote||!authorized(h['x-token'])))return send(403,{error:'Hub에서 통합 AI 사용을 열어 주세요.'})
+      if(['integrated','direct','mission'].includes(input.action)&&(remote||!authorized(h['x-token'])))return send(403,{error:'Hub에서 통합 AI 사용을 열어 주세요.'})
       send(200,input.action==='direct'?await direct.api(input.value):await api(input))
     }catch(e){
       send(400,{error:e.code==='EADDRINUSE'?'사용 중인 포트입니다.':/^[가-힣]/.test(e.message)?e.message:'요청을 처리하지 못했습니다.'})

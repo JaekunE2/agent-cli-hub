@@ -76,17 +76,17 @@
       if (window.isAttentionAcked?.(item)) continue;
       events.push({
         key: `attention:${item.kind}:${item.id}:${item.task || ''}:${item.at ?? ''}:${item.event || item.reason || ''}`,
-        cat: 'error',
-        severity: 'danger',
+        cat: item.plan?'reply':'error',
+        severity: item.plan?'warn':'danger',
         title: item.title || `${item.kind}:${item.id}`,
         reason: item.reason || '확인 필요',
         rawAttention: item,
         link:'대상 열기',
-        dismissible: true,
+        dismissible: item.kind !== 'structured',
         onOpen: () => {
           window.acknowledgeAttention?.(item);
           if (typeof renderSide === 'function') renderSide();
-          select({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version }, item.kind === 'recent' ? 'chat' : '');
+          select({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version,plan:item.plan }, item.kind === 'recent' ? 'chat' : '');
         },
       });
     }
@@ -145,14 +145,11 @@
       badge.remove();
       btn.setAttribute('aria-label', '통합 이벤트 인박스');
     }
-    if (!hasNew || document.hidden || !badge?.isConnected || !btn.getClientRects().length) return;
+    if (!hasNew || window.hubVfx?.level() === 'off' || document.hidden || !badge?.isConnected || !btn.getClientRects().length) return;
     const reduceMotion = window.hubMotion.reduced();
     const easing = getComputedStyle(btn).getPropertyValue('--ease-out').trim() || 'ease-out';
     if (!reduceMotion && bellMotion?.playState !== 'running') {
-      bellMotion = btn.querySelector('svg')?.animate(
-        [0, -12, 9, -5, 0].map(angle => ({ transform: `rotate(${angle}deg)` })),
-        { duration: 260, easing },
-      );
+      bellMotion = window.hubMotion.icon?.(btn,'bell');
     }
     if (document.documentElement.dataset.motion !== 'off' && badgeMotion?.playState !== 'running') {
       badgeMotion = badge.animate(reduceMotion ? [{ opacity: 0.72 }, { opacity: 1 }]
@@ -433,23 +430,58 @@
     };
   }
 
+  async function readComparisonLines({id,startedAt,sessionId}, lines, signal) {
+    const query = new URLSearchParams({id,lines});
+    if (startedAt) query.set('expectedStartedAt', startedAt);
+    if (sessionId) query.set('expectedSessionId', sessionId);
+    const data = await api('/api/term/read?' + query, {requireOk:true,signal});
+    if (!data?.ok || !Array.isArray(data.lines)) throw Error('터미널 조회 실패');
+    if (String(data.id)!==String(id) || (startedAt && data.startedAt!==startedAt) ||
+        (sessionId && data.sessionId && data.sessionId!==sessionId)) {
+      throw Object.assign(Error('연결된 세션이 변경되었습니다.'),{status:409});
+    }
+    return data.lines;
+  }
+
+  function comparisonPlan(t, text) {
+    if(sideAttentionReason(t) || t.startupHandling || t.startupBlock==='hooks-running')return 'hold';
+    if(termStatusMeta(t).state!=='busy' && !t.queuedChatCount)return 'send';
+    return t.agent==='codex' && !text.trim().startsWith('/')?'queue':'hold';
+  }
+  async function sendComparison(t, text) {
+    const mode=comparisonPlan(t,text);
+    if(mode==='hold')return {retry:true,summary:'보류',message:'전송 보류 · 현재 응답이나 실행을 확인하세요.'};
+    try {
+      const r=await sendTerminalAction('/api/term/send',{
+        id:t.id, expectedStartedAt:t.startedAt, expectedSessionId:t.sessionId || undefined,
+        text, submit:true, waitForReady:true, queueIfBusy:t.agent==='codex', defer:mode==='queue',
+      });
+      return {accepted:true,message:r.queued?'대기열 등록':'전달 완료'};
+    } catch(err) {
+      if(err.delivery!=='not-sent')return {uncertain:true,summary:'미확정',message:'전달 미확정 · 재전송 전에 대화를 확인하세요.'};
+      return {retry:true,summary:'미전송',message:err.message+' · 전송 실패'};
+    }
+  }
+
   let compareSelections=[],compareDraft='',broadcastBusy=false;
   function openMultiMonitor(){
     if(broadcastBusy)return toast('이전 병렬 전송을 확인하고 있습니다.');
     const running=()=>state.terms.filter(t=>t.exited===null&&!t.hibernation);
-    const key=t=>`${t.id}:${t.startedAt||''}`;
+    const key=t=>`${t.id}:${t.startedAt||''}:${t.sessionId||''}`;
     const label=t=>termLabel(t)||`t:${t.id}`;
     const status=t=>termStatusMeta(t);
-    const plan=t=>{
-      if(sideAttentionReason(t)||t.startupHandling)return 'hold';
-      if(status(t).state!=='busy'&&!t.queuedChatCount)return 'send';
-      return t.agent==='codex' && !compareDraft.trim().startsWith('/')?'queue':'hold';
-    };
+    const plan=t=>comparisonPlan(t,compareDraft);
     const labels={hold:'전송 보류',queue:'대기열에 추가',send:'바로 입력'};
     let previewText='';
     let watch=running().slice(0,4).map(key), tab='grid',query='',index=0,pollTimer,sending=false,results=[];
+    let screenReads;
     const d=openDrawer({title:'멀티 세션 관제',width:980,focus:true,bodyHTML:'<div id="hubMultiMonitorHost"></div>',
-      onClose:()=>{clearInterval(pollTimer);window.removeEventListener('resize',resize);}});
+      onClose:()=>{
+        clearInterval(pollTimer);
+        screenReads?.abort();
+        window.removeEventListener('resize',resize);
+        document.removeEventListener('visibilitychange',visibility);
+      }});
     const host=$('#hubMultiMonitorHost',d);
     const $m=s=>host.querySelector(s);
     let compact=host.clientWidth<640;
@@ -461,18 +493,26 @@
     window.addEventListener('resize',resize);
     const screens=async()=>{
       if(!host.isConnected || document.hidden || tab!=='grid')return;
+      screenReads ||= new AbortController();
+      const signal=AbortSignal.any([screenReads.signal,AbortSignal.timeout(6500)]);
       await Promise.all([...host.querySelectorAll('[data-mm-screen]')].map(async pre=>{
         if(pre.reading)return;
         const id=pre.dataset.mmScreen;
         const term=running().find(t=>String(t.id)===id && watch.includes(key(t)));
         if(!term){pre.parentElement.querySelector('.badge').textContent='종료';pre.textContent='종료되었거나 교체된 세션입니다.';return;}
         const meta=status(term);
-        pre.parentElement.querySelector('.badge').textContent=sideAttentionReason(term)||meta.shortLabel;
+        const badge=pre.parentElement.querySelector('.badge'), name=sideAttentionReason(term)||meta.shortLabel;
+        if(badge.textContent!==name)badge.textContent=name;
         pre.reading=true;
         try{
-          const data=await api(`/api/term/read?id=${encodeURIComponent(id)}&lines=60`,{requireOk:true,signal:AbortSignal.timeout(6500)});
-          if(!pre.isConnected)return;
-          const text=(data.lines||[]).join('\n').trimEnd()||'출력 대기 중';
+          const target=key(term);
+          const lines=await readComparisonLines(term,60,signal);
+          if(!pre.isConnected || signal.aborted)return;
+          if(!running().some(t=>key(t)===target)) {
+            pre.textContent='연결된 세션이 변경되었습니다.';
+            return;
+          }
+          const text=visibleChatReports(lines.join('\n').trimEnd(),true)||'출력 대기 중';
           const selection=window.getSelection();
           if(pre.textContent===text || (!selection?.isCollapsed && (pre.contains(selection.anchorNode)||pre.contains(selection.focusNode))))return;
           if(pre.scrollHeight-pre.clientHeight-pre.scrollTop>3){
@@ -482,10 +522,19 @@
           pre.textContent=text;
           pre.scrollTop=pre.scrollHeight;
           pre.parentElement.querySelector('[data-mm-latest]').hidden=true;
-        }catch{if(pre.isConnected)pre.parentElement.querySelector('.badge').textContent='조회 실패';}
+        }catch(err){
+          if(!pre.isConnected || err.name==='AbortError')return;
+          badge.textContent='조회 실패';
+          if(err.status===409)pre.textContent='연결된 세션이 변경되었습니다.';
+        }
         finally{pre.reading=false;}
       }));
     };
+    const visibility=()=>{
+      if(document.hidden){screenReads?.abort();screenReads=null;}
+      else void screens();
+    };
+    document.addEventListener('visibilitychange',visibility);
     const selected=()=>tab==='grid'?watch:compareSelections;
     const picked=()=>selected().map(k=>running().find(t=>key(t)===k)).filter(Boolean);
     const preview=()=>picked().map(t=>`<li><strong>${esc(label(t))}</strong> · ${esc(t.model||t.agent||'기본 모델')} · ${esc(sideAttentionReason(t)||status(t).shortLabel)} · ${labels[plan(t)]}</li>`).join('');
@@ -497,6 +546,8 @@
     };
     function render(){
       if(!host.isConnected)return;
+      screenReads?.abort();
+      screenReads=null;
       const terms=running();
       const stillActive=k=>terms.some(t=>key(t)===k);
       watch=watch.filter(stillActive);
@@ -569,10 +620,11 @@
         const t=picked().find(t=>String(t.id)===(m.mmOpen||m.mmEsc));
         if(!t)return render();
         if(m.mmOpen){d.close();return select({kind:'term',id:t.id},'split');}
+        const body={id:t.id,keys:['esc'],expectedStartedAt:t.startedAt,expectedSessionId:t.sessionId || undefined};
         if(!await confirmHubMessage(`${label(t)} · 세션에 Esc를 전송할까요? 현재 작업이 중단될 수 있습니다.`))return;
         b.disabled=true;
         try{
-          await sendTerminalAction('/api/term/send',{id:t.id,keys:['esc'],expectedStartedAt:t.startedAt});
+          await sendTerminalAction('/api/term/send',body);
           toast(`${label(t)} · Esc 전송 완료`);
         }catch(error){toast(error.message,5000,'danger');}
         finally{b.disabled=false;}
@@ -590,21 +642,11 @@
       b.disabled=$m('#mmComparePrompt').readOnly=true;
       $m('#mmBroadcastStatus').textContent='전송 중…';
       results=await Promise.all(items.map(async t=>{
-        const prefix=`${label(t)} · t:${t.id}`;
-        const mode=plan(t);
-        if(mode==='hold'){retry.push(key(t));return `${prefix} · 보류 · 현재 응답이나 실행을 확인하세요.`;}
-        try{
-          const r=await sendTerminalAction('/api/term/send',{id:t.id,expectedStartedAt:t.startedAt,text,submit:true,
-            waitForReady:true,queueIfBusy:t.agent==='codex',defer:mode==='queue'});
-          return `${prefix} · ${r.queued?'대기열 등록':'전달 완료'}`;
-        }catch(err){
-          if(err.delivery!=='not-sent'){
-            uncertain=true;
-            return `${prefix} · 전달 미확정 · 재전송 전에 대화를 확인하세요.`;
-          }
-          retry.push(key(t));
-          return `${prefix} · ${err.message} · 전송 실패`;
-        }
+        const prefix=`${label(t)} · t:${t.id}`, target=key(t);
+        const result=await sendComparison(t,text);
+        if(result.retry)retry.push(target);
+        if(result.uncertain)uncertain=true;
+        return prefix+' · '+result.message;
       }));
       sending=broadcastBusy=false;
       compareSelections=compareSelections.filter(k=>retry.includes(k));
@@ -862,6 +904,7 @@
         if(Number.isFinite(saved?.x)&&Number.isFinite(saved?.y))position=saved;
       }catch{}
       const syncPanelDir = () => {
+        if(panel.hidden)return;
         const free=position && innerWidth>640;
         panel.classList.toggle('df-free',!!free);
         if(free){
@@ -986,8 +1029,12 @@
         wrap.style.bottom = 'auto';
         syncPanelDir();
       };
+      const heading=document.querySelector('.side-hd');
+      const fitHeading=()=>{
+        if (heading) heading.classList.toggle('df-tight',heading.offsetWidth<310);
+      };
       const placeButton=()=>{
-        const mobile=matchMedia('(max-width:760px)').matches;
+        const mobile=hubNarrow.matches;
         const anchor=document.getElementById(mobile?'mBtnNew':'btnSideNew');
         const pin=docked&&anchor&&(mobile||!document.body.classList.contains('side-collapsed'));
         if(pin){
@@ -1006,20 +1053,32 @@
             if(!docked&&Number.isFinite(saved?.x)&&Number.isFinite(saved?.y))applyPos(saved.x,saved.y);
           }catch{}
         }
+        fitHeading();
         syncPanelDir();
       };
       placeButton();
-      window.addEventListener('resize',placeButton);
+      hubNarrow.addEventListener('change',placeButton);
+      window.addEventListener('resize',()=>{
+        if(fab.parentElement===wrap)placeButton();
+        else syncPanelDir();
+      });
       let collapsed=document.body.classList.contains('side-collapsed');
       new MutationObserver(()=>{
         const next=document.body.classList.contains('side-collapsed');
         if(collapsed!==next){collapsed=next;placeButton()}
       }).observe(document.body,{attributes:true,attributeFilter:['class']});
-      const heading=document.querySelector('.side-hd');
-      if(heading)new ResizeObserver(()=>{
-        heading.classList.toggle('df-tight',heading.offsetWidth<310);
-        syncPanelDir();
-      }).observe(heading);
+      // Padding changes resize the heading itself. Observe the stable sidebar
+      // and apply layout changes outside the observer's delivery cycle.
+      let layoutFrame=0;
+      if(heading?.parentElement)new ResizeObserver(()=>{
+        if (layoutFrame) return;
+        layoutFrame=requestAnimationFrame(()=>{
+          layoutFrame=0;
+          if (!heading.isConnected) return;
+          fitHeading();
+          syncPanelDir();
+        });
+      }).observe(heading.parentElement);
       const panes={dot:frame};
       let detail;
       const clearDetail=()=>{
@@ -1347,6 +1406,8 @@
     openEventInbox,
     openCHBookWeb,
     openMultiMonitor,
+    sendComparison,
+    readComparisonLines,
     openShortcutsModal,
     openWebhookSettings,
     syncInboxBadge,

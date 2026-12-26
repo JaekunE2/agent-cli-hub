@@ -7,6 +7,20 @@ const vm = require('node:vm');
 const ui = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/project-time-totals.js'), 'utf8'), ui);
 
+test('estimate requires observed durations, respects dependencies and stops at approval waits',()=>{
+  const now=600000;
+  const tasks=[1,2,3].map(id=>({id,stage:'done',kind:'dev',timeline:[{phase:'writing',at:1},{phase:'done',at:60001}]}));
+  const p={autopilot:true,tasks:[...tasks,{id:4,stage:'planned',kind:'dev'},{id:5,stage:'planned',kind:'dev'}]};
+  assert.equal(ui.projectFinishEstimate(p,now),660000);
+  p.tasks[4].after=[4];
+  assert.equal(ui.projectFinishEstimate(p,now),720000);
+  p.tasks[4].reviewPaused=true;
+  assert.equal(ui.projectFinishEstimate(p,now),undefined);
+  p.tasks[4].reviewPaused=false;
+  p.tasks.shift();
+  assert.equal(ui.projectFinishEstimate(p,now),undefined);
+});
+
 test('counts review overlap and each batch only once and separates reply waits', () => {
   const range = (phase, at, end) => ({ phase, at, end });
   const rows = [

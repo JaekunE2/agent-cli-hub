@@ -3,6 +3,7 @@
 const { nativeFolderKey } = require('./workspace-execution');
 const { resolveLaunchFolders } = require('./workspace-launch');
 const { recommendedAccount } = require('./account-recommendation');
+const { rememberLaunchPrefs } = require('./account-prefs');
 
 const fs = require('fs');
 const os = require('os');
@@ -104,7 +105,7 @@ function createAccountSwitchService(hub) {
     } catch { return false; }
   }
 
-  async function aiUsage(force) {
+  async function aiUsage(force,autoStart=true) {
     if (!force && usageCache.data && Date.now() - usageCache.at < 60_000) return usageCache.data;
     try {
       const r = await fetch(`${USAGE_URL}/api/usage${force ? '?force=1' : ''}`, { signal: AbortSignal.timeout(45_000) });
@@ -123,7 +124,7 @@ function createAccountSwitchService(hub) {
       usageCache = { at: Date.now(), data };
       return data;
     } catch (e) {
-      if ((e?.cause?.code || e?.code)==='ECONNREFUSED') restartUsageServer();
+      if (autoStart && (e?.cause?.code || e?.code)==='ECONNREFUSED') restartUsageServer();
       return usageCache.data ? { ...usageCache.data, stale: true } : { available: false, error: `AI 사용량 대시보드(${USAGE_URL})에 연결할 수 없음: ${e.message}` };
     }
   }
@@ -419,11 +420,15 @@ function createAccountSwitchService(hub) {
   }
 
   const activeSwitches = new Set();
+  hub.isSwitchingAccount = () => activeSwitches.size > 0;
 
   async function switchAccount({ sessionId, termId, account = 'auto', requestedAgent, sameAgentOnly = false, model = '', effort = '', cont = false, followUp = '', verifyFollowUp = false, skip, interrupt = false, force = false, openMode = 'dashboard', workHandoff = false, artifactPath = '' }, apiSource = null) {
     let t0 = termId != null && termId !== '' ? [...hub.terms.values()].find((x) => String(x.id) === String(termId)) : null;
     if (workHandoff && sessionId && (!t0 || t0.exited !== null)) { termId = ''; t0 = null; }
     if (termId && (!t0 || t0.exited !== null)) return { ok: false, error: '터미널이 이미 전환되었거나 종료되었습니다. 목록을 새로고침하세요.' };
+    const actual = t0 && hub.termSessionId(t0);
+    if (termId && t0 && sessionId && !apiSource && actual && actual !== sessionId)
+      return {ok:false,code:'SESSION_CHANGED',error:'현재 터미널의 대화 ID를 다시 확인하세요.'};
     let sid = apiSource?.id || sessionId || (t0 && hub.termSessionId(t0)) || '';
     if (!apiSource && !t0 && sid) t0 = [...hub.terms.values()].find((x) => x.exited === null && hub.termSessionId(x) === sid) || null;
     const lockKeys = [t0 && `term:${t0.id}`, sid && `sid:${sid}`].filter(Boolean);
@@ -484,6 +489,8 @@ function createAccountSwitchService(hub) {
     const { hasAgyCliConversation } = require('./agy-session');
     const canNativeAgy = targetAgent !== 'agy' || (Boolean(sid) && hasAgyCliConversation(sid));
     const samePlatform = sourceAgent === targetAgent && canNativeAgy;
+    if (t0 && sourceAgent === targetAgent && !apiSource && (!sid || !samePlatform || hub.termSessionId(t0) !== sid))
+      return {ok:false,code:'SESSION_UNCONFIRMED',error:'대화 ID가 확인되지 않아 설정 변경을 보류했습니다.'};
     const branches = hub.conversationBranches;
     const customTitle = !apiSource
       ? (sid && branches?.hasTitleSetting(sid) ? branches.getTitle(sid) : t0?.meta?.customTitle)
@@ -494,11 +501,10 @@ function createAccountSwitchService(hub) {
     const workspacePlan = () => execution?.plan({ source: workspaceSource,
       resumeKey: samePlatform ? nativeFolderKey(targetAgent, sid) : '',
       external: openMode === 'external' || openMode === 'ide', skipPermissions: skip });
-    let workspaceLaunch = await workspacePlan();
+    const workspaceLaunch = await workspacePlan();
     const allowBypass = !workspaceLaunch && (skip === undefined || skip);
     if (workspaceLaunch && targetAgent === 'codex') resolveLaunchFolders({ cli: targetAgent, ...codexLaunch(), plan: workspaceLaunch });
     if (samePlatform && t0 && workspaceLaunch) await execution.guardTerm(t0);
-    if (model !== undefined || effort !== undefined) accountPrefs.save({ account: pick.id, agent: targetAgent, model: useME.model, effort: useME.effort });
     const cwd = workspaceLaunch?.row.primary.path || d?.cwd || t0?.cwd || loc.s?.cwd || os.homedir();
 
     let handoffFile = null;
@@ -558,57 +564,28 @@ function createAccountSwitchService(hub) {
     }
 
     const matchingTerms = [...hub.terms.values()].filter((x) => (t0 && x.id === t0.id) || (sid && hub.termSessionId(x) === sid));
-    const writeControl = async (term, data) => {
-      const result = await term.proc.write(data);
-      if (result?.guardError) throw result.guardError;
-    };
-    if (samePlatform && matchingTerms.length && openMode === 'dashboard') {
-      for (const tm of matchingTerms) {
-        if (tm.exited === null) {
-          if (hub.isCodexTerm(tm)) { await writeControl(tm, '\x03'); await hub.sleep(350); await writeControl(tm, '\x03'); }
-          else if (hub.isAgyTerm(tm)) { await writeControl(tm, '\x03'); await hub.sleep(250); await writeControl(tm, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(tm, '\r'); }
-          else { await writeControl(tm, '\x1b'); await hub.sleep(350); await writeControl(tm, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(tm, '\r'); }
-          if (!(await hub.waitFor(() => tm.exited !== null, 4500))) {
-            try { tm.proc.kill(); } catch {}
-            if (!(await hub.waitFor(() => tm.exited !== null, 3000))) {
-              return { ok: false, error: `기존 터미널(t:${tm.id})이 종료되지 않아 중복 실행을 막았습니다.` };
-            }
-          }
-        }
-        hub.forgetTerm(tm);
+    if (samePlatform && openMode === 'dashboard') {
+      // Preflight every matching terminal before touching any of them.
+      const states = matchingTerms.filter(tm => tm.exited === null).map(tm => hub.termInfo(tm));
+      if (states.some(info => info.queuedChatCount || info.dispatchPending || info.inputDraft)) {
+        return { ok:false, error:'전송 대기 중인 요청이나 터미널 입력이 있습니다. 전송 상태를 확인한 뒤 변경하세요.' };
       }
-    } else if (samePlatform && loc.live && openMode === 'dashboard') {
-      if (loc.s.status === 'busy' && !interrupt) return { ok: false, busy: true, error: '세션이 작업 중입니다. 중단하고 전환할까요?' };
-      const gone = () => !hub.pidAlive(loc.s.pid) || (loc.term && loc.term.exited !== null);
-      if (loc.term) {
-        await writeControl(loc.term, '\x1b'); await hub.sleep(1000); await writeControl(loc.term, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(loc.term, '\r');
-        if (!(await hub.waitFor(gone, 8000))) try { loc.term.proc.kill(); } catch {}
-        await hub.waitFor(gone, 5000);
-        hub.forgetTerm(loc.term);
-      } else if (loc.console) {
-        if (!force) {
-          await hub.helperCall({ op: 'send', pid: loc.console.id, keys: ['esc'] }); await hub.sleep(1000);
-          await hub.helperCall({ op: 'send', pid: loc.console.id, text: '/exit' }); await hub.sleep(hub.SUBMIT_DELAY);
-          await hub.helperCall({ op: 'send', pid: loc.console.id, keys: ['enter'] });
-        }
-        if (!(await hub.waitFor(gone, force ? 1000 : 15000))) {
-          if (!force) return { ok: false, stuck: true, error: '기존 창의 프로세스가 /exit에 반응하지 않습니다. 강제 종료하고 전환할까요? (대화 기록은 보존됨)' };
-          try { process.kill(loc.s.pid); } catch {}
-          if (!(await hub.waitFor(gone, 8000))) return { ok: false, error: `기존 프로세스(pid ${loc.s.pid})를 종료하지 못했습니다.` };
-        }
-      }
+      const active = states.some(info => info.turnActive || info.needsInput || info.status === 'busy')
+        || ['busy','shell'].includes(loc.s?.status);
+      if (active && interrupt !== true)
+        return { ok:false, busy:true, error:'현재 작업을 중단하고 설정을 변경할까요?' };
+      if (states.length > 1) return {ok:false,error:'같은 대화가 여러 터미널에서 열려 있어 전환을 보류했습니다.'};
     }
-
     let cmd, args = [], env = {};
     if (targetAgent === 'codex') {
       const acc = CA.accounts(USAGE_DIR).find((a) => a.id === pick.id);
+      if (!acc && pick.id !== 'default' && pick.id !== 'auto-codex') return {ok:false,error:'선택한 계정을 다시 확인하세요.'};
       env = CA.envFor(acc);
       ({ cmd, args } = codexLaunch([
         ...(allowBypass ? ['--dangerously-bypass-approvals-and-sandbox'] : []),
         ...cliModelEffortArgs('codex', useME.model, useME.effort),
         ...(samePlatform && sid ? ['resume', sid, ...(cont ? ['계속 진행해'] : [])]
-          : samePlatform && t0 ? ['resume', '--last', ...(cont ? ['계속 진행해'] : [])]
-            : nativeConverted ? ['resume', nativeConverted.sessionId, ...(nativeInitialPrompt && !verifyHandoff ? [nativeInitialPrompt] : [])]
+          : nativeConverted ? ['resume', nativeConverted.sessionId, ...(nativeInitialPrompt && !verifyHandoff ? [nativeInitialPrompt] : [])]
               : handoffPrompt && !verifyHandoff ? [handoffPrompt] : []),
       ]));
     } else if (targetAgent === 'agy') {
@@ -634,6 +611,7 @@ function createAccountSwitchService(hub) {
       cmd = 'claude.exe';
       if (pick.id !== 'default') {
         const acc = tokenAccounts().find((a) => a.id === pick.id);
+        if (!acc && pick.id !== '__cli__:claude') return {ok:false,error:'선택한 계정을 다시 확인하세요.'};
         if (acc?.type === 'claude' && acc.credentialsPath) env.CLAUDE_CONFIG_DIR = path.dirname(acc.credentialsPath);
         else if (acc) try { env.CLAUDE_CODE_OAUTH_TOKEN = acc.token(); } catch (e) { return { ok: false, error: `토큰을 읽지 못함: ${e.message}` }; }
       }
@@ -641,6 +619,52 @@ function createAccountSwitchService(hub) {
       else if (nativeConverted) args.push('--resume', nativeConverted.sessionId);
       if (allowBypass) args.push('--dangerously-skip-permissions');
       args.push(...cliModelEffortArgs('claude', useME.model, useME.effort));
+    }
+
+    const writeControl = async (term, data) => {
+      if (term.exited!==null || hub.terms.get(term.id)!==term) return;
+      const result = await term.proc.write(data);
+      if (result?.guardError) throw result.guardError;
+    };
+    if (samePlatform && t0 && openMode==='dashboard') {
+      const state=hub.termInfo(t0);
+      if (t0.exited!==null || hub.terms.get(t0.id)!==t0 || hub.termSessionId(t0)!==sid ||
+          state.inputDraft || state.queuedChatCount || state.dispatchPending ||
+          (!interrupt && (state.turnActive || state.needsInput || state.status==='busy')))
+        return {ok:false,error:'전환 준비 중 세션이 바뀌었습니다. 현재 상태를 확인하세요.'};
+    }
+    if (samePlatform && matchingTerms.length && openMode === 'dashboard') {
+      for (const tm of matchingTerms) {
+        if (tm.exited === null) {
+          if (hub.isCodexTerm(tm)) { await writeControl(tm, '\x03'); await hub.sleep(350); await writeControl(tm, '\x03'); }
+          else if (hub.isAgyTerm(tm)) { await writeControl(tm, '\x03'); await hub.sleep(250); await writeControl(tm, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(tm, '\r'); }
+          else { await writeControl(tm, '\x1b'); await hub.sleep(350); await writeControl(tm, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(tm, '\r'); }
+          if (!(await hub.waitFor(() => tm.exited !== null, 4500))) {
+            if (!force) return {ok:false,stuck:true,error:`기존 터미널(t:${tm.id})이 응답하지 않습니다. 강제 종료하고 전환할까요?`};
+            try { tm.proc.kill(); } catch {}
+            if (!(await hub.waitFor(() => tm.exited !== null, 3000))) {
+              return { ok: false, error: `기존 터미널(t:${tm.id})이 종료되지 않아 중복 실행을 막았습니다.` };
+            }
+          }
+        }
+      }
+    } else if (samePlatform && loc.live && openMode === 'dashboard') {
+      const gone = () => !hub.pidAlive(loc.s.pid) || (loc.term && loc.term.exited !== null);
+      if (loc.term) {
+        await writeControl(loc.term, '\x1b'); await hub.sleep(1000); await writeControl(loc.term, '/exit'); await hub.sleep(hub.SUBMIT_DELAY); await writeControl(loc.term, '\r');
+        if (!(await hub.waitFor(gone, 8000))) return {ok:false,error:'기존 터미널이 응답하지 않아 전환을 보류했습니다.'};
+      } else if (loc.console) {
+        if (!force) {
+          await hub.helperCall({ op: 'send', pid: loc.console.id, keys: ['esc'] }); await hub.sleep(1000);
+          await hub.helperCall({ op: 'send', pid: loc.console.id, text: '/exit' }); await hub.sleep(hub.SUBMIT_DELAY);
+          await hub.helperCall({ op: 'send', pid: loc.console.id, keys: ['enter'] });
+        }
+        if (!(await hub.waitFor(gone, force ? 1000 : 15000))) {
+          if (!force) return { ok: false, stuck: true, error: '기존 창의 프로세스가 /exit에 반응하지 않습니다. 강제 종료하고 전환할까요? (대화 기록은 보존됨)' };
+          try { process.kill(loc.s.pid); } catch {}
+          if (!(await hub.waitFor(gone, 8000))) return { ok: false, error: `기존 프로세스(pid ${loc.s.pid})를 종료하지 못했습니다.` };
+        }
+      }
     }
 
     const short = (pick.email || pick.label || targetAgent).replace(/@.*/, '');
@@ -660,8 +684,9 @@ function createAccountSwitchService(hub) {
       try { project = require('./harness').lib('project').listProjects().find((p) => p.state.director_session_id === sid) || null; } catch {}
       if (project) Object.assign(env, { RESEARCH_ROLE: 'director', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '200' });
     }
-    workspaceLaunch = await workspacePlan();
-    const t = hub.createTerm({
+    const recovery = require('./switch-recovery');
+    const opened = await recovery.spawn(hub, {
+      ...(samePlatform && t0?.meta?.operator ? {operator:true} : {}),
       cwd, cmd, args, env, title, customTitle,
       account: { id: pick.id, label: pick.label, kind: targetAgent, ...(pick.email ? { email: pick.email } : {}) },
       model: launchModel, effort: useME.effort, research: project ? project.dir : null,
@@ -669,10 +694,15 @@ function createAccountSwitchService(hub) {
       projectPrompt: inheritedProjectTask ? (handoffPrompt ? fingerprint(handoffPrompt) : t0?.meta?.projectPrompt) : undefined,
       workspaceLaunch, workspaceCli: targetAgent,
     });
-    if (apiSource) {
-      const spawned = await t.spawnResult;
-      if (!spawned?.ok) return { ok: false, error: spawned?.error || 'CLI 터미널을 열 수 없습니다.' };
+    let t = opened.term;
+    if (opened.failed && samePlatform && t0?.exited != null) {
+      t = await recovery.restore(hub,t0,sid,sourceAgent,workspaceLaunch,codexLaunch).catch(()=>null);
     }
+    if (!t) return {ok:false,code:opened.uncertain?'SPAWN_UNKNOWN':'SPAWN_FAILED',
+      delivery:opened.uncertain?'unconfirmed':'not-sent',error:opened.uncertain
+      ?'새 터미널 실행 여부를 확인 중입니다. 중복 실행을 막기 위해 목록을 확인하세요.'
+      :'터미널 실행에 실패했습니다. 기존 대화 기록은 유지됩니다.'};
+    if (opened.term) rememberLaunchPrefs(accountPrefs, {account:pick.id,agent:targetAgent,model:useME.model,effort:useME.effort});
     if (!apiSource) {
       const groups = hub.loadSessionGroups?.();
       const assignments = groups?.assignments;
@@ -687,9 +717,12 @@ function createAccountSwitchService(hub) {
     }
     hub.overviewStale?.();
     if (samePlatform && t0) {
-      const favs = hub.loadFavs();
+      const favs = hub.loadFavs?.() || [];
       if (favs.includes(`term:${t0.id}`)) fs.writeFileSync(hub.FAV_FILE, JSON.stringify(favs.map((k) => (k === `term:${t0.id}` ? `term:${t.id}` : k))));
     }
+    if (samePlatform) for (const tm of matchingTerms) if (tm.exited != null) hub.forgetTerm(tm);
+    if (!opened.term) return {ok:false,code:'SWITCH_RESTORED',restored:true,term:hub.termInfo(t),
+      delivery:'not-sent',error:'설정 변경에 실패해 기존 계정과 대화로 다시 열었습니다.'};
     if (project) {
       t.research = project.dir;
       require('./harness').lib('project').updateState(project.dir, (s) => {
@@ -719,8 +752,6 @@ function createAccountSwitchService(hub) {
     const dispatchPrompt = verifySameClaude ? '계속 진행해' : nativeConverted ? nativeInitialPrompt : handoffPrompt;
     if (verifyHandoff) {
       try {
-        const spawned = await t.spawnResult;
-        if (!spawned?.ok) throw new Error(spawned?.error || '터미널을 열 수 없습니다.');
         await waitForTerminalInput(hub, t);
         await dispatchTerminalPrompt(hub, t, dispatchPrompt, { cli: targetAgent });
       } catch (error) {
@@ -761,14 +792,15 @@ function createAccountSwitchService(hub) {
     } catch { return { model: '', effort: '', enabled: null }; }
   }
 
-  function readCodexModelsCache() {
+  function readCodexModelsCache(home,withLevels=false) {
     try {
-      const fp = path.join(os.homedir(), '.codex', 'models_cache.json');
+      const fp = path.join(home||path.join(os.homedir(), '.codex'), 'models_cache.json');
       const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
       const list = Array.isArray(raw?.models) ? raw.models : [];
       const visible = list.filter((m) => m && m.slug && m.visibility === 'list');
       const models = visible.map((m) => ({
         id: m.slug,
+        ...(withLevels && {levels:(m.supported_reasoning_levels||[]).map(l=>l.effort)}),
         label: m.display_name && m.display_name !== m.slug ? `${m.display_name} (${m.slug})` : m.slug,
       }));
       const effortSet = new Set();
@@ -874,6 +906,33 @@ function createAccountSwitchService(hub) {
       ...(agyModelsCache.models || []),
       ...agyDefaultModels,
     ].filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
+  }
+
+  const projectCatalogCache=new Map();
+  let quotaRefresh;
+  async function refreshProjectQuota(project){
+    if(!project?.autoModel || !['codex','claude'].includes(project.agent) || Date.now()-usageCache.at<60000)return;
+    quotaRefresh ||= aiUsage(false,false).finally(()=>{quotaRefresh=null;});
+    await Promise.race([quotaRefresh, new Promise(resolve=>setTimeout(resolve,750).unref())]);
+  }
+  function projectModelQuota(agent,account){
+    const usage=Date.now()-usageCache.at<300000 && usageCache.data;
+    return require('./project-model-quota')({agent,account,usage,rank:CA.rank,
+      swap:agent==='agy' && account && agySwap.getFast(),agy:agent==='agy' && !account && agyQuota.get()});
+  }
+
+  function projectModelCatalog(agent,account){
+    if(agent==='agy')return agyModelsCache.models?.length ? agyModelsCache.models : agyCliModels();
+    if(agent!=='codex')return [];
+    const cached=projectCatalogCache.get(account);
+    if(cached && Date.now()-cached.at<60000)return cached.models;
+    const acc=account && CA.accounts(USAGE_DIR).find(a=>a.id===account);
+    if(account && !acc)return [];
+    const home=acc && !acc.main ? acc.home : hub.codexHome;
+    const {models}=readCodexModelsCache(home,true);
+    if(projectCatalogCache.size>=32)projectCatalogCache.clear();
+    projectCatalogCache.set(account,{models,at:Date.now()});
+    return models;
   }
 
   function projectCliOptions() {
@@ -1026,9 +1085,9 @@ function createAccountSwitchService(hub) {
     USAGE_URL, USAGE_DIR, agyExe, agyQuota, agySwapExe, agySwap, codexExe, codexLaunch,
     checkUsageServer, usageHealth:health.current, localUsage, startUsageServer, ensureTrayMonitor, aiUsage,
     clearUsageCache: () => { usageCache = { at: 0, data: null }; },
-    tokenAccounts, geminiAccounts, ensureAgySwap, projectAccounts,
+    tokenAccounts, geminiAccounts, ensureAgySwap, projectAccounts, projectModelQuota, refreshProjectQuota,
     switchCandidates, codexCandidates, locateSession, allSwitchCandidates, onOldLogin,
-    launchExternalWindow, switchAccount, projectCliOptions, resolveCliAccountEnv,
+    launchExternalWindow, switchAccount, projectCliOptions, projectModelCatalog, resolveCliAccountEnv,
   };
 }
 

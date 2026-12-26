@@ -11,7 +11,7 @@
 
   const isDarkTheme = () => {
     const dt = document.documentElement.dataset.theme;
-    if (dt === 'dark') return true;
+    if (dt === 'dark' || dt === 'matrix') return true;
     if (dt === 'light') return false;
     return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
   };
@@ -71,7 +71,7 @@
       if (stage.closest('.pv-body')?.querySelector('.review-stage')) return;
       if (scale == null) {
         applyZoom(Math.max(1.5, currentRatio() * 1.5));
-        window.hubSakuga?.imageZoom?.(img,event);
+        window.hubStyleFx?.imageZoom?.(img,event);
       }
       else applyZoom(null);
     });
@@ -390,7 +390,7 @@
     let paneKind = 'preview';
     let sideProjectId = '';
     let viewMode = 'preview';
-    let lastLoadedSid = '';
+    let lastLoadedSid = '', listVersion = 0, listState = 'empty';
     let isPaneVisible = false;
     let lastPickSig = '';
     let lastRenderedSig = '';
@@ -486,7 +486,7 @@
     const askEl = $('[data-pv-ask]', rootEl);
     const areaEl = $('[data-pv-area]', rootEl);
     const reviewHistory = $('[data-pv-review-history]', rootEl);
-    const askTarget = artifactChatTarget();
+    let askTarget = artifactChatTarget();
     const bodyEl = $('[data-pv-body]', rootEl);
     const reviewSlot = $('[data-pv-review]', rootEl);
     const copy = $('[data-pv-copy]',rootEl);
@@ -505,7 +505,7 @@
         window.ChatFeed?.remember(readingKey,bodyEl.scrollTop);
     },{passive:true});
     let areaReview = null;
-    const openCurrentArtifactMenu = (x, y) => {
+    const openCurrentArtifactMenu = (x, y, origin) => {
       const cur = allItems().find((x) => x.id === selectedId);
       if (cur?.source !== 'artifact' || !cur.artifact || !window.ACH_ARTIFACT_MENU) return false;
       const sid = cur.sid || getSessionId?.() || '';
@@ -513,25 +513,25 @@
       window.ACH_ARTIFACT_MENU.open(
         x,
         y,
-        window.ACH_ARTIFACT_MENU.buildEntries(cur.artifact, { sid, itemUrl, target: askTarget }),
+        window.ACH_ARTIFACT_MENU.buildEntries(cur.artifact, { sid, itemUrl, target: askTarget }), document.body, origin,
       );
       return true;
     };
     if (barMenuEl) {
       barMenuEl.onclick = () => {
         const r = barMenuEl.getBoundingClientRect();
-        openCurrentArtifactMenu(r.left, r.bottom + 4);
+        openCurrentArtifactMenu(r.left, r.bottom + 4, barMenuEl);
       };
     }
     bodyEl.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-pv-pdf-menu]');
       if (!btn) return;
       const r = btn.getBoundingClientRect();
-      openCurrentArtifactMenu(r.left, r.top - 4);
+      openCurrentArtifactMenu(r.left, r.top - 4, btn);
     });
     $('.pv-shell', rootEl)?.addEventListener('contextmenu', (e) => {
       if (paneKind !== 'preview' || e.target.closest('input, textarea, select')) return;
-      if (openCurrentArtifactMenu(e.clientX, e.clientY)) e.preventDefault();
+      if (openCurrentArtifactMenu(e.clientX, e.clientY, e.target)) e.preventDefault();
     });
 
     const stopPaneAreaReview = () => {
@@ -558,7 +558,10 @@
       if (isPaneVisible === next) { syncBarSideButtons(); return; }
       isPaneVisible = next;
       if (!next) window.ChatFeed?.remember(previewKey(), null);
-      if (!next) stopPaneAreaReview();
+      if (!next) {
+        lastLoadedSid = '';
+        stopPaneAreaReview();
+      }
       rootEl.hidden = !next;
       if (resizerEl) resizerEl.hidden = !next;
       splitEl?.classList.toggle('has-pv', next);
@@ -577,7 +580,7 @@
     const itemRenderSig = (item, mode) => {
       if (!item) return 'empty';
       if (item.source === 'code') return `code|${item.id}|${mode}|${String(item.code || '').length}|${String(item.code || '')}`;
-      return `art|${item.id}|${mode}|${item.artifact?.mtime || 0}|${item.artifact?.size || 0}`;
+      return `art|${item.sid}|${item.id}|${mode}|${item.artifact?.mtime || 0}|${item.artifact?.size || 0}`;
     };
 
     let lastSideKey = '';
@@ -677,6 +680,7 @@
         if (forcePaint || lastRenderedSig !== sig) renderSpecialPanel();
         return;
       }
+      if (isPaneVisible && !lastLoadedSid && getSessionId?.()) void refresh();
       const list = allItems();
       const cur = findItem(selectedId);
       if (isPaneVisible) window.ChatFeed?.remember(previewKey(), cur?.source === 'artifact' ? cur.artifact : null);
@@ -718,9 +722,12 @@
         readingKey = '';
         bodyEl.paintVersion = (bodyEl.paintVersion || 0) + 1;
         stopPaneAreaReview();
-        if (lastRenderedSig !== 'empty' || forcePaint) {
-          lastRenderedSig = 'empty';
-          bodyEl.innerHTML = `<div class="empty" style="padding:24px;text-align:center;line-height:1.6">대화 중 생성된 HTML · Markdown · Mermaid 플로우차트의 미리보기 버튼이나 파일 링크를 누르면 이 창에서 바로 확인할 수 있습니다.</div>`;
+        if (lastRenderedSig !== listState || forcePaint) {
+          lastRenderedSig = listState;
+          const note = listState === 'loading' ? '산출물 목록을 불러오는 중…'
+            : listState === 'error' ? '목록을 불러오지 못했습니다. 새로고침을 눌러 다시 시도하세요.'
+            : '채팅에서 파일 링크나 미리보기 버튼을 누르면 여기에 표시됩니다.';
+          bodyEl.innerHTML = `<div class="empty" role="status">${note}</div>`;
         }
         return;
       }
@@ -748,12 +755,16 @@
     const loadArtifacts = async (force = false) => {
       const sid = getSessionId?.();
       if (!sid) { artItems = []; return; }
-      if (!force && sid === lastLoadedSid && artItems.length) return;
+      if (!force && sid === lastLoadedSid) return;
+      const version = ++listVersion;
       lastLoadedSid = sid;
+      listState = 'loading';
       try {
-        const r = await window.api(`/api/artifacts?session=${encodeURIComponent(sid)}`);
-        const raw = r?.items || [];
-        artItems = raw
+        const r = await window.api(`/api/artifacts?session=${encodeURIComponent(sid)}`, {requireOk:true});
+        if (version !== listVersion || !rootEl.isConnected || sid !== getSessionId?.()) return;
+        listState = 'empty';
+        const selected = artItems.find(it => it.id === selectedId && it.sid === sid);
+        artItems = (r?.items || [])
           .filter((it) => !it.referenceOnly && (it.main || ['html', 'markdown', 'image', 'pdf'].includes(it.kind)))
           .slice(0, 30)
           .map((it) => ({
@@ -765,8 +776,15 @@
             sid,
             artifact: it,
           }));
+        // Keep a directly opened file and its loaded text while the picker catches up.
+        if (selected && !force) {
+          const index = artItems.findIndex(item => item.id === selected.id);
+          if (index < 0) artItems.unshift(selected);
+          else if (itemRenderSig(selected, viewMode) === itemRenderSig(artItems[index], viewMode)) artItems[index] = selected;
+        }
       } catch {
-        artItems = [];
+        // A transient list error must not replace an already opened file.
+        if (version === listVersion) listState = 'error';
       }
     };
 
@@ -899,6 +917,9 @@
       const initial = $('img, iframe', bodyEl);
       if (!initial || areaReview || !canReviewArtifactArea(item)) return;
       previewEntrance?.cancel();
+      const source = askTarget;
+      const target = artifactReviewTarget(source);
+      if (!target) return toast('같은 대화에 연결된 터미널이 여러 개입니다. 보낼 터미널을 선택하세요.');
       const review = {};
       const isActive = () => areaReview === review && rootEl.isConnected;
       areaReview = review;
@@ -908,9 +929,9 @@
           initial, slot: reviewSlot, item, isActive,
           async onSubmit(message, sent, regions, comment) {
             const text = `${quotePath(item.abs || item.path)}\n${message}`;
-            await sendTrackedArtifactReview(initial.src, askTarget, text, comment,
-              message => sendWithRegionCheck(initial, item, regions, askTarget, message,
-                () => sendAreaReviewInChat(message, askTarget), comment));
+            await sendTrackedArtifactReview(initial.src, target, text, comment,
+              message => sendWithRegionCheck(initial, item, regions, source, message,
+                () => target.kind === 'term' ? sendArtifactReviewToTerm(target,message) : sendAreaReviewInChat(message,target), comment));
             await sent();
           },
           onStop() { stopPaneAreaReview(); areaEl.focus(); },
@@ -945,7 +966,13 @@
       }
     };
     $('[data-pv-refresh]', rootEl).onclick = async () => {
-      if (paneKind === 'preview') await loadArtifacts(true);
+      if (paneKind === 'preview') {
+        const loading = loadArtifacts(true);
+        const version = listVersion;
+        if (!findItem(selectedId)) syncControlsAndPaint();
+        await loading;
+        if (version !== listVersion || !isPaneVisible || paneKind !== 'preview') return;
+      }
       syncControlsAndPaint(true);
     };
     $('[data-pv-close]', rootEl).onclick = () => {
@@ -954,6 +981,10 @@
     };
 
     const refresh = async (force = false) => {
+      if (!isPaneVisible || paneKind !== 'preview') {
+        lastLoadedSid = '';
+        return;
+      }
       await loadArtifacts(force);
       if (isPaneVisible && paneKind === 'preview') syncControlsAndPaint();
     };
@@ -966,6 +997,23 @@
       togglePanel,
       scanChatBlocks,
       refresh,
+      resetSession() {
+        stopPaneAreaReview();
+        askTarget = artifactChatTarget();
+        listVersion++;
+        listState = 'empty';
+        lastLoadedSid = lastRenderedSig = readingKey = sideProjectId = '';
+        lastPickSig = null;
+        chatItems = [];
+        manualItems = [];
+        artItems = [];
+        selectedId = '';
+        viewMode = 'preview';
+        bodyEl.paintVersion = (bodyEl.paintVersion || 0) + 1;
+        bodyEl.replaceChildren();
+        pickEl.replaceChildren();
+        if (isPaneVisible) syncControlsAndPaint(true);
+      },
       isOpen: () => isPaneVisible,
       currentPanel: () => paneKind,
       activeArtifact: (sid) => {

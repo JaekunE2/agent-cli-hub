@@ -8,6 +8,25 @@ export function choices(value){
   return select
 }
 export let syncFollow=()=>{}
+export function reviewOptions(max){
+  const {continuous,reviewCap,parallel}=$('flowForm').elements
+  if(max!==undefined){
+    continuous.disabled=!Number.isInteger(max)
+    if(continuous.disabled)continuous.checked=false
+    else if(reviewCap.max!==String(max)){
+      reviewCap.max=max
+      reviewCap.value=max
+    }
+  }
+  const enabled=continuous.checked&&!$('flowRepeat').hidden
+  $('flowLimit').hidden=!enabled
+  reviewCap.disabled=!enabled
+  const n=reviewCap.valueAsNumber
+  $('flowCost').textContent=continuous.disabled?'허브의 통합 작업 모듈을 갱신한 뒤 사용할 수 있습니다.':
+    !enabled?'검수 통과 후에도 새 문제를 찾아 수정하고 다시 검토합니다.':
+    !reviewCap.validity.valid?'1~'+reviewCap.max+' 사이의 정수를 입력하세요.':
+    '최대 '+(2*n+3+Number(parallel.checked))+'개 답변을 사용합니다. 개선점이 없거나 같은 결과가 반복되면 일찍 멈춥니다.'
+}
 async function setupAccess(update){
   if(typeof parent.api!=='function')return
   const access=$('flowAccess'),save=$('flowApply'),mode=$('flowMode'),status=$('flowSaved')
@@ -48,6 +67,8 @@ async function setupAccess(update){
 }
 export function setup(start,preview){
   const f=$('flowForm'),e=f.elements
+  e.reviewCap.required=true
+  e.reviewCap.oninput=()=>reviewOptions()
   const storage='relay.integrated.teams.v2'
   const presets=new Map([
     ['통합 기획',['Dots','codex','Muse','claude']],
@@ -156,6 +177,9 @@ export function setup(start,preview){
   const placeholder=e.goal.placeholder
   let talk=false,policy
   function mode(on){
+    $('mission').hidden=true
+    $('flowExecute').setAttribute('aria-pressed','false')
+    $('flowLayout').hidden=$('flowStatus').hidden=$('flowAlert').hidden=false
     talk=on
     if(on)quick()
     $('flowTalk').setAttribute('aria-pressed',String(on))
@@ -188,6 +212,7 @@ export function setup(start,preview){
       $('flowSelected').textContent+' · 기존 주제와 직전 정리도 전달합니다.'
   }
   function notice(event){
+    reviewOptions()
     const cfg=policy?.config
     const denied=k=>cli(k)&&cfg&&(cfg.mode==='off'||!cfg.allowedAgents.includes(k))
     const hidden=k=>['bird','duet','grok'].includes(k)&&$(k+'Tab')?.hidden!==false
@@ -305,7 +330,9 @@ export function setup(start,preview){
     if(talk){
       return start({op:'start',mode:'discussion',members:selected,adaptive:e.adaptive.checked,goal:e.goal.value.trim(),account:Number(e.muse.value)})
     }
-    start({op:'start',goal,team:e.preset.value,roles:Object.fromEntries(keys.map((k,i)=>[k,fields[i].value])),
+    start({op:'start',goal,team:e.preset.value,
+      ...(e.continuous.checked?{continuous:true,limit:e.reviewCap.valueAsNumber}:{}),
+      roles:Object.fromEntries(keys.map((k,i)=>[k,fields[i].value])),
       parallel:e.parallel.checked,account:Number(e.muse.value)})
   }
   return ()=>{

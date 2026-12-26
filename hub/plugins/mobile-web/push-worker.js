@@ -1,11 +1,12 @@
 'use strict';
+const hubPath = self.registration?.scope ? new URL(self.registration.scope).pathname : '/';
 const validTarget = value => typeof value==='string' &&
   /^(?:term:\d{1,16}|structured:chat-[a-f0-9-]{36}|gemini:gemini-[a-f0-9-]{36}|recent:[\w.-]{1,200})$/.test(value);
 async function hubWindows() {
   const all = await self.clients.matchAll({type:'window',includeUncontrolled:true});
   return all.filter(c => {
     const u = new URL(c.url);
-    return u.origin===self.location.origin && u.pathname==='/' && c.frameType!=='nested';
+    return u.origin===self.location.origin && u.pathname===hubPath && c.frameType!=='nested';
   });
 }
 
@@ -26,7 +27,7 @@ self.addEventListener('push', e => {
   const status=Object.hasOwn(bodies,data?.status) ? bodies[data.status] : '세션을 확인하세요.';
   const body=name && agent ? agent+' · '+status : status;
   e.waitUntil(self.registration.showNotification(title,{
-    body,icon:'/icon-192.png',tag:'hub-'+(target||'test'),renotify:true,data:{target},
+    body,icon:hubPath+'icon-192.png',tag:'hub-'+(hubPath==='/'?'':hubPath)+(target||'test'),renotify:true,data:{target},
   }));
 });
 
@@ -42,12 +43,12 @@ self.addEventListener('notificationclick', e => {
         hit.postMessage({type:'hub-push-open',target});
         return;
       }
-      return self.clients.openWindow('/#'+target+':chat');
+      return self.clients.openWindow(hubPath+'#'+target+':chat');
     }
     if (hit) await hit.focus();
     if (hit && !url) return;
-    const old=new URL(url||'/',self.location.origin);
-    const safe=old.origin===self.location.origin && old.pathname==='/' ? old.href : '/';
+    const old=new URL(url||hubPath,self.location.origin);
+    const safe=old.origin===self.location.origin && old.pathname===hubPath ? old.href : hubPath;
     return hit ? hit.navigate(safe) : self.clients.openWindow(safe);
   })());
 });

@@ -10,8 +10,8 @@ const {chromium}=require('playwright');
    const writes=[],errors=[];
    p.on('pageerror',e=>errors.push(e.message));
    await p.route('**/api/term/send',async r=>{
-     const {id,text}=r.request().postDataJSON();
-     writes.push([id,text]);
+     const {id,text,cooperate}=r.request().postDataJSON();
+     writes.push([id,text,cooperate]);
      await r.fulfill({json:{ok:true}});
    });
    await p.goto(app.url);
@@ -22,6 +22,7 @@ const {chromium}=require('playwright');
      window.dispatchEvent(new Event('hub:pipeline-change'));
    });
    const input=p.locator('[data-chat-prompt]:visible').first();
+   await p.locator('[data-cooperate]').first().selectOption('agy');
    await input.fill('first');
    await input.press('Enter');
    await input.fill('second');
@@ -37,7 +38,7 @@ const {chromium}=require('playwright');
    });
    await p.waitForFunction(()=>!chatPipelineQueues.get('term:2')?.length&&!chatOutboxes.size);
    await input.fill('다음 초안');
-   assert.deepEqual(writes,[['2','first'],['2','second']]);
+   assert.deepEqual(writes,[['2','first','agy'],['2','second',undefined]]);
    assert.deepEqual(errors,[]);
    console.log('PASS return to released pipeline queue, ordered exactly once');
  }finally{await browser.close();await app.close()}

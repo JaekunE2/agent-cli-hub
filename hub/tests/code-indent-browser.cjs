@@ -1,0 +1,44 @@
+'use strict';
+const assert=require('node:assert/strict');
+require('./code-nav-fixture')(async({p,ta,files,fits})=>{
+  const source=files['main.js'];
+  const select=(a,b=a)=>ta.evaluate((el,[a,b])=>{
+    el.focus();
+    el.setSelectionRange(a,b,'backward');
+    el.dispatchEvent(new Event('select',{bubbles:true}));
+  },[a,b]);
+  const bounds=()=>ta.evaluate(el=>[el.selectionStart,el.selectionEnd]);
+  const last=source.indexOf('last');
+  await select(3,last);
+  await ta.press('Control+]');
+  const changed='  const start=1;\n  answer(3);\nlast();';
+  assert.equal(await ta.inputValue(),changed);
+  assert.deepEqual(await bounds(),[5,last+4]);
+  await ta.press('Control+z');
+  assert.equal(await ta.inputValue(),source);
+  await select(3,last);
+  await p.locator('[data-cw-indent="in"]').click();
+  assert.equal(await ta.inputValue(),changed);
+  await p.locator('[data-cw-indent="out"]').click();
+  assert.equal(await ta.inputValue(),source);
+  assert.deepEqual(await bounds(),[3,last]);
+  assert.ok(await fits());
+  await select(last+1);
+  await ta.press('Control+]');
+  assert.equal(await ta.inputValue(),source.replace('last','  last'));
+  assert.deepEqual(await bounds(),[last+3,last+3]);
+  await ta.press('Control+[');
+  assert.equal(await ta.inputValue(),source);
+  await ta.fill('\t함수()\n   foo\nbar');
+  await select(0,9);
+  await ta.press('Control+[');
+  assert.equal(await ta.inputValue(),'함수()\n foo\nbar');
+  await ta.fill('one\ntwo');
+  await select(0,7);
+  await ta.evaluate(el=>{
+    document.execCommand=()=>false;
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:']',ctrlKey:true,bubbles:true}));
+  });
+  assert.equal(await ta.inputValue(),'  one\n  two');
+  assert.ok(await p.isVisible('[data-cw-dirty]'));
+}).catch(e=>{console.error(e);process.exitCode=1});

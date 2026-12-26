@@ -37,7 +37,8 @@
   const shade=document.createElement('div');
   shade.className='hub-menu-shade';
   shade.setAttribute('aria-hidden','true');
-  document.body.append(shade);
+  // Keep the menu shield before popovers so its sibling selector stays local.
+  document.body.prepend(shade);
   shade.addEventListener('pointerdown',event=>event.preventDefault());
   window.addEventListener('click',event=>{
     if(event.target!==shade)return;
@@ -207,9 +208,10 @@
       el.id = 'hubOfflineBanner';
       el.setAttribute('role', 'status');
       el.setAttribute('aria-live', 'polite');
-      el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:9999;padding:8px 12px;border-radius:10px;background:var(--warn,#d97706);color:#fff;font-size:12.5px;font-weight:600;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.28)';
+      el.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(56px + env(safe-area-inset-top,0px));pointer-events:none;z-index:9999;padding:8px 12px;border-radius:10px;background:var(--warn,#d97706);color:#fff;font-size:12.5px;font-weight:600;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.28)';
       el.textContent = '네트워크 오프라인 — 연결이 복구되면 자동으로 다시 동기화됩니다.';
       document.body.appendChild(el);
+      setTimeout(()=>el.remove(),5000);
     }
   };
   window.addEventListener('offline', syncOfflineBanner);

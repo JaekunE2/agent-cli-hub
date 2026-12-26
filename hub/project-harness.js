@@ -264,7 +264,7 @@ function resolveTaskRole(task) {
   return ROLE_IDS.includes(inferred) ? inferred : 'dev';
 }
 
-function resolveTaskConfig(project, task, harnessState, { preferProject = true } = {}) {
+function resolveTaskConfig(project, task, harnessState, { preferProject = true, hub } = {}) {
   const parent = task?.parentId ? (project?.tasks || []).find((x) => x.id === task.parentId) : null;
   const roleId = resolveTaskRole(task);
   const rolePreset = harnessState?.roles?.[roleId] || DEFAULT_ROLE_PRESETS[roleId] || DEFAULT_ROLE_PRESETS.dev;
@@ -293,14 +293,28 @@ function resolveTaskConfig(project, task, harnessState, { preferProject = true }
     || (sameAsProject ? project?.effort : '')
     || '';
 
-  return { agent, agentSource, account: account || '', model, effort, roleId, rolePreset, parent };
+  const config={ agent, agentSource, account: account || '', model, effort, roleId, rolePreset, parent };
+  const policy=require('./project-auto-model');
+  if(preferProject && project?.autoModel && policy.automatic(project,config,task)
+      && !(sameAsParent && (parent.model || parent.effort))){
+    const routing=policy.catalog(hub,project);
+    const choice=[task.lastRun?.autoModel && !task.lastRun.selectionStale && task.lastRun,task.aiChoice].find(x=>policy.valid(routing,x));
+    Object.assign(config,{autoModel:true,model:choice?.model || '',effort:choice?.effort || '',reason:choice?.reason});
+  }
+  return config;
 }
 
+function decisionVersion(project){
+  return project?.decisions ? require('node:crypto').createHash('sha256').update(project.decisions).digest('hex').slice(0,10):'';
+}
 function buildTaskHarnessPrompt(project, task, effectiveAgent, harnessState) {
   const roleId = resolveTaskRole(task);
   const role = harnessState?.roles?.[roleId] || DEFAULT_ROLE_PRESETS[roleId] || DEFAULT_ROLE_PRESETS.dev;
   const adapter = harnessState?.adapters?.[effectiveAgent] || DEFAULT_AGENT_ADAPTERS[effectiveAgent] || null;
   const parts = [];
+  if(project?.decisions) parts.push('[프로젝트 공유 결정] '+decisionVersion(project)+'\n'+project.decisions);
+  if(project?.wikiContext && task.role==='plan')parts.push(project.wikiContext);
+  if(project?.refsBlock && task.role==='plan')parts.push(project.refsBlock);
   parts.push(`[Role 하네스 · ${role.label || roleId}]\n${roleTemplateWithVerification(roleId, role.template)}`);
   if (adapter?.rules) {
     parts.push(`[CLI 어댑터 · ${adapter.label || effectiveAgent}]\n${adapter.rules}`);
@@ -334,7 +348,7 @@ function computeHarnessStats(projectsList = []) {
       if (task.stage !== 'done') continue;
       const roleId = resolveTaskRole(task);
       const agent = task.lastRun?.agent || task.agent || project.agent || 'codex';
-      const model = task.model || project.model || 'default';
+      const model = task.lastRun?.model || task.model || (project.autoModel ? task.aiChoice?.model : project.model) || 'default';
       const row = (byRole[roleId] ||= { roleId, done: 0, firstPass: 0, retries: 0, models: {} });
       row.done++;
       const retried = Number(task.retryCount || 0) > 0 || /수정 재시도/.test(task.reviewNote || '');
@@ -357,7 +371,7 @@ module.exports = {
   createProjectHarnessStore,
   resolveTaskRole,
   resolveTaskConfig,
-  buildTaskHarnessPrompt,
+  buildTaskHarnessPrompt, decisionVersion,
   roleTemplateWithVerification,
   checkRoleWriteScope,
   computeHarnessStats,

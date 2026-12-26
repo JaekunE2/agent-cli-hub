@@ -35,6 +35,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   assert.equal(await p.locator('[data-gr-checks]').count(),0);
   await p.click('[data-drw-close]');
   await p.locator('[data-chat-tools]:visible').first().click();
+  await p.getByRole('menuitem',{name:'더 보기',exact:true}).click();
   await p.locator('.more-menu button').filter({hasText:'체크리스트'}).click();
   await p.click('[data-template]');
   await p.fill('[data-session-checks] form input','확인 <test>');
@@ -49,6 +50,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
     assert.equal(await p.inputValue(input),id==='1'?'':'두 번째 세션 초안');
     await p.click('[data-drw-close]');
     await p.locator('[data-chat-tools]:visible').first().click();
+    await p.getByRole('menuitem',{name:'더 보기',exact:true}).click();
     assert.equal(await p.locator('.more-menu button').filter({hasText:'체크리스트'}).innerText(),id==='1'?'체크리스트':'체크리스트 1/5');
   }
   assert.deepEqual(errors,[]);

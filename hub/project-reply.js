@@ -22,6 +22,8 @@ function createProjectReplyRoute(hub, queue, accountKey) {
     const termId = term ? String(term.id) : null;
     const sessionId = chat?.id || (term && hub.termSessionId?.(term)) || null;
     const agent = chat?.agent || (term && hub.agentOf(term));
+    if (post && mode!=='cancel' && task.writePaths?.length===0 && !(chat?.projectReadOnly || term?.meta.projectTask.readOnly))
+      return send(res,409,{...identity,error:'현재 세션이 읽기 전용으로 시작되지 않았습니다. 새 작업으로 시작하세요.'});
     const active = task.stage === 'doing' && !task.reviewPaused;
     const session = { ...identity, termId, sessionId };
     const readReceipts = () => chat ? structuredReply(hub, chat, session) : term

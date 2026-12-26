@@ -27,9 +27,13 @@ module.exports = async function projectImprovement(projects, input, start) {
       return { status: 200, result };
     }
   }
+  if (project.planFirst && !taskId && action==='run')
+    return fail(409,'새 작업은 프로젝트 계획을 검토한 뒤 실행하세요.');
   const task = taskId && project.tasks.find(item => item.id === taskId && (item.version || '') === version);
   if (taskId && !task) return fail(404, '현재 버전에서 작업을 찾을 수 없습니다.');
   if (version && !project.versions?.some(item => item.number === version)) return fail(409, '프로젝트 버전이 변경되었습니다.');
+  if (task && project.planFirst && (!task.writePaths || input.sameScopeRevision!==project.revision))
+    return fail(409,'담당 경로와 실행 설정을 확인한 뒤 같은 범위로 보내거나 새 계획을 요청하세요.');
   if (task && ['review', 'merge'].includes(task.stage)) return fail(409, '검토 또는 병합이 끝난 뒤 추가 지시를 보내세요.');
 
   const id = taskId || requestId;

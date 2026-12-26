@@ -1,9 +1,7 @@
 'use strict';
 const { context, provisional, eligible } = require('./chat-progress-context');
 const { settled, transition, report } = require('./chat-progress-state');
-const { appendProgress, extractProgress } = require('./chat-progress-prompt');
-const agyResumes = new WeakMap();
-const AGY_RESUME_PROMPT = '진행 보고 직후 턴이 조기 종료되었습니다. 남은 작업을 이어서 진행하고 최종 답변을 완료해 주세요.';
+const { extractProgress } = require('./chat-progress-prompt');
 
 // Only the authenticated dispatch path creates requests. Terminal echoes never count.
 module.exports = (hub, store, start) => {
@@ -150,30 +148,10 @@ module.exports = (hub, store, start) => {
           if (transition(row,'done',{final:true})) store.save(book);
         } else if ((row.history.length > 0 || info.turnEndedAt >= row.startedAt) &&
             Date.now() - Math.max(info.lastOutputAt, lastReportAt) > 4000) {
-          const prev = agyResumes.get(row) || { count: 0, lastAt: 0 };
-          if (row.status === 'running' && row.history.length > 0 && row.percent !== 100 && !row.candidate &&
-              !term.restoring && term.exited == null && typeof hub.writeInteractiveTerm === 'function' &&
-              prev.count < 3 && Date.now() - prev.lastAt > 10000) {
-            agyResumes.set(row, { count: prev.count + 1, lastAt: Date.now() });
-            const nudge = appendProgress(AGY_RESUME_PROMPT, row.requestId, 'tag');
-            void Promise.resolve(hub.writeInteractiveTerm(term, nudge))
-              .then(async (ok) => {
-                if (!ok || term.exited != null) return;
-                await new Promise((r) => setTimeout(r, 350));
-                if (term.exited != null) return;
-                await hub.writeInteractiveTerm(term, '\r');
-                const seqAfterEnter = term._interactiveInputSeq;
-                await new Promise((r) => setTimeout(r, 1200));
-                if (term.exited != null || term._interactiveInputSeq !== seqAfterEnter) return;
-                const live = typeof hub.termInfo === 'function' ? hub.termInfo(term) : null;
-                if (live?.status === 'idle' && !live.needsInput && !live.startupBlock) {
-                  await hub.writeInteractiveTerm(term, '\r');
-                }
-              })
-              .catch(() => {});
-          } else if (Date.now() - Math.max(info.lastOutputAt, lastReportAt, prev.lastAt) > 6000) {
-            if (transition(row,'done',{final:false})) store.save(book);
-          }
+          if (info.responseKind || doc?._work?.calls?.length || term._promptSubmission) return;
+          if (require('./chat-progress-agy')(hub,term,info,book,row)) return;
+          if (Date.now() - Math.max(info.lastOutputAt, lastReportAt) > 6000 &&
+              transition(row,'done',{final:false})) store.save(book);
         }
       } else if (info.turnEndedAt >= row.startedAt && row.status === 'running' &&
           Date.now() - Math.max(info.lastOutputAt, info.turnEndedAt) > 6000) {

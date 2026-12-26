@@ -29,7 +29,7 @@ module.exports=function watch(hub,repository=require('./forge').repository,clean
         try {
           const current=()=>{
             const project=hub.projects.list().find(p=>p.id===row.id);
-            if(!project || get(project,row.task)!==row || project.currentVersion!==row.version)return;
+            if(!project || project.pausedAt || get(project,row.task)!==row || project.currentVersion!==row.version)return;
             const card=row.task && project.tasks.find(t=>t.id===row.task);
             const cwd=row.task ? card && (card.worktreePath || versionWorkspace(project,card.version)) : project.cwd;
             if(cwd===row.cwd)return project;

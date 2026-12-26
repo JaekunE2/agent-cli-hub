@@ -15,7 +15,7 @@ const fixture=require('./browser-fixture');
     return true;
   });
   try {
-    browser=await chromium.launch();
+    browser=await chromium.launch({args:['--disable-gpu']});
     const p=await browser.newPage();
     p.setDefaultTimeout(4000);
     p.on('pageerror',e=>errors.push(e.message));

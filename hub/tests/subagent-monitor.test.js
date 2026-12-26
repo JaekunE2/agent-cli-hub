@@ -77,6 +77,27 @@ test('agy planner call and tool response expose the returned conversationId', t 
   assert.equal(list()[0].status, 'done');
 });
 
+test('child lookup shares one terminal pass but follows reassignment on the next poll', t => {
+  const { hub, root, file, append, list } = setup(t, 'codex');
+  const other = {id:'2', meta:{}, status:'idle', sessionId:'worker-2', agent:'codex'};
+  hub.terms.set(other.id,other);
+  const lookup = t.mock.method(hub,'termSessionId');
+  for(let i=1;i<=8;i++){
+    const id = 'worker-'+i, child = path.join(root,id+'.jsonl');
+    append(child,{type:'session_meta'});
+    hub.index.set(id,{agent:'codex',file:child});
+    append(file,{type:'response_item',payload:{type:'function_call',name:'spawn_agent',call_id:id,arguments:'{}'}},
+      {type:'event_msg',payload:{type:'item_completed',item:{
+        type:'SubAgentActivity',id,kind:'started',agent_thread_id:id,agent_path:'/root/'+id
+      }}});
+  }
+  const linked = () => list().filter(row=>row.targetTermId==='2').map(row=>row.targetSessionId);
+  assert.deepEqual(linked(),['worker-2']);
+  assert.equal(lookup.mock.calls.filter(c=>c.arguments[0]===other).length,1);
+  other.sessionId='worker-7';
+  assert.deepEqual(linked(),['worker-7']);
+});
+
 test('Codex SubAgentActivity links the original call to its child and captures the final message', t => {
   const { hub, file, root, list, append, sessionId } = setup(t, 'codex');
   const activity = (id, kind) => ({ type: 'event_msg', payload: { type: 'item_completed',
@@ -148,6 +169,19 @@ for (const stoppedBy of ['idle', 'exited', 'interrupt']) test(`orphaned call sta
   term.status = 'busy';
   term.exited = null;
   assert.equal(list()[0].status, 'stopped');
+});
+
+test('reused unbound terminal numbers never inherit the previous worker or its messages', t=>{
+  const {hub,term,list}=setup(t,'claude');
+  term.sessionId=null;
+  term.startedAt=10;
+  require('../subagent-monitor').recordHook(hub,{termId:'1',event:{
+    type:'call',tool:'Agent',id:'first',ts:11,input:{prompt:'only in the first terminal'}
+  }});
+  assert.equal(list()[0].id,'first');
+  hub.terms.set('1',{...term,startedAt:15});
+  assert.deepEqual(list(),[]);
+  assert.equal(readSubagentDetail(hub,{termId:'1',id:'first'}).ok,false);
 });
 
 test('native hook is immediate, deduplicates against tail, and links Hub child terminals', t => {

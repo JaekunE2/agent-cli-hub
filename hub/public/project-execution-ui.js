@@ -19,7 +19,6 @@ function bindProjectExecution(dialog, project) {
     host.append(row);
     const agent = row.querySelector('[name=agent]');
     agent.prepend(new Option(fallback, ''));
-    if (key === 'plan') agent.querySelector('[value=cursor]').remove();
     const selected = defaults[key];
     agent.value = selected?.agent || '';
     const sync = () => { row.querySelector('[data-options]').hidden = !agent.value; };

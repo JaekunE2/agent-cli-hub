@@ -42,6 +42,7 @@ function mergeMonotonicTok(prev, next) {
 }
 
 module.exports = function projects(file = path.join(__dirname, 'data', 'projects.json')) {
+  const bodies=require('./project-chat-storage')(file);
   let cache = null;
   const peekEntry = () => {
     let st;
@@ -70,6 +71,13 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       cache = { missing: false, mtimeMs: st.mtimeMs, size: st.size, data: structuredClone(data), hiddenSet: null, ownersMap: null };
     } catch { cache = null; }
   };
+  const planAlerts=new WeakMap(), chatTags=new WeakMap();
+  const {shortId}=require('./project-leader-feed');
+  function tag(value) {
+    if (!value) return '';
+    if (!chatTags.has(value)) chatTags.set(value,shortId(value));
+    return chatTags.get(value);
+  }
   const updateLeaderTurn = (data, projectId, turn) => {
     const link = data.links[projectId] ||= { ids: [] };
     const turns = link.leaderTurns ||= [];
@@ -84,16 +92,48 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
   };
   return {
     // All fields in one board response use the same revision, including newly observed runs.
-    board(pairs, liveResolver) {
-      const data = read();
+    board(pairs, liveResolver, selected = null) {
+      const {summary, headers, ledger} = require('./project-board-summary');
+      const compact = selected !== null;
+      const data = compact ? ledger(peek(), pairs) : read();
       this.remember(pairs, data);
       return this.list(data).map(project => {
         const { id } = project;
         const link = data.links[id];
-        return { ...project, sessionIds: link?.ids || [], sessionRuns: this.sessionRuns(id, data),
-          attempts: this.attempts(id, data), tokens: this.tokenSummary(id, liveResolver, data),
-          subChats: link?.subChats || {}, resources: Array.isArray(link?.resources) ? link.resources : [] };
+        const common = { sessionIds: link?.ids || [], sessionRuns: this.sessionRuns(id, data),
+          resources: Array.isArray(link?.resources) ? link.resources : [] };
+        if (compact && id !== selected) return structuredClone({...summary(project), ...common});
+        const board = { ...project, ...common, attempts: this.attempts(id, data),
+          tokens: this.tokenSummary(id, liveResolver, data),
+          subChats: compact ? headers(link?.subChats) : bodies.expand(link?.subChats) };
+        return compact ? structuredClone(board) : board;
       });
+    },
+    lifecycle(id,revision,action) {
+      const old=peek().projects.find(p=>p.id===id);
+      if(!old || old.revision!==revision) throw Error('프로젝트가 변경되었습니다. 다시 확인하세요.');
+      if(!['pause','archive','restore','resume'].includes(action) ||
+         (!!old.archivedAt !== (action==='restore'))) throw Error('프로젝트 상태를 확인하세요.');
+      if(action==='resume'){
+        const uncertain=old.tasks.filter(t=>this.hasUnconfirmedSubChat(id,t.id) ||
+          t.lastRun?.apiState==='uncertain' || t.reviewStatus==='awaiting-input');
+        if(uncertain.length) throw Error('재개 전 전달 또는 응답 확인 필요 · '+uncertain.map(t=>t.title).join(', '));
+      }
+      if(action==='resume'&&!old.pausedAt || action==='pause'&&old.pausedAt)return old;
+      const data=read();
+      const project=data.projects.find(p=>p.id===id);
+      if(action==='resume') delete project.pausedAt;
+      else project.pausedAt ||= Date.now();
+      if(action==='archive')project.archivedAt=Date.now();
+      else delete project.archivedAt;
+      project.revision++;
+      project.updatedAt=Date.now();
+      write(data);
+      return project;
+    },
+    getProject(id) {
+      const project=peek().projects.find(p=>p.id===id);
+      return project && this.list({projects:[project]})[0];
     },
     list: (data = peek()) => data.projects.map((project) => ({
       ...project,
@@ -139,14 +179,38 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     recordAgent: (id, sid) => peek().links[id]?.agents?.[sid],
     recordAccount: (id, sid) => peek().links[id]?.accounts?.[sid],
     recordTask: (id, sid) => peek().links[id]?.tasks?.[sid],
-    allSubChats: (projectId) => peek().links[projectId]?.subChats || {},
+    allSubChats(projectId,metadataOnly=false) {
+      const chats=peek().links[projectId]?.subChats||{};
+      return metadataOnly?chats:bodies.expand(chats);
+    },
     versionResults: (projectId, number) => peek().links[projectId]?.versionResults?.[number] || null,
     leaderTurns: projectId => peek().links[projectId]?.leaderTurns || [],
+    planAttention(project) {
+      const turns=peek().links[project.id]?.leaderTurns;
+      if(!turns)return [];
+      if(!planAlerts.has(turns)){
+        const pending=turns.filter(t=>t.blueprint);
+        const last=pending.at(-1);
+        const count=pending.length;
+        const notices=last?[{
+          kind:'projects',id:project.id,version:last.version,plan:last.id,
+          event:'plan-'+last.id+'-'+(last.planRevision||0)+'-'+count,
+          title:project.name,reason:'계획 검토 대기'+(count>1?' '+count+'건':'')
+        }]:[];
+        const failure=turns.findLast(t=>t.dispatchError && t.taskIds?.some(taskId=>
+          require('./project-leader-outcome').available(project.tasks.find(task=>task.id===taskId),t.id)));
+        if(failure)notices.push({kind:'projects',id:project.id,version:failure.version,plan:failure.id,
+          event:'dispatch-'+failure.id,title:project.name,reason:'작업 배정 실패'});
+        planAlerts.set(turns,notices);
+      }
+      return planAlerts.get(turns);
+    },
     leaderSettings: projectId => peek().links[projectId]?.leaderSettings || null,
     saveLeaderSettings(projectId, settings) {
       const data = read();
       if (!data.projects.some(project => project.id === projectId)) throw new Error('프로젝트를 찾을 수 없습니다.');
       const link = data.links[projectId] ||= { ids: [] };
+      if(require('node:util').isDeepStrictEqual(link.leaderSettings||null,settings||null))return;
       if (settings) link.leaderSettings = settings;
       else delete link.leaderSettings;
       write(data);
@@ -154,6 +218,8 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     saveLeaderTurn(projectId, turn) {
       const data = read();
       if (!data.projects.some(project => project.id === projectId)) throw new Error('프로젝트를 찾을 수 없습니다.');
+      const prior=data.links[projectId]?.leaderTurns?.find(t=>t.id===turn.id);
+      if(require('node:util').isDeepStrictEqual(prior,turn))return;
       updateLeaderTurn(data, projectId, turn);
       write(data);
     },
@@ -164,13 +230,14 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       const data = read();
       const receipt = data.links[projectId]?.improvements?.[id];
       if (!receipt) return null;
+      if(require('node:util').isDeepStrictEqual(receipt,{...receipt,...patch}))return receipt;
       Object.assign(receipt, patch);
       write(data);
       return receipt;
     },
     vaultRuns(projectId, taskId) {
-      const byTask = read().links[projectId]?.vaultRuns;
-      return byTask && Object.hasOwn(byTask, taskId) ? byTask[taskId] : [];
+      const byTask = peek().links[projectId]?.vaultRuns;
+      return byTask && Object.hasOwn(byTask, taskId) ? structuredClone(byTask[taskId]) : [];
     },
     recordVaultRun(projectId, taskIds, area, agent, vault, at = Date.now()) {
       if (!vault) return;
@@ -185,11 +252,16 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       for (const id of ids) (byTask[id] ||= []).push(run);
       write(data);
     },
-    listSubChats: (projectId, taskId) => read().links[projectId]?.subChats?.[taskId] || [],
+    chatTag(projectId, taskId, requestId, active) {
+      const link=peek().links[projectId];
+      return shortId([projectId,taskId,requestId,active,tag(link?.subChats?.[taskId]),
+        tag(link?.vaultRuns?.[taskId]),tag(link?.subChatReceipts?.[taskId]?.[requestId])]);
+    },
+    listSubChats: (projectId, taskId) => structuredClone((peek().links[projectId]?.subChats?.[taskId] || []).map(bodies.unpack)),
     subChatReceipt(projectId, taskId, id) {
-      const link = read().links[projectId];
+      const link = peek().links[projectId];
       const receipt = link?.subChatReceipts?.[taskId]?.[id];
-      if (receipt && retainedSubChat(receipt)) return receipt;
+      if (receipt && retainedSubChat(receipt)) return structuredClone(receipt);
       for (const chat of link?.subChats?.[taskId] || []) {
         const message = chat.messages.find(item => item.turn?.id === id);
         if (!message) continue;
@@ -199,7 +271,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       return null;
     },
     hasUnconfirmedSubChat(projectId, taskId) {
-      const link = read().links[projectId];
+      const link = peek().links[projectId];
       return Object.values(link?.subChatReceipts?.[taskId] || {}).some(unfinishedSubChat)
         || (link?.subChats?.[taskId] || []).some(chat => chat.messages.some(message => unfinishedSubChat(message.turn)));
     },
@@ -233,9 +305,12 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
           }),
         })) : [],
       };
-      if (idx >= 0) list[idx] = next;
-      else list.push(next);
+      const prior=list[idx];
+      const packed=bodies.pack(next);
+      if (idx >= 0) list[idx] = packed;
+      else list.push(packed);
       write(data);
+      if(prior?.bodyRef!==packed.bodyRef)bodies.release(prior?.bodyRef,data);
       return next;
     },
     deleteSubChat(projectId, taskId, chatId) {
@@ -247,6 +322,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       recordSubChatReceipts(data.links[projectId], taskId, list.find(chat => chat.id === chatId));
       data.links[projectId].subChats[taskId] = next;
       write(data);
+      bodies.release(list.find(chat=>chat.id===chatId)?.bodyRef,data);
       return true;
     },
     closeSubChatWorkspace(projectId, taskId, isolation) {
@@ -276,6 +352,7 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         }))
         .filter((r) => r.path || r.note || r.hostId !== 'local')
         .slice(0, 30);
+      if(require('node:util').isDeepStrictEqual(link.resources,clean))return clean;
       link.resources = clean;
       write(data);
       return clean;
@@ -287,9 +364,9 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     // Persistent multi-CLI session & token ledger: switching a task's CLI NEVER discards prior CLI tokens.
     remember(pairs, data) {
       if (!pairs.length) return;
-      data ||= read();
+      data ||= require('./project-board-summary').ledger(peek(), pairs);
       let changed = false;
-      for (const { projectId, sessionId, taskId, version, agent, accountId, tokens, attempt } of pairs) {
+      for (const { projectId, sessionId, taskId, version, agent, accountId, tokens, attempt, usageRole } of pairs) {
         if (!sessionId && !attempt) continue;
         if (!Object.hasOwn(data.links, projectId) && !data.projects.some(p => p.id === projectId)) continue;
         const link = data.links[projectId] ||= { ids: [] };
@@ -307,6 +384,11 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         }
         if (!sessionId) continue;
         changed = add(link.ids, sessionId) || changed;
+        if(usageRole && link.roles?.[sessionId]!==usageRole && link.roles?.[sessionId]!=='mixed'){
+          const roles=link.roles ||= {};
+          roles[sessionId]=roles[sessionId]?'mixed':usageRole;
+          changed=true;
+        }
         if (agent && link.agents?.[sessionId] !== agent) {
           (link.agents ||= {})[sessionId] = agent;
           changed = true;
@@ -351,13 +433,13 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
     },
     // Aggregate cumulative tokens across ALL CLIs (Claude / Codex / AGY / Cursor) ever used for a Project & each Task.
     // Also computes `rollupByTask`, which rolls every descendant subtask's tokens up to its ancestor/top-level tasks!
-    tokenSummary(projectId, liveResolver = null, data = read()) {
+    tokenSummary(projectId, liveResolver = null, data = peek()) {
       const link = data.links[projectId];
       const project = data.projects.find((p) => p.id === projectId);
       const total = emptyTok();
       const byAgent = {};
       const byTask = {};
-      const byVersion = {};
+      const byVersion = {},byRole={};
       const rollupByTask = {};
       if (!link) return { total, byAgent, byTask, byVersion, rollupByTask, sessions: 0, unmeasured: 0 };
       const tasks = project?.tasks || [];
@@ -371,12 +453,21 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         const tid = stored?.taskId || link.tasks?.[sid] || null;
         const version = versionsByTask.get(tid) ?? link.versions?.[sid];
         const entry = version === undefined ? null : (byVersion[version] ||= { total: emptyTok(), byAgent: {}, sessions: 0, unmeasured: 0 });
+        const role=link.roles?.[sid] || (tid?'execution':'unknown');
+        const groups=[byRole,...(entry?[entry.byRole ||= {}]:[])].map(group=>
+          group[role] ||= {total:emptyTok(),byAgent:{},sessions:0,unmeasured:0});
         if (!tok.total && !stored?.reported && !live?.reported) {
+          for(const group of groups)group.unmeasured++;
           if (entry) entry.unmeasured++;
           continue;
         }
         counted++;
         const ag = stored?.agent || link.agents?.[sid] || 'unknown';
+        for(const group of groups){
+          group.sessions++;
+          addTok(group.total,tok);
+          addTok(group.byAgent[ag] ||= emptyTok(),tok);
+        }
         addTok(total, tok);
         addTok(byAgent[ag] ||= emptyTok(), tok);
         if (entry) {
@@ -445,7 +536,11 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         };
       }
 
-      return { total, byAgent, byTask, byVersion, rollupByTask, sessions: counted, unmeasured: allSids.size - counted };
+      const result={ total, byAgent, byTask, byVersion, byRole, rollupByTask, sessions: counted, unmeasured: allSids.size - counted };
+      const {projectEstimate}=require('./session-cost');
+      const scopes=[result,...Object.values(byVersion)].flatMap(row=>[row,...Object.values(row.byRole||{})]);
+      for(const scope of [...scopes,...Object.values(rollupByTask)])Object.assign(scope,projectEstimate(scope));
+      return result;
     },
     remove(id, revision) {
       const data = read();
@@ -500,11 +595,17 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       if (input.id && !old) throw new Error('프로젝트를 찾을 수 없습니다.');
       if (old && input.revision !== old.revision) throw new Error('다른 화면에서 변경했습니다. 새로고침 후 다시 저장하세요.');
       const project = { ...clean, id: old?.id || randomUUID(), revision: (old?.revision || 0) + 1, updatedAt: Date.now() };
+      for(const key of ['pausedAt','archivedAt']) {
+        if(old?.[key]) project[key]=old[key];
+        else delete project[key];
+      }
       const vaultRuns = data.links[project.id]?.vaultRuns;
       if (vaultRuns) {
         const taskIds = new Set(project.tasks.map((task) => task.id));
         for (const id of Object.keys(vaultRuns)) if (!taskIds.has(id)) delete vaultRuns[id];
       }
+      for(const key of ['planFirst','autoModel','useWiki','decisions','linkedProjects'])
+        if(old?.[key] && !Object.hasOwn(input,key)) project[key]=old[key];
       if (old && !old.agent && !input.agent) delete project.agent;
       if (old?.mcpFallbackAgent && !Object.hasOwn(input, 'mcpFallbackAgent')) project.mcpFallbackAgent = old.mcpFallbackAgent;
       if (old?.reviewSettings && !Object.hasOwn(input, 'reviewSettings')) project.reviewSettings = old.reviewSettings;
@@ -522,6 +623,12 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
       if (fileRun) fileRuns.set(fileRun.id, fileRun);
       for (const task of project.tasks) {
         const prior = priorTasks.get(task.id);
+        const selectionChanged=prior && (
+          ['agent','account','autoModel','goal','decisions'].some(k=>old[k]!==project[k]) ||
+          ['title','detail','checks','writePaths','after','agent','account','role','model','effort','parentId','apiExecution']
+            .some(k=>JSON.stringify(task[k])!==JSON.stringify(prior[k])));
+        if (selectionChanged && prior.aiChoice && JSON.stringify(prior.aiChoice)===JSON.stringify(task.aiChoice))
+          delete task.aiChoice;
         if (!prior && project.execution?.card && task.stage === 'planned' && !task.agent && !task.account && !task.model
           && inputs.get(task.id).apiExecution === undefined) {
           Object.assign(task, require('./project-execution-settings').assign(project.execution.card));
@@ -569,14 +676,17 @@ module.exports = function projects(file = path.join(__dirname, 'data', 'projects
         if (task.checks && sameChecks && !task.reviewRun && !newRun && task.stage !== 'planned'
           && prior?.title === task.title && prior.detail === task.detail) {
           const proof = prior.reviewRun?.verification?.items || prior.checkResults;
-          if (proof) task.checkResults = proof.map(({ verdict, reason, reused, startedAt, finishedAt }) => ({
-            verdict, reason, ...(reused && { reused }), ...(startedAt && { startedAt, finishedAt }),
+          if (proof) task.checkResults = proof.map(({ id, verdict, reason, reused, startedAt, finishedAt }) => ({
+            ...(id && {id}), verdict, reason, ...(reused && { reused }), ...(startedAt && { startedAt, finishedAt }),
           }));
         }
         const lastRun = newRun ? taskRun.run : prior?.lastRun;
-        if (lastRun) task.lastRun = lastRun;
+        if (lastRun) task.lastRun = newRun && project.decisions
+          ? {...lastRun,decisionVersion:require('./project-harness').decisionVersion(project)}:lastRun;
         const native = task.id === nativeActivity?.taskId ? nativeActivity.data : prior?.nativeActivity;
         if (!newRun && native && task.stage !== 'planned') task.nativeActivity = native;
+        if (!newRun && task.lastRun?.autoModel && selectionChanged)
+          task.lastRun={...task.lastRun,selectionStale:true};
         const capture = fileRuns.get(lastRun?.fileRunId);
         if (capture && !capture.finishedAt && (capture.completingAt || task.stage === 'done')) {
           const completion = capture.completingAt ? capture : { ...capture, completingAt: Date.now(),

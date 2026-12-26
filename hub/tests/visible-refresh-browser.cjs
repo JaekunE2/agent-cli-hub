@@ -8,8 +8,9 @@ const assert = require('node:assert/strict');
   try {
     const p = await browser.newPage({viewport:{width:390,height:760}});
     p.setDefaultTimeout(6000);
-    await p.route('**/hub-event-client.js*', r => r.fulfill({contentType:'text/javascript',
-      body:'window.startHubEvents = events => {window.events = events;return () => true}'}));
+    await p.addInitScript(()=>Object.defineProperty(window,'startHubEvents',{
+      set(){}, get:()=>handlers=>{window.events=handlers;return ()=>true}
+    }));
     await p.goto(app.url);
     await p.waitForFunction(() => window.events?.gpu);
     await p.evaluate(() => select({kind:'recent',id:state.recent[0].sessionId},'chat'));

@@ -184,6 +184,10 @@ cd hub
 npm test
 ```
 
+같은 `hub` 폴더에서 `npm run check:sources`로 Git이 관리하는 제품 소스와 새 파일의 구문을 검사합니다. Git, Node.js, Python 3, PowerShell이 필요합니다. Playwright용 Chromium이 설치된 환경에서 `node tests/product-assets-browser.cjs`를 실행하면 CSS와 HTML 안의 스크립트·스타일도 검사합니다. `npm run test:apps`는 AI Relay와 Muse Dots의 테스트를 실행합니다. 두 앱의 잠금 파일에 맞는 의존성과 Chrome이 필요합니다.
+
+[Hub CI](.github/workflows/ci.yml)는 `dev_side`와 `main`에 대한 푸시와 PR에서 소스, 허브, 앱, 데스크톱을 검사합니다. 기본 브랜치에서는 한국 시간 월요일 오전 5시 17분에도 실행되도록 설정했습니다. 데스크톱 검사는 저장소 루트에서 `cargo check --locked --manifest-path desktop/Cargo.toml --tests`로 재현할 수 있습니다.
+
 `start.bat`은 스킬/안내 블록 설치 후 허브(`7777`), 사용량 서버(`4777`), Windows 시스템 트레이(`tray.ps1`)를 콘솔 창 없이 실행하고 브라우저를 엽니다. (이 PC에서는 토큰 없이 `http://127.0.0.1:7777` 접속 가능)
 - 로그인 시 자동 시작: `powershell -ExecutionPolicy Bypass -File install-autostart.ps1` (해제: `uninstall-autostart.ps1`)
 - 종료: `stop.bat` / 제거: `uninstall.ps1`

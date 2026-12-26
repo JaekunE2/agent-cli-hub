@@ -1,6 +1,10 @@
 /* Agent CLI Hub - Connection Progress & CHBook Fixed-URL Relay Fallback SW */
 'use strict';
 
+// A shared relay gets only the push handler under this Hub's own path.
+const relayPush = /^\/h\/[a-z0-9-]{4,40}\/sw\.js$/i.test(self.location?.pathname);
+if (relayPush) importScripts('./plugins/mobile-web/push-worker.js');
+
 const META_CACHE = 'ach-relay-meta-v1';
 const META_KEY = '/__relay_meta__';
 const DIRECT_TIMEOUT_MS = 1600;
@@ -220,7 +224,6 @@ h1{font-size:18px;margin:0;letter-spacing:-.2px}
   }
   if (bar) bar.style.width = '75%';
   if (!probeUrl) {
-    setStep(s2, s2i, s2b, 'ok', '✓', '연결 확인됨');
     goRelay();
     return;
   }
@@ -234,8 +237,9 @@ h1{font-size:18px;margin:0;letter-spacing:-.2px}
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 4000);
     try {
-      await fetch(probeUrl, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
-      setStep(s2, s2i, s2b, 'ok', '✓', '연결 확인됨');
+      const res = await fetch(probeUrl, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      if (res.type !== 'opaque' && !res.ok) throw new Error('HTTP ' + res.status);
+      setStep(s2, s2i, s2b, 'ok', '✓', '응답 수신');
       goRelay();
     } catch {
       pending = false;
@@ -257,25 +261,35 @@ h1{font-size:18px;margin:0;letter-spacing:-.2px}
 </html>`;
 }
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+self.addEventListener('install', (event) => {
+  event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Keep a late cache write from restoring an address after the relay is disabled.
+let metaWrite = Promise.resolve();
 self.addEventListener('message', (event) => {
+  if (relayPush) return;
   const data = event.data;
+  if (data?.type === 'ACTIVATE_HUB_PUSH' && self.location.pathname === '/plugins/mobile-web/sw.js') {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   if (data?.type === 'GET_RELAY_FALLBACK') {
     event.waitUntil(relayTarget().then(fixedUrl => event.source?.postMessage({ type: 'RELAY_TARGET', fixedUrl })));
   }
-  if (data && data.type === 'SET_RELAY_FALLBACK' && isValidFixedUrl(data.fixedUrl)) {
-    event.waitUntil(saveMeta(data));
+  if (data?.type === 'SET_RELAY_FALLBACK' && (data.enabled === false || isValidFixedUrl(data.fixedUrl))) {
+    const next = data.enabled === false ? {enabled:false,fixedUrl:''} : data;
+    metaWrite = metaWrite.then(() => saveMeta(next));
+    event.waitUntil(metaWrite);
   }
 });
 
 async function relayTarget() {
+  await metaWrite;
   const meta = await loadMeta();
   if (meta?.enabled === false) return '';
   if (isValidFixedUrl(meta?.fixedUrl)) return meta.fixedUrl;
@@ -283,6 +297,7 @@ async function relayTarget() {
 }
 
 self.addEventListener('fetch', (event) => {
+  if (relayPush) return;
   const req = event.request;
   if (!req || (req.method && req.method !== 'GET') || req.mode !== 'navigate') return;
   let url;

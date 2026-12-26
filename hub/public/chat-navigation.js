@@ -1,18 +1,7 @@
 'use strict';
 window.chatNavigation=function(scroll,term){
-  const shell=scroll?.closest('.chat-shell');
-  if(!shell)return [];
-  const active=shell.classList.contains('chat-focus');
+  if(!scroll?.closest('.chat-shell'))return [];
   return [
-    {label:active?'집중 모드 종료':'집중 모드',icon:ICO.eye,onClick(){
-      shell.classList.toggle('chat-focus',!active);
-      if(active)return shell.querySelector('[data-end-focus]')?.remove();
-      const close=document.createElement('button');
-      close.type='button'; close.className='btn-sm ghost';
-      close.dataset.endFocus=''; close.textContent='집중 모드 종료';
-      close.onclick=()=>{shell.classList.remove('chat-focus');close.remove();shell.querySelector('textarea')?.focus();};
-      shell.prepend(close);
-    }},
     {label:'채팅 미니맵',icon:ICO.layers,onClick:()=>openChatMap(scroll)},
     term?.cwd&&!term.remoteRun&&{label:'프로젝트 상황과 영향',icon:ICO.branch,onClick:()=>openProjectContext(term)}
   ];

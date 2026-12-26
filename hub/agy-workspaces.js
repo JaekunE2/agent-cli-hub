@@ -1,4 +1,5 @@
 const path = require('path');
+const { recordFolder } = require('./transcript-documents');
 const fs = require('fs');
 const { fileURLToPath } = require('url');
 
@@ -56,7 +57,7 @@ module.exports = function addAgyWorkspaces(brainRoots, docs) {
     for (const row of rows) {
       const doc = docs.get(row.id);
       if (!doc || doc.agent !== 'agy' || !doc.file.startsWith(prefix)) continue;
-      if (!doc.cwd && row.cwd) doc.cwd = row.cwd;
+      if (!doc.cwd && row.cwd) recordFolder(docs,doc,row.cwd);
       if (!doc.title && row.title) doc.title = row.title;
       doc.observedDirs = row.observedDirs;
     }

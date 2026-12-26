@@ -52,7 +52,11 @@ async function openWorkspacePanel(button) {
   const load = () => workspaceRequest(endpoint, { signal: request.signal });
   function show(folders) {
     if (request.signal.aborted) return;
-    const editable = folderReadOnly !== 'true' && folders.editable;
+    // Older relay servers can return local details to a remote viewer.
+    if (!localFolderUI() && folders.trustSummary) {
+      folders = {referenceCount:folders.referenceDirs?.length, trustState:folders.trustSummary.state};
+    }
+    const editable = localFolderUI() && folderReadOnly !== 'true' && folders.editable;
     paintWorkspaceDetail(detail, folders, editable);
     drawer.classList.toggle('folder-summary', !editable);
     if (!editable) {

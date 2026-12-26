@@ -7,9 +7,12 @@ async function runClaude(env, chat, text, control, loadSdk = () => import('@anth
     cwd: chat.cwd, env, settingSources: ['user', 'project', 'local'], includePartialMessages: true,
     ...(chat.model ? { model: chat.model } : {}),
     ...(chat.effort ? { effort: chat.effort } : {}),
+    ...(chat.projectReadOnly ? { tools: ['Read','Glob','Grep'], settingSources: [] } : {}),
     ...(chat.planOnly ? { tools: [], settingSources: [], persistSession: false } : {}),
     ...(chat.nativeId ? { resume: chat.nativeId } : {}),
     async canUseTool(tool, input, { signal }) {
+      if (chat.projectReadOnly && !['Read','Glob','Grep','AskUserQuestion'].includes(tool))
+        return {behavior:'deny',message:'읽기 전용 작업입니다.'};
       if (tool === 'AskUserQuestion') {
         const answers = {};
         for (const question of input.questions || []) {

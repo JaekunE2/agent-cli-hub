@@ -117,8 +117,8 @@ window.HUB_DIRECT_CLI = (() => {
     finally { signal.removeEventListener('abort', stop); }
   }
 
-  async function readSidechat(payload, { signal, onMeta, onDelta }) {
-    let jobId = '', metaTimer;
+  async function readSidechat(payload, { signal, onMeta, onDelta, resumeJobId }) {
+    let jobId = resumeJobId || '', metaTimer;
     const transport = new AbortController();
     const stopFailed = () => toast('중단 요청 실패', 5000, 'danger');
     const cancelServerJob = () => {
@@ -136,40 +136,91 @@ window.HUB_DIRECT_CLI = (() => {
     };
     if (signal) signal.addEventListener('abort', cancelServerJob, { once: true });
 
+    let lastReply = '';
+    const socketJob = () => new Promise(resolve => {
+      const url = new URL('/ws/sidechat',location.href);
+      url.protocol = location.protocol==='https:'?'wss:':'ws:';
+      url.searchParams.set('jobId',jobId);
+      let socket,timer;
+      const abort=()=>finish();
+      function finish(result) {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort',abort);
+        if(socket) {
+          socket.onmessage=socket.onclose=socket.onerror=null;
+          socket.close();
+        }
+        resolve(result);
+      }
+      try { socket=new WebSocket(hubAuthUrl(url.href)); }
+      catch {return finish();}
+      signal?.addEventListener('abort',abort,{once:true});
+      socket.onerror=socket.onclose=abort;
+      timer=setTimeout(abort,5000);
+      socket.onmessage=event=>{
+        clearTimeout(timer);
+        let data;
+        try {data=JSON.parse(event.data);} catch {return finish();}
+        if(data?.jobId===jobId && ['done','error'].includes(data.status)) return finish(data);
+        if(data?.offset!==lastReply.length || typeof data.delta!=='string') return finish();
+        timer=setTimeout(abort,22000);
+        lastReply+=data.delta;
+        if(data.delta) onDelta?.(data.delta);
+      };
+    });
     const pollJob = async () => {
-      let lastReply = '';
       let polls = 0;
       while (true) {
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
-        await new Promise((r) => setTimeout(r, polls < 50 ? 1200 : 2000));
+        if (polls || !resumeJobId) await new Promise((r) => setTimeout(r, polls < 50 ? 1200 : 2000));
         polls++;
         if (signal?.aborted) throw Object.assign(new Error('요청이 중단되었습니다.'), { name: 'AbortError' });
+        let st;
         try {
-          const st = await api(`/api/transcript/sidechat/status?jobId=${encodeURIComponent(jobId)}`);
-          signal?.throwIfAborted();
-          if (st?.reply && st.reply.length > lastReply.length) {
-            onDelta?.(st.reply.slice(lastReply.length));
-            lastReply = st.reply;
-          }
-          if (st?.status === 'done') return st;
-          if (st?.status === 'error') throw Object.assign(new Error(st.error || '외부 CLI 호출 실패'), { ms: st.ms || 0 });
+          const timeout = AbortSignal.timeout(15000);
+          st = await api(`/api/transcript/sidechat/status?jobId=${encodeURIComponent(jobId)}`, {
+            requireOk:true, signal: signal ? AbortSignal.any([signal,timeout]) : timeout,
+          });
         } catch (err) {
-          if (err?.message && !/Failed to fetch|network/i.test(err.message)) throw err;
+          if (err?.name==='TimeoutError' || [502,503,504].includes(err?.status)) continue;
+          if (!err?.status && /Failed to fetch|network/i.test(err?.message)) continue;
+          throw err;
         }
+        // Only a failed read is retryable. A completed job can itself report a network error.
+        signal?.throwIfAborted();
+        if (st?.jobId !== jobId) throw new Error('작업을 찾을 수 없습니다.');
+        if (st.reply && st.reply.length > lastReply.length && st.reply.startsWith(lastReply)) {
+          onDelta?.(st.reply.slice(lastReply.length));
+          lastReply = st.reply;
+        }
+        if (st.status === 'done') return st;
+        if (st.status !== 'running') throw Object.assign(new Error(st.error || '외부 CLI 호출 실패'), { ms: st.ms || 0, status:'error' });
       }
     };
 
     try {
+      // A restored panel only observes a previously accepted job. Never replay its POST.
+      if (resumeJobId) return await pollJob();
       const resp = await fetch('/api/transcript/sidechat', {
         method: 'POST',
         headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
-        body: JSON.stringify({ ...payload, stream: true }),
+        body: JSON.stringify({ ...payload, stream: true, ...(window.HUB_RELAY && {transport:'socket'}) }),
         signal: transport.signal,
       });
       const ct = resp.headers.get('content-type') || '';
       if (!ct.includes('text/event-stream')) {
         const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
         if (!resp.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${resp.status}`);
+        if (data.transport==='socket' && data.jobId) {
+          jobId=data.jobId;
+          if(signal?.aborted) {cancelServerJob();signal.throwIfAborted();}
+          onMeta?.(data);
+          const result=await socketJob();
+          signal?.throwIfAborted();
+          if(!result) return await pollJob();
+          if(!result.ok) throw Object.assign(new Error(result.error || '외부 CLI 호출 실패'),{ms:result.ms || 0,status:'error'});
+          return result;
+        }
         return data;
       }
       const reader = resp.body.getReader();
@@ -200,9 +251,12 @@ window.HUB_DIRECT_CLI = (() => {
               signal.throwIfAborted();
             }
             onMeta?.(parsed);
-          } else if (ev === 'delta' && !signal?.aborted) onDelta?.(parsed.text || '');
+          } else if (ev === 'delta' && !signal?.aborted) {
+            lastReply += parsed.text || '';
+            onDelta?.(parsed.text || '');
+          }
           else if (ev === 'done') finalRes = parsed;
-          else if (ev === 'error') throw Object.assign(new Error(parsed.error || '외부 CLI 호출 실패'), { ms: parsed.ms || 0 });
+          else if (ev === 'error') throw Object.assign(new Error(parsed.error || '외부 CLI 호출 실패'), { ms: parsed.ms || 0, status:'error' });
         }
       }
       if (finalRes) return finalRes;
@@ -210,7 +264,7 @@ window.HUB_DIRECT_CLI = (() => {
       throw new Error('응답이 완료되기 전에 연결이 종료되었습니다.');
     } catch (err) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      if (jobId && /network|fetch|aborted|terminated|closed/i.test(String(err?.message || ''))) {
+      if (jobId && !err?.status && /network|fetch|aborted|terminated|closed/i.test(String(err?.message || ''))) {
         return await pollJob();
       }
       throw err;
@@ -223,22 +277,82 @@ window.HUB_DIRECT_CLI = (() => {
   const activeControllers = new Map();
   const remoteCalls = new Map();
   const remoteRevs = new Map();
+  const runningRemote = new Map();
+  const blocking = c => c && !c.cooperation && c.jobId && c.status === 'running';
+  let recentRemoteKey;
+  const replySizes = new WeakMap();
+  function forgetRemote(key) {
+    remoteCalls.delete(key);
+    remoteRevs.delete(key);
+    runningRemote.delete(key);
+  }
+  function remoteSize(rows, key) {
+    if (runningRemote.has(key) || rows.some(row => activeControllers.has(row.id))) return null;
+    if (!replySizes.has(rows)) replySizes.set(rows, rows.reduce((n, row) =>
+      n + (row.reply?.length || 0) + (row.question?.length || 0) + (row.referenceText?.length || 0), 0));
+    return replySizes.get(rows);
+  }
+  function cacheRemote(key, rows) {
+    if (rows.some(blocking)) runningRemote.set(key, rows);
+    else runningRemote.delete(key);
+    if (recentRemoteKey === key && remoteCalls.has(key)) {
+      remoteCalls.set(key, rows);
+      return;
+    }
+    recentRemoteKey = key;
+    remoteCalls.delete(key);
+    remoteCalls.set(key, rows);
+    trimChatCache(remoteCalls, key, remoteSize, forgetRemote);
+  }
+  function remoteRevision(key) {
+    const k = String(key);
+    const revision = remoteRevs.get(k) || '';
+    if (revision && recentRemoteKey !== k && remoteCalls.has(k)) cacheRemote(k, remoteCalls.get(k));
+    return revision;
+  }
+  // Inactive feeds don't poll. Retire only snapshots that predate this overview GET.
+  function observeBusy() {
+    if (!runningRemote.size) return;
+    const previous = [...runningRemote];
+    return busy => {
+      if (!Array.isArray(busy?.sessions) || !Array.isArray(busy.terms)) return;
+      for (const [key, rows] of previous) {
+        if (runningRemote.get(key) !== rows) continue;
+        if (rows.some(c => blocking(c) && (busy.sessions.includes(c.sessionId || key) ||
+            busy.terms.includes(String(c.termId || key.replace(/^term:/, '')))))) continue;
+        runningRemote.delete(key);
+        remoteRevs.delete(key);
+      }
+    };
+  }
   const migratingCalls = new Set();
   let callsVersion = 0;
 
   // Sidebar rows share the last parsed snapshot. Recheck storage for edits in other tabs.
   let storedText, storedCalls, runningEntries;
+  // On a blocked or full store, keep only the edits needed to merge a later cross-tab read.
+  const unsavedCalls = new Map();
   function readStoredCalls() {
     try {
       const raw = localStorage.getItem(CALLS_KEY) || '{}';
       if (storedText !== raw) {
         const parsed = JSON.parse(raw);
-        storedCalls = parsed && typeof parsed === 'object' ? parsed : {};
+        storedCalls = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        for (const [key, edits] of unsavedCalls) {
+          const saved = storedCalls[key];
+          const rows = new Map((Array.isArray(saved) ? saved : []).map(c => [c.id, c]));
+          for (const [id, row] of edits) {
+            if (!row) rows.delete(id);
+            else if (row.status !== 'running' || !rows.has(id) || rows.get(id).status === 'running') rows.set(id, row);
+          }
+          if (rows.size) storedCalls[key] = [...rows.values()];
+          else delete storedCalls[key];
+        }
         storedText = raw;
         runningEntries = null;
       }
       return storedCalls;
-    } catch { return {}; }
+    } catch { return storedCalls || {}; }
   }
   // Writers replace arrays by key, never mutate the shared snapshot.
   function loadAllCalls() {
@@ -246,29 +360,114 @@ window.HUB_DIRECT_CLI = (() => {
   }
   function saveAllCalls(all) {
     callsVersion++;
-    try { localStorage.setItem(CALLS_KEY, JSON.stringify(all)); } catch {}
+    for (const key of Object.keys(all)) {
+      if (Array.isArray(all[key]) && !all[key].length) delete all[key];
+    }
+    try {
+      const raw = JSON.stringify(all);
+      localStorage.setItem(CALLS_KEY, raw);
+      storedText = raw;
+      unsavedCalls.clear();
+    } catch {
+      const first = !unsavedCalls.size;
+      for (const key of new Set([...Object.keys(storedCalls || {}), ...Object.keys(all)])) {
+        const before = storedCalls?.[key], after = all[key];
+        if (before === after) continue;
+        const edits = unsavedCalls.get(key) || new Map();
+        const old = new Map((Array.isArray(before) ? before : []).map(row => [row.id, row]));
+        for (const row of after || []) {
+          if (old.get(row.id) !== row) edits.set(row.id, row);
+          old.delete(row.id);
+        }
+        for (const id of old.keys()) edits.set(id, null);
+        if (edits.size) unsavedCalls.set(key, edits);
+      }
+      if (first && unsavedCalls.size) toast('이 탭에 임시 보관됨' + ' · ' + '저장 공간을 확인하세요.', 5000);
+    }
+    storedCalls = all;
+    runningEntries = null;
+  }
+  // A transcript read may have started before the final stream event arrived.
+  function keepLocalCall(entry, remote) {
+    return !remote || (remote.status === 'running' &&
+      (activeControllers.has(entry.id) || entry.status === 'done' || entry.confirmedError));
   }
   function listCalls(sessionKey, all = readStoredCalls()) {
     if (!sessionKey) return [];
-    const arr = all[String(sessionKey)];
-    const merged = new Map((remoteCalls.get(String(sessionKey)) || []).map(entry => [entry.id, entry]));
-    for (const entry of Array.isArray(arr) ? arr : []) {
-      if (!merged.has(entry.id) || activeControllers.has(entry.id)) merged.set(entry.id, entry);
+    const key = String(sessionKey);
+    const remote = remoteCalls.get(key) || [];
+    const merged = new Map(remote.map(entry => [entry.id, entry]));
+    const include = entry => {
+      const stream = activeControllers.get(entry.id);
+      if (keepLocalCall(entry, merged.get(entry.id))) merged.set(entry.id, stream?.preview ? {...entry,reply:stream.preview} : entry);
+    };
+    for (const entry of Array.isArray(all[key]) ? all[key] : []) include(entry);
+    // The first conversation can bind while a terminal-only request is still open.
+    // Use its local result only for a call explicitly present in the merged server list.
+    for (const row of remote) {
+      if (row.status !== 'running' || row.sessionId || !row.termId || key === `term:${row.termId}`) continue;
+      const entries = all[`term:${row.termId}`];
+      const item = Array.isArray(entries) && entries.find(c => c.id === row.id);
+      if (item) include(item);
     }
     return [...merged.values()].sort((a, b) => a.ts - b.ts);
   }
-  function setRemoteCalls(key, entries, revision) {
-    if (!key || !Array.isArray(entries)) return;
-    if (revision) remoteRevs.set(String(key), revision);
-    const ids = new Set(entries.map(entry => entry.id));
-    const all = loadAllCalls();
-    const local = all[key] || [];
-    const unsynced = local.filter(entry => !ids.has(entry.id) || activeControllers.has(entry.id));
-    if (unsynced.length !== local.length) {
-      all[key] = unsynced;
-      saveAllCalls(all);
+  function setRemoteCalls(key, entries, revision, delta, termId) {
+    if (!key) return;
+    const termKey = termId && `term:${termId}`;
+    // A session + terminal read supersedes the old terminal-only snapshot.
+    if (termKey && key !== termKey && Array.isArray(entries)) forgetRemote(termKey);
+    if (delta) {
+      const seen = remoteRevs.get(key);
+      if (!seen || revision === seen) return;
+      const rows = remoteCalls.get(key);
+      const patches = new Map();
+      if (revision && delta.base === seen && rows && Array.isArray(delta.parts) && delta.parts.length) {
+        for (const part of delta.parts) {
+          if (!part?.jobId) break;
+          const row = rows.find(c => c.jobId === part.jobId);
+          if (!row || row.status !== 'running' || typeof part.text !== 'string' ||
+              (row.reply || '').length !== part.offset || patches.has(row)) break;
+          patches.set(row, { ...row, reply: (row.reply || '') + part.text });
+        }
+        if (patches.size === delta.parts.length) {
+          cacheRemote(key, rows.map(row => patches.get(row) || row));
+          remoteRevs.set(key, revision);
+          return;
+        }
+      }
+      // Never apply a suffix to the wrong snapshot. The next GET requests the full list.
+      remoteRevs.delete(key);
+      return false;
     }
-    remoteCalls.set(key, entries);
+    if (!Array.isArray(entries)) return;
+    if (revision) remoteRevs.set(String(key), revision);
+    const previous = new Map((remoteCalls.get(key) || []).map(entry => [entry.id, entry]));
+    entries = entries.map(entry => {
+      const old = previous.get(entry.id);
+      if (entry.status !== 'running' || !old || old.jobId !== entry.jobId) return entry;
+      return old.status !== 'running' || old.reply?.length > (entry.reply?.length || 0) ? old : entry;
+    });
+    const incoming = new Map(entries.map(entry => [entry.id, entry]));
+    const all = loadAllCalls();
+    const local = Array.isArray(all[key]) ? all[key] : [];
+    const unsynced = local.filter(entry => keepLocalCall(entry, incoming.get(entry.id)));
+    let changed = unsynced.length !== local.length;
+    if (changed) all[key] = unsynced;
+    if (termKey && termKey !== key && Array.isArray(all[termKey])) {
+      const pending = all[termKey].filter(entry => {
+        const row = incoming.get(entry.id);
+        return row?.sessionId || String(row?.termId) !== String(termId) || keepLocalCall(entry, row);
+      });
+      if (pending.length !== all[termKey].length) {
+        all[termKey] = pending;
+        changed = true;
+      }
+    }
+    if (changed) saveAllCalls(all);
+    cacheRemote(key, entries);
+    if (changed && entries.some(e => e.status !== 'running' && activeControllers.has(e.id)))
+      notifyStatusChange();
     window.ChatProgress?.reviews?.(String(key),entries);
     const legacy = unsynced.filter(entry => !entry.server && ['done', 'error'].includes(entry.status));
     if (!legacy.length || migratingCalls.has(key)) return;
@@ -289,12 +488,19 @@ window.HUB_DIRECT_CLI = (() => {
     const all = loadAllCalls();
     const k = String(sessionKey);
     const prev = Array.isArray(all[k]) ? all[k] : [];
-    all[k] = [...prev, entry].slice(-30);
+    let recent = 30;
+    all[k] = [...prev, entry].reverse().filter(row => row.status === 'running' || recent-- > 0).reverse();
     saveAllCalls(all);
     return entry;
   }
   function updateCall(sessionKey, id, patch) {
     if (!sessionKey || !id) return null;
+    // Streaming text is transient. Only the final reply needs a storage write.
+    if (Object.keys(patch).length===1 && typeof patch.reply==='string') {
+      const stream=activeControllers.get(id);
+      if (stream) stream.preview=patch.reply;
+      return stream;
+    }
     const all = loadAllCalls();
     const k = String(sessionKey);
     const arr = Array.isArray(all[k]) ? all[k] : [];
@@ -305,16 +511,16 @@ window.HUB_DIRECT_CLI = (() => {
   }
   function notifyStatusChange() {
     try { if (typeof paintActiveTermStatus === 'function') paintActiveTermStatus(); } catch {}
-    try { if (typeof renderSide === 'function') renderSide(); } catch {}
+    const side = document.getElementById('side');
+    if (side) side._lastSig = null;
+    queueHubPaint();
     try { if (typeof updateDocTitle === 'function') updateDocTitle(); } catch {}
     try { window.HUB_UX?.syncFloatingDirectPill?.(); } catch {}
   }
-  function hasRunning(sessionId = '', termId = '') {
-    const all = readStoredCalls();
+  function hasRunning(sessionId = '', termId = '', all = readStoredCalls()) {
     const sidStr = sessionId ? String(sessionId) : '';
     const tidStr = termId ? String(termId) : '';
-    const blocking=c=>c && !c.cooperation && c.jobId && c.status==='running';
-    const blocked = key => key && (remoteCalls.get(key)?.length
+    const blocked = key => key && (runningRemote.has(key)
       ? listCalls(key, all).some(blocking)
       : Array.isArray(all[key]) && all[key].some(blocking));
     if (blocked(sidStr) || (tidStr && blocked(`term:${tidStr}`))) return true;
@@ -345,7 +551,7 @@ window.HUB_DIRECT_CLI = (() => {
         await api('/api/transcript/direct-calls', { method: 'POST', requireOk: true,
           body: { sessionId: entry.sessionId, termId: entry.termId, callId: id } });
       } catch (e) { return toast(e.message, 5000, 'danger'); }
-      remoteCalls.set(k, (remoteCalls.get(k) || []).filter(c => c.id !== id));
+      cacheRemote(k, (remoteCalls.get(k) || []).filter(c => c.id !== id));
     }
     const all = loadAllCalls();
     all[k] = (all[k] || []).filter((c) => c.id !== id);
@@ -390,12 +596,17 @@ window.HUB_DIRECT_CLI = (() => {
   function callsSig(sessionKey) {
     const list = listCalls(sessionKey);
     if (!list.length) return '0';
-    return `${callsVersion}:${list.map((c) => `${c.id}:${c.status}:${c.reply?.length || 0}:${c.error ? 1 : 0}`).join(',')}`;
+    return `${callsVersion}:${list.map(c => {
+      const length = c.status === 'running' ? 0 : c.reply?.length || 0;
+      return `${c.id}:${c.status}:${c.mainReview || ''}:${length}:${c.error ? 1 : 0}`;
+    }).join(',')}`;
   }
   function renderCallHTML(entry) {
     const agLabel = providerName(entry.agent);
     const when = entry.ts ? new Date(entry.ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
-    const elapsedSec = entry.status === 'running' ? ((Date.now() - (entry.startedAt || entry.ts || Date.now())) / 1000) : 0;
+    // Keep active row keys stable, including jobs opened in a second browser.
+    const streaming = entry.status === 'running' && (entry.jobId || activeControllers.has(entry.id));
+    const elapsedSec = !streaming && entry.status === 'running' ? ((Date.now() - (entry.startedAt || entry.ts || Date.now())) / 1000) : 0;
     const sec = entry.status === 'running'
       ? `${elapsedSec.toFixed(1)}초`
       : (entry.ms ? `${(entry.ms / 1000).toFixed(1)}초` : '');
@@ -432,17 +643,21 @@ window.HUB_DIRECT_CLI = (() => {
     const bodyContent = stopped ? '<span class="ums">작업 중단</span>' : entry.status === 'error'
       ? `<span style="color:var(--danger)">${esc(entry.error || '위임 실패')}</span>`
       : entry.status === 'running'
-        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-direct-wait-hint="${esc(entry.id)}"${elapsedSec >= 60 ? ' data-long-wait="1"' : ''}>${esc(waitHint)}</span></span>`}</div>`
+        ? `<div class="msg-body" style="white-space:pre-wrap" data-direct-body="${esc(entry.id)}">${!streaming && entry.reply ? esc(entry.reply) : `<span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-direct-wait-hint="${esc(entry.id)}"${elapsedSec >= 60 ? ' data-long-wait="1"' : ''}>${esc(waitHint)}</span></span>`}</div>`
         : renderDirectBody(entry.reply || '');
     const isCompare = Boolean(entry.compareId);
-    const metaParts = [entry.model, entry.effort ? effortLabel(entry.effort) : '', sec].filter(Boolean).join(' · ');
+    const time = sec && `<span data-direct-time="${esc(entry.id)}">${esc(sec)}</span>`;
+    const metaParts = [entry.model && esc(entry.model), entry.effort && esc(effortLabel(entry.effort)), time].filter(Boolean).join(' · ');
     const accTip = entry.accountLabel ? `계정: ${entry.accountLabel}` : '';
-    const applyCls = isCompare ? 'btn-sm' : 'btn-sm primary';
+    const reviewState = entry.mainReview==='collecting' ? '검토 의견 모으는 중' : entry.mainReview==='queued' ? '주 AI 검토 요청 접수' : entry.mainReview==='blocked' ? '주 AI 전달 보류 · 원래 세션 확인' : '';
+    const reviewAction = reviewState || entry.cooperation
+      ? `<span class="ums">${reviewState || '협업 결과'}</span>`
+      : `<button type="button" class="btn-sm" data-direct-apply="${esc(entry.id)}" title="주 AI가 기존 요청과 대조해 판단합니다">주 AI에 검토 요청</button>`;
     const retryReview=entry.cooperation && entry.status==='error'
       ? `<button type="button" class="ghost btn-sm" data-review-retry="${esc(entry.id)}">검토만 다시 요청</button>`:'';
     const actions = entry.status === 'running'
       ? `<button type="button" class="ghost btn-sm danger" data-direct-cancel="${esc(entry.id)}">중단</button>`
-      : `${entry.status === 'done' && entry.reply ? `<button type="button" class="${applyCls}" data-direct-apply="${esc(entry.id)}" title="현재 실행 중인 세션에 바로 반영 지시를 전달합니다">${isCompare ? '바로 적용' : '세션에 바로 적용'}</button><button type="button" class="ghost btn-sm" data-direct-quote="${esc(entry.id)}">입력창에 넣기</button><button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
+      : `${entry.status === 'done' && entry.reply ? `${reviewAction}<button type="button" class="ghost btn-sm" data-direct-quote="${esc(entry.id)}">인용</button><button type="button" class="ghost btn-sm" data-direct-copy="${esc(entry.id)}">복사</button>` : ''}<button type="button" class="ghost icon-btn btn-sm" data-direct-del="${esc(entry.id)}" aria-label="닫기" title="기록에서 숨기기">${ICO.close}</button>`;
     return `<div class="msg user msg-direct-q" data-direct-id="${esc(entry.id)}">
       <div class="msg-bubble"><div class="msg-body"><span class="badge c" style="margin-right:6px">@${esc(entry.agent)}</span>${Number.isSafeInteger(entry.referenceIndex) ? window.messageQuote.html({ index: entry.referenceIndex, text: entry.referenceText || '' }, `data-reference-index="${entry.referenceIndex}"`) : ''}${esc(entry.question)}</div></div>
       <div class="msg-meta">${when ? `<span>${esc(when)}</span>` : ''}</div>
@@ -451,11 +666,11 @@ window.HUB_DIRECT_CLI = (() => {
       ${isCompare ? '' : `<div class="msg-av">${agentIcon(entry.agent)}</div>`}
       <div class="msg-col">
         <div class="msg-hd direct-card-hd"${accTip ? ` title="${esc(accTip)}"` : ''}>
-          ${isCompare && entry.status === 'done' && entry.reply ? `<input type="checkbox" data-direct-sel="${esc(entry.id)}" data-direct-grp="${esc(entry.compareId)}" checked aria-label="${esc(`${agLabel} ${'결과 통합 적용에 포함'}`)}" title="통합 적용에 포함">` : ''}
+          ${isCompare && !entry.cooperation && !entry.mainReview && entry.status === 'done' && entry.reply ? `<input type="checkbox" data-direct-sel="${esc(entry.id)}" data-direct-grp="${esc(entry.compareId)}" checked aria-label="${esc(`${agLabel} ${'결과 통합 적용에 포함'}`)}" title="통합 적용에 포함">` : ''}
           ${isCompare ? `<span class="direct-card-av">${agentIcon(entry.agent)}</span>` : ''}
           <span class="w-role">${entry.cooperation?'협업 검토 · ':''}${esc(agLabel)}</span>
           ${entry.status === 'running' ? '<span class="chat-working-pill">실행 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}
-          ${metaParts ? `<span class="direct-card-meta" data-direct-time="${esc(entry.id)}">${esc(metaParts)}</span>` : ''}
+          ${metaParts ? `<span class="direct-card-meta">${metaParts}</span>` : ''}
         </div>
         <div class="msg-bubble">${bodyContent}${actions ? `<div class="direct-card-foot">${retryReview}${actions}</div>` : ''}</div>
       </div>
@@ -468,8 +683,8 @@ window.HUB_DIRECT_CLI = (() => {
     const agentsLabel = entries.map((e) => `@${e.agent}`).join(' · ');
     const html = entries.map(entry => `<div class="direct-compare-col">${renderCallHTML(entry)}</div>`).join('');
     const qBubble = `<div class="msg user msg-direct-q"><div class="msg-bubble"><div class="msg-body"><span class="badge c" style="margin-right:6px">비교 · ${esc(agentsLabel)}</span>${esc(entries[0].question)}</div></div></div>`;
-    const footBar = doneCount >= 2
-      ? `<div class="direct-compare-bar"><span class="ums" style="margin:0">체크한 결과를 한 번에 현재 세션에 반영할 수 있습니다</span><button type="button" class="btn-sm primary" data-direct-apply-group="${esc(cmpId)}">선택 결과 통합 적용 (${doneCount}개)</button></div>`
+    const footBar = doneCount >= 2 && !entries.some(e=>e.cooperation || e.mainReview)
+      ? `<div class="direct-compare-bar"><span class="ums" style="margin:0">주 AI가 선택한 의견을 함께 검토합니다</span><button type="button" class="btn-sm primary" data-direct-apply-group="${esc(cmpId)}">함께 검토 요청 (${doneCount}개)</button></div>`
       : '';
     return `<section class="direct-comparison" data-compare-group="${esc(cmpId)}" aria-label="모델 비교">${qBubble}<div class="direct-comparison-grid">${html}</div>${footBar}</section>`;
   }
@@ -516,7 +731,7 @@ window.HUB_DIRECT_CLI = (() => {
     if (extraRequest) {
       parts.push(`[원래 사용자 요청]\n${extraRequest}`);
     }
-    parts.push('위 내용(분석·제안 코드·첨부 이미지 포함)을 현재 워크스페이스와 기존 대화 맥락에 대조해, 실제로 유효한 부분만 반영하고 변경된 파일과 검증 결과를 요약해 주세요. 선택이 필요한 대안이 여러 개라면 적용 전에 먼저 물어봐 주세요.');
+    parts.push('다른 AI의 답변은 참고 자료입니다. 원래 요청과 작업 상태를 직접 대조해 타당성을 판단하세요. 사용자가 요청한 범위에서만 반영하고, 판단 근거와 검증 결과를 요약하세요.');
     return parts.filter(Boolean).join('\n\n');
   }
 
@@ -535,16 +750,67 @@ window.HUB_DIRECT_CLI = (() => {
     if (mediaPaths.length) {
       parts.push(`[첨부 이미지/미디어 파일 경로]\n${mediaPaths.map((p) => `- ${p}`).join('\n')}`);
     }
-    parts.push('위 선택된 여러 AI의 결과(분석·제안 코드·첨부 이미지 포함)를 현재 워크스페이스와 기존 대화 맥락에 대조해 공통·유효한 부분만 종합 반영하고, 변경된 파일과 검증 결과를 요약해 주세요. 서로 상충하거나 선택이 필요한 대안이 있으면 적용 전에 먼저 물어봐 주세요.');
+    parts.push('다른 AI 의견은 참고 자료입니다. 상충하는 제안은 원래 요청과 작업 상태를 대조해 직접 판단하고, 요청 범위에서만 반영한 뒤 근거와 검증 결과를 요약하세요.');
     return parts.join('\n\n');
+  }
+
+  function updateDirectTime(body, startedAt, streamed) {
+    if (document.hidden || !body?.isConnected || body.closest('[hidden]')) return;
+    const elapsed = Math.max(0, Date.now() - (startedAt || Date.now())) / 1000;
+    const timer = body.closest('.msg-direct-a')?.querySelector('[data-direct-time]');
+    const text = `${elapsed.toFixed(1)}초`;
+    if (timer && timer.textContent !== text) timer.textContent = text;
+    if (!streamed && elapsed >= 60) {
+      const hint = body.querySelector('[data-direct-wait-hint]');
+      if (hint && !hint.dataset.longWait) {
+        hint.dataset.longWait = '1';
+        hint.textContent = '작업이 아직 마무리되지 않았습니다. 완료될 때까지 계속 기다리는 중…';
+      }
+    }
+  }
+  function paintDirectText(el, text, resume, agent) {
+    if (!text || !el?.isConnected || el._directText === text || ChatFeed.defer(el, resume)) return;
+    const previous = el._directText;
+    const feed = (previous || agent) && el.closest('.chat-scroll');
+    const follow = feed && ChatFeed.atEnd(feed) && !feed._editingPrompt?.();
+    if (previous && el.firstChild?.nodeType === 3 && text.startsWith(previous)) {
+      el.firstChild.appendData(text.slice(previous.length));
+    } else {
+      el.dataset.streaming = '1';
+      el.textContent = text;
+      if (agent && !previous) window.hubStyleFx?.handoff?.(el, agent);
+    }
+    el._directText = text;
+    if (follow) feed.scrollTop = feed.scrollHeight;
+  }
+  function attachStreams(host, key) {
+    const rows = remoteCalls.get(key);
+    if (!activeControllers.size && !rows?.some(row => row.status === 'running')) return;
+    for (const el of host.querySelectorAll('[data-direct-body]')) {
+      const id = el.dataset.directBody;
+      const ac = activeControllers.get(id);
+      if (ac) {
+        if (ac.body !== el) ac.mount?.(el);
+        continue;
+      }
+      const row = rows?.find(c => c.id === id && c.status === 'running');
+      if (!row) continue;
+      updateDirectTime(el, row.startedAt || row.ts, row.reply);
+      paintDirectText(el, row.reply, () => attachStreams(host, key));
+    }
   }
 
   return {
     getPref, setPref, getCandidates, getCliOptions,
     buildAccountOptionsHTML, buildModelOptionsHTML, buildEffortOptionsHTML, effortLabel,
     streamSidechat, listCalls, setRemoteCalls, addCall, updateCall, removeCall, cancelCall, callsSig, renderGroup, renderGroups,
-    remoteRevision: key => remoteRevs.get(String(key)) || '',
-    hasRunning, notifyStatusChange, storedCallGroups: () => Object.entries(readStoredCalls()),
+    remoteRevision, forgetRemote,
+    hasRunning, observeBusy, notifyStatusChange, storedCallGroups: () => Object.entries(readStoredCalls()),
+    runningSnapshot() {
+      const all = readStoredCalls();
+      return (sid, tid) => hasRunning(sid, tid, all);
+    },
+    attachStreams, updateDirectTime, paintDirectText,
     registerController: (id, ac) => activeControllers.set(id, ac),
     clearController: (id) => activeControllers.delete(id),
     extractMediaPaths, buildDirectApplyPrompt, buildMultiApplyPrompt,
@@ -643,9 +909,32 @@ function setSessionBar(identity, views, actions, subagents, folders) {
   const gitDir = subagents?.cwd || folders?.primaryCwd;
   const gitButton = gitDir && !state.terms?.find(t=>String(t.id)===subagents?.termId)?.remoteRun
     ? `<button type="button" class="ghost btn-sm session-git" data-session-git-open title="Git 변경 검토 · 브랜치 · 그래프" aria-haspopup="dialog">${ICO.branch}Git</button>` : '';
-  setBar(`<div class="session-head">${identity}<button type="button" class="ghost btn-sm" data-session-tokens hidden><b></b> 토큰<small hidden></small></button><div class="session-actions">${folderBadge(folders)}${actions}</div></div>
+  setBar(`<div class="session-head">${identity}<button type="button" class="ghost btn-sm" data-session-tokens hidden><b></b> 토큰<small hidden></small></button><div class="session-actions">${folderBadge(folders)}<button type="button" class="ghost btn-sm" data-session-wiki aria-haspopup="dialog" hidden><span>위키</span></button>${actions}</div></div>
     <div class="session-views">${views}${gitButton}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.layers}</button></div>`);
   const bar = $('#bar');
+  const wiki = $('[data-session-wiki]', bar);
+  const wikiGroup = () => {
+    const {termId, sessionId} = subagents || {};
+    if (!termId && !sessionId) return null;
+    const term = state.terms?.find(t => termId ? String(t.id) === termId : t.sessionId === sessionId);
+    return sessionGroupForEntry({kind:'term', item:{
+      id:termId || term?.id, sessionId:term?.sessionId || sessionId, windowParent:term?.windowParent
+    }});
+  };
+  wiki._syncGroup = () => {
+    const group = wikiGroup();
+    const label = group?.hasNote ? group.name + ' · 그룹 위키' : '';
+    if (wiki.title === label) return;
+    wiki.hidden = !label;
+    wiki.title = label;
+    wiki.setAttribute('aria-label', label);
+  };
+  wiki.onclick = () => {
+    const group = wikiGroup();
+    if (group?.hasNote) return openGroupWiki(group.id);
+    wiki._syncGroup();
+  };
+  wiki._syncGroup();
   const git = $('[data-session-git-open]', bar);
   if (git) git.onclick = () => {
     const open = $('#view .chat-comp-host')?._openGit;
@@ -863,6 +1152,8 @@ function mountChatWorkspace(body, { sid, gen, at = -1, terms = [], composerOpts 
   const compEl = $('.chat-comp-host', body);
   const pvPane = $('.chat-pv-pane', body);
   const pvResizer = $('.chat-pv-resizer', body);
+  if (state.sel.kind === 'term') sid = currentSessionId() || sid;
+  renderChat(sid, gen, at, terms, scrollEl);
   if (window.ACH_PREVIEW) {
     const pvCtl = window.ACH_PREVIEW.mountPreviewPane({
       rootEl: pvPane,
@@ -871,7 +1162,10 @@ function mountChatWorkspace(body, { sid, gen, at = -1, terms = [], composerOpts 
       getSessionId: () => sid || composerOpts.sid || currentSessionId() || '',
       getContext: () => {
         const curSid = sid || composerOpts.sid || currentSessionId() || '';
-        const live = (state.terms || []).find((x) => x.sessionId === curSid) || composerOpts.term || null;
+        const selected = composerOpts.termId || composerOpts.term?.id;
+        const matches = (state.terms || []).filter(t => t.exited === null &&
+          (selected ? String(t.id) === String(selected) : !!curSid && t.sessionId === curSid));
+        const live = matches.length === 1 ? matches[0] : null;
         const curCwd = composerOpts.cwd || live?.cwd || '';
         const project = (live && typeof projectOfTerm === 'function' && projectOfTerm(live))
           || (state.projects || []).find((p) => p.cwd && curCwd && p.cwd.toLowerCase() === curCwd.toLowerCase())
@@ -880,14 +1174,16 @@ function mountChatWorkspace(body, { sid, gen, at = -1, terms = [], composerOpts 
       },
     });
     window.ACH_PREVIEW.setActiveController(pvCtl);
-    pvCtl?.refresh(false);
+    scrollEl._onChatSession = next => {
+      sid = next;
+      pvCtl?.resetSession();
+    };
     $('.pv-rail', splitEl)?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-pv-side]');
       if (btn) pvCtl?.togglePanel?.(btn.dataset.pvSide);
     });
   }
   mountSessionProgress(scrollEl.parentElement, sid, composerOpts.termId);
-  renderChat(sid, gen, at, terms, scrollEl);
   mountChatComposer({ barHost: compEl, chatHost: scrollEl, sid, ...composerOpts });
   const tsHost = $('.tool-stream-host', body);
   if (tsHost && window.ACH_TOOL_STREAM) {
@@ -933,12 +1229,12 @@ async function hideRecentRecord(id, button, chat = recentSession(id)) {
   try {
     const r = await api('/api/recent/hide', { method: 'POST', body: { id } });
     if (r.error || !r.ok) throw new Error(r.error || '기록을 삭제할 수 없습니다.');
-    forgetRecentSession(id);
-    await refreshRecent();
-    toast(r.deletedLocal ? '로컬 LLM 대화 기록을 삭제했습니다.' : r.deletedCli ? '허브 및 기본 CLI 대화 기록을 삭제했습니다' : '허브 목록에서 제거했습니다. CLI 원본 삭제는 확인되지 않았습니다.');
     if (state.sel.id === id && (state.sel.kind === 'recent' || state.sel.kind === 'structured')) {
       select(r.deletedLocal ? { kind: 'structured', agent: 'local', cwd: chat?.cwd || '', group: chat?.group || '' } : { kind: 'home' });
     }
+    forgetRecentSession(id);
+    toast(r.deletedLocal ? '로컬 LLM 대화 기록을 삭제했습니다.' : r.deletedCli ? '허브 및 기본 CLI 대화 기록을 삭제했습니다' : '허브 목록에서 제거했습니다. CLI 원본 삭제는 확인되지 않았습니다.');
+    await refreshRecent();
   } catch (e) { toast(e.message); }
   finally { button.disabled = false; }
 }
@@ -946,10 +1242,10 @@ async function hideRecentRecord(id, button, chat = recentSession(id)) {
 function viewTranscript() {
   const gen = viewGen;
   const sid = state.sel.id;
-  const r = recentSession(sid) || state.sel.archivedRecord;
-  const sessionAgent = displayAgent(r, sid) || state.sel.sessionAgent;
   const live = state.live.find((x) => x.sessionId === sid);
   const linkedTerm = state.terms.find((x) => x.exited === null && x.sessionId === sid) || null;
+  const r = recentSession(sid) || state.sel.archivedRecord || linkedTerm || live || openingTranscripts.get(state.sel)?.record;
+  const sessionAgent = displayAgent(r, sid) || state.sel.sessionAgent;
   const linkedConPid = !linkedTerm && live && !isDesktopSession(live) ? consoleOf(live.pid)?.id : null;
   const hasLivePane = !!(linkedTerm || linkedConPid);
   const cwdPath = r?.cwd || live?.cwd || '';
@@ -967,18 +1263,11 @@ function viewTranscript() {
   const resumeToDockTerm = async (openWithChat = true) => {
     const active = homeSessionTarget(sid);
     if (active && active.kind !== 'session') return select(active, 'chat');
-    const compBar = $('#transcriptCompHost', dock?.getBody('chat') || document);
-    if (compBar?._launchResume) return compBar._launchResume(openWithChat);
-    const body = sessionAgent === 'codex'
-      ? { kind: 'codex', resume: sid, cwd: r?.cwd, recoverMissingSource: true }
-      : ['agy','cursor'].includes(sessionAgent)
-        ? { kind: sessionAgent, resume: sid, cwd: r?.cwd }
-        : { kind: 'claude', resume: sid, cwd: r?.cwd || live?.cwd, skipPermissions: true, fork: !!(live && isDesktopSession(live)) };
-    const t = await api('/api/term/new', { method: 'POST', body });
-    if (t.error) return toast(t.error, 6000, 'danger');
-    if (openWithChat) window.ACH_DOCK?.saveDockOpen('term', ['term', 'chat']);
-    await refreshOverview();
-    openResumedTerm(t, t.recovered ? { kind: 'codex' } : body);
+    if (!dock) select(state.sel, 'chat');
+    else if (!dock.isOpen('chat')) dock.togglePanel('chat');
+    const compBar = $('.chat-comp-host', dock?.getBody('chat') || $('#view'));
+    if (!compBar?._launchResume) return toast('설정을 불러오지 못했습니다.', 5000, 'danger');
+    return compBar._launchResume(openWithChat);
   };
 
   const isContentTab = state.tab === 'files' || state.tab === 'floorplan';
@@ -1101,7 +1390,7 @@ function viewTranscript() {
       ...(hasLivePane ? { term: { title: '터미널', icon: ICO.terminal, onShow: ensureTermMounted } } : {}),
       chat: { title: '채팅 창', icon: ICO.chat },
       code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
-      windows: { title: '창', icon: ICO.monitor, onShow: () => winCtl?.renderWindows() },
+      windows: { title: '창', icon: ICO.monitor, onShow: () => winCtl?.resume(), onHide: () => winCtl?.pause() },
     },
     onOpenChange: (openList) => {
       syncBarDockButtons(openList);
@@ -1138,8 +1427,9 @@ function viewTranscript() {
 }
 
 const chatLaunchPrefs = new Map();
+const historyLaunches = new Set();
 
-const CHAT_RECOVERY_KEY = 'ach-chat-send-recovery-v1';
+const CHAT_RECOVERY_KEY = 'ach-chat-send-recovery-v1' + hubRelayPrefix;
 const chatSendRecovery = (() => {
   const map = new Map();
   try {
@@ -1163,13 +1453,25 @@ const chatSendRecovery = (() => {
   };
   const origSet = map.set.bind(map);
   const origDel = map.delete.bind(map);
-  map.set = (k, v) => { const r = origSet(k, v); persist(); return r; };
-  map.delete = (k) => { const r = origDel(k); if (r) persist(); return r; };
+  // Only failed sends are persisted. Normal sends must not rewrite other sessions' drafts.
+  map.set = (k, v) => {
+    const save = v.error || map.get(k)?.error;
+    origSet(k, v);
+    if (save) persist();
+    return map;
+  };
+  map.delete = k => {
+    const saved = map.get(k)?.error;
+    const removed = origDel(k);
+    if (saved) persist();
+    return removed;
+  };
   return map;
 })();
 let pendingReviewDraft;
 
 function stageReviewInChat(text, attachment, target = null, { navigate = false } = {}) {
+  if (target?.startedAt && !artifactTermFor(target)) return false;
   const active = state.sel;
   const matches = !target || (active.kind === target.kind && String(active.id) === String(target.id));
   const sel = navigate && !matches ? { kind: target.kind, id: target.id } : active;
@@ -1184,7 +1486,7 @@ function stageReviewInChat(text, attachment, target = null, { navigate = false }
     activeComposer._stageChatDraft(text, attachment);
     return true;
   }
-  pendingReviewDraft = { kind: sel.kind, id: String(sel.id), text, attachment };
+  pendingReviewDraft = { kind: sel.kind, id: String(sel.id), text, attachment, target };
   window.ACH_DOCK?.saveDockOpen(sel.kind === 'recent' ? 'recent' : 'term', ['chat']);
   select({ ...sel }, 'chat');
   return true;
@@ -1196,12 +1498,20 @@ async function sendAreaReviewInChat(text, target) {
   if (!target || target.kind !== kind || String(target.id) !== String(id) || !composer?._sendAreaReview) {
     throw Object.assign(new Error('산출물을 연결할 세션을 열어 주세요.'), { delivery: 'not-sent' });
   }
-  await composer._sendAreaReview(text);
+  if (target.kind === 'recent' && artifactReviewTarget(target) !== target) throw artifactTargetChanged();
+  const result = await composer._sendAreaReview(text);
+  if (!result?.ok && !result?.queued && !result?.id) throw Object.assign(new Error('터미널 입력을 확인하지 못했습니다.'),{delivery:'not-sent'});
+  return result;
 }
 
 // Active /before · /after pipelines & deferred messages per session/term key
 const chatPipelineLocks = new Map();
 const chatPipelineQueues = new Map();
+
+function pipelineKey(id, startedAt, sid) {
+  if (!id) return sid;
+  return 'term:'+id+(startedAt?'@'+startedAt:'')+(sid?'/'+sid:'');
+}
 
 function formatPipelineAgents(targets) {
   const arr = Array.isArray(targets) ? targets : String(targets || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -1209,10 +1519,11 @@ function formatPipelineAgents(targets) {
 }
 
 function resolveActivePipelineLock({ sid = '', termId = '', term = null } = {}) {
-  const keys = [termId ? `term:${termId}` : '', sid || ''].filter(Boolean);
+  const keys = [pipelineKey(termId,term?.startedAt,sid), pipelineKey(termId,term?.startedAt), sid].filter(Boolean);
   for (const key of keys) {
     const local = chatPipelineLocks.get(key);
-    if (!local) continue;
+    if (!local || (local.boundSession && local.boundSession !== sid)) continue;
+    if (sid && !local.boundSession) local.boundSession = sid;
     if (local.kind === 'before-session') {
       const st = term ? termStateOf(term) : '';
       const stillWorking = st === 'busy' || Boolean(term?.needsInput);
@@ -1250,7 +1561,9 @@ function resolveActivePipelineLock({ sid = '', termId = '', term = null } = {}) 
       if (!p || !['pending', 'waiting-turn', 'waiting_session', 'running'].includes(p.status)) continue;
       const matchTerm = termId && p.termId && String(p.termId) === String(termId);
       const matchSid = sid && p.sessionId && String(p.sessionId) === String(sid);
-      if (!matchTerm && !matchSid) continue;
+      if (p.termId ? !matchTerm : !matchSid) continue;
+      if (sid && p.sessionId && !matchSid) continue;
+      if (p.expectedStartedAt != null && p.expectedStartedAt !== term?.startedAt) continue;
       const who = formatPipelineAgents(p.agent);
       const label = p.status === 'running'
         ? `후행 검토 진행 중 (${who}) · 입력 시 완료 후 자동 전송됩니다`
@@ -1374,16 +1687,20 @@ function parseChatDirectRequest(text, currentAgent) {
 function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null, consolePid = null, consoleLink = null, agent = 'claude', cwd = '', liveDesktop = false, compact = false }) {
   if (!barHost) return;
   let activeTermId = termId ? String(termId) : null;
-  let activeConsolePid = consolePid ? Number(consolePid) : null;
+  const activeConsolePid = consolePid ? Number(consolePid) : null;
+  const consoleTarget = activeConsolePid && (consoleLink?.address || consoleAddress(activeConsolePid, sid));
   const baseAgent = ['codex','agy','cursor'].includes(agent) ? agent : 'claude';
-  const prefKey = sid || (activeTermId ? `term:${activeTermId}` : '');
+  let prefKey = sid || (activeTermId ? `term:${activeTermId}` : '');
   const recoveryKey = activeTermId ? `term:${activeTermId}` : prefKey || `console:${activeConsolePid}`;
 
+  // A history view stays on the selected conversation when the CLI reuses its PTY.
+  const historySid = state.sel.kind === 'recent' && sid;
+  const sameConversation = term => !historySid || !term.sessionId || term.sessionId===historySid;
   const findLiveTerm = () => {
     if (consoleLink) return null;
     if (activeTermId) {
       const byId = state.terms.find((x) => String(x.id) === activeTermId && x.exited === null);
-      if (byId) return byId;
+      if (byId && sameConversation(byId)) return byId;
     }
     if (sid) return state.terms.find((x) => x.exited === null && x.sessionId === sid) || null;
     return null;
@@ -1405,9 +1722,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     <div class="chat-conn-bar">
       <span class="chat-conn-pill" data-chat-conn></span>
       <div class="chat-smart-bar" data-chat-smart-chips hidden></div>
-      <select data-cooperate hidden aria-label="다음 메시지 협업" title="다음 일반 메시지와 최근 대화를 허용된 다른 AI가 검토합니다. 기본 작업은 기다리지 않습니다.">
+      <select data-cooperate hidden aria-label="다음 메시지 협업" title="다음 메시지를 동료 AI가 검토한 뒤 주 AI가 결과를 받아 판단합니다.">
         <option value="">협업 끔</option><option value="auto">자동 1명</option><option value="parallel">병렬 2명</option>
-        <option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">AGY</option>
+        <option value="claude">Claude 검토</option><option value="codex">Codex 검토</option><option value="agy">AGY 검토</option>
       </select>
       <button type="button" class="ghost btn-sm" data-chat-tools aria-label="대화 도구" title="대화 도구" aria-haspopup="menu" aria-expanded="false">${ICO.more}<span>대화 도구</span></button>
       <button type="button" class="ghost btn-sm chat-me-toggle" data-chat-settings aria-expanded="false" title="다음 전송 설정" aria-label="실행 설정">${ICO.settings}<span>실행 설정</span></button>
@@ -1445,6 +1762,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     </div>
     <div class="chat-me-bar chat-direct-bar" data-direct-cli-bar hidden>
       <span class="badge c" data-direct-badge>@CLI</span>
+      <label class="row ums" data-main-review-label hidden title="결과를 원래 세션에 모아 주 AI가 한 번 더 검토합니다. 추가 사용량이 발생합니다."><input type="checkbox" data-main-review checked>주 AI 검토</label>
       <label class="chat-me-field chat-me-account"><span>호출 계정</span><select data-direct-acc aria-label="외부 CLI 호출 계정"></select></label>
       <label class="chat-me-field chat-me-model"><span>모델</span><select data-direct-model aria-label="외부 CLI 모델"></select></label>
       <label class="chat-me-field"><span>추론력</span><select data-direct-effort aria-label="외부 CLI 추론 속도"></select></label>
@@ -1480,6 +1798,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   if (jump) connBarEl.prepend(jump);
   const connEl = $('[data-chat-conn]', barHost);
   let slash;
+  barHost._attachPending = key => {
+    if (key!==recoveryKey) return;
+    attachChatOutbox(key,chatHost);
+    if (chatSendRecovery.get(key)?.error) showSendError();
+  };
   attachChatOutbox(recoveryKey, chatHost);
   const syncQueue = mountChatQueue($('[data-chat-queue-host]', barHost), chatHost);
   const smartChipsEl = $('[data-chat-smart-chips]', barHost);
@@ -1491,7 +1814,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const localEffort = $('[data-chat-local-effort]', barHost);
   const localStatus = $('[data-local-choice-status]', barHost);
   let localServers = [], localRequest = 0;
-  // This lifetime owns UI listeners only. Sends and streams have their own controllers.
+  // UI listeners and read-only lookups. Sends and streams have their own controllers.
   const uiLifetime = new AbortController();
   barHost._disposeComposerUI = () => uiLifetime.abort();
   const repIn = $('textarea', barHost);
@@ -1538,10 +1861,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           listening = true;
           micBtn.setAttribute('aria-pressed', 'true');
           micBtn.setAttribute('aria-label', '음성 입력 중지');
+          window.hubMotion?.icon?.(micBtn,'mic');
           micBtn.classList.remove('ghost');
           micBtn.classList.add('primary');
           micStatus.hidden = false;
-          micStatus.textContent = '음성 듣는 중… (Esc로 취소)';
+          micStatus.textContent = '듣는 중 · 마이크를 누르면 중지, Esc로 취소';
         };
         rec.onresult = (ev) => {
           if (stopIfDetached()) return;
@@ -1603,8 +1927,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     commandDraft = [];
     ChatFeed.clearSent(repIn, chatHost);
     clearTimeout(draftSaveTimer);
-    repHist?.clearDraft?.();
-    window.HUB_UX?.drafts?.clear?.(draftKey);
+    draftSaveTimer = null;
+    if (repHist?.clearDraft?.() !== false) window.HUB_UX?.drafts?.clear?.(draftKey, lastSidebarDraft);
+    lastSidebarDraft = '';
   };
   const repBtn = $('.chat-reply-in button.primary', barHost);
   const pipelineLockBar = $('[data-chat-pipeline-lock]', barHost);
@@ -1615,15 +1940,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const lt = findLiveTerm();
     const curTid = lt?.id ? String(lt.id) : activeTermId;
     const curS = resolveTermSessionId(lt) || sid || '';
-    return curTid ? `term:${curTid}` : (curS || recoveryKey);
+    return pipelineKey(curTid, lt?.startedAt, curS) || recoveryKey;
   };
-  const getPipelineQueue = () => {
+  const getPipelineQueue = (create=false) => {
     const k = getPipelineQueueKey();
-    let list = chatPipelineQueues.get(k);
-    if (!list) {
-      list = [];
-      chatPipelineQueues.set(k, list);
-    }
+    const list = chatPipelineQueues.get(k) || [];
+    if (create) chatPipelineQueues.set(k, list);
+    else if (!list.length) chatPipelineQueues.delete(k);
     return list;
   };
   const getActivePipelineLock = () => {
@@ -1645,7 +1968,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         const attNote = item.attachments?.length ? ` · 첨부 ${item.attachments.length}개` : '';
         return `<li data-pq-id="${esc(item.id)}">
           <div class="chat-queue-row">
-            <span class="ums">${locked ? '완료 후 자동 전송 대기' : '전송 대기'}${time ? ` · ${esc(time)}` : ''}${attNote}</span>
+            <span class="ums">${locked ? '완료 후 자동 전송 대기' : '전송 대기'}${time ? ` · ${esc(time)}` : ''}${attNote}${esc(queuedReviewLabel(item))}</span>
             <span class="row" style="gap:4px">
               ${!locked ? '<button type="button" class="btn-sm" data-pq-action="send-now">지금 보내기</button>' : ''}
               <button type="button" class="ghost btn-sm" data-pq-action="remove">제거</button>
@@ -1662,23 +1985,12 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
   const dispatchQueuedPipelineItem = async (item) => {
     if (!item || !barHost.isConnected) return;
-    const prevDraft = repIn?.value || '';
-    const prevCmds = commandDraft.slice();
-    const prevQuote = quotedMsg;
+    if (item.cardTarget) return sendReply(false,item.text,item);
     commandDraft = [];
-    if (repIn) repIn.value = item.text || '';
+    repIn.value = item.text || '';
     if (item.attachments?.length) chatAttCtl.addPaths(item.attachments);
-    if (item.quote) setQuotedMsg(item.quote);
-    try {
-      await sendReply(false);
-    } finally {
-      if (prevDraft && repIn && !repIn.value) {
-        commandDraft = prevCmds;
-        repIn.value = prevDraft;
-        if (prevQuote && !quotedMsg) setQuotedMsg(prevQuote);
-        fitRep();
-      }
-    }
+    setQuotedMsg(item.quote, false);
+    await sendReply(false, '', item);
   };
   const flushPipelineQueue = async () => {
     if (flushingPipelineQueue || !barHost.isConnected) return;
@@ -1689,8 +2001,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     try {
       while (items[0]?.auto && barHost.isConnected && !getActivePipelineLock()) {
         if (items !== getPipelineQueue() || items[0].startedAt !== findLiveTerm()?.startedAt ||
-            sendingReply || chatSendRecovery.has(recoveryKey) || repBtn.disabled || loadingSessionRefs.size ||
-            requestDraft().trim() || quotedMsg || chatAttCtl.hasItems() || chatAttCtl.isLoading()) break;
+            resolvingArtifact || sendingReply || chatSendRecovery.has(recoveryKey) || repBtn.disabled ||
+            (!items[0].cardTarget && (loadingSessionRefs.size || requestDraft().trim() || quotedMsg || chatAttCtl.hasItems() || chatAttCtl.isLoading()))) break;
         const next = items.shift();
         renderPipelineQueue(false);
         await dispatchQueuedPipelineItem(next);
@@ -1715,14 +2027,18 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         items.splice(idx, 1);
         renderPipelineQueue();
       } else if (btn.dataset.pqAction === 'send-now' && !getActivePipelineLock()) {
+        if (!items[idx].cardTarget && (requestDraft().trim() || quotedMsg || chatAttCtl.hasItems() || loadingSessionRefs.size))
+          return toast('작성 중인 메시지를 먼저 보내거나 비워 주세요.');
+        if (sendingReply || chatSendRecovery.has(recoveryKey) || repBtn.disabled || resolvingArtifact)
+          return toast('이전 전송을 확인한 뒤 다시 시도하세요.');
         const [item] = items.splice(idx, 1);
         renderPipelineQueue(false);
         await dispatchQueuedPipelineItem(item);
       }
     };
   }
-  let attachmentReady = false, attachmentsLoading = false;
-  const loadingSessionRefs = new Set();
+  let attachmentReady = false, attachmentsLoading = false, attachmentsFailed = false;
+  let loadingSessionRefs = new Set();
   const syncPipelineLock = () => {
     const lock = getActivePipelineLock();
     const locked = Boolean(lock);
@@ -1781,7 +2097,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const settingsBtn = $('[data-chat-settings]', barHost);
   const settingsBar = $('[data-chat-me]', barHost);
   const cancelSettings = $('[data-chat-cancel]', settingsBar);
-  let earlierSettings;
+  let earlierSettings, candidateRead, candidateTask, accountWait, accountNotice;
+  let candidateFailed = false;
   const hideSettings = () => {
     settingsBar.hidden = true;
     settingsBtn.setAttribute('aria-expanded', 'false');
@@ -1790,6 +2107,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   cancelSettings.onclick = () => {
     const prior = earlierSettings;
     if (!prior || applyBtn.disabled) return;
+    accountWait = null;
     accSel.value = prior.accountId;
     userEditedSettings = prior.edited;
     void syncLocalChoice(prior);
@@ -1803,12 +2121,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     e.stopPropagation();
     cancelSettings.click();
   });
-  settingsBtn.onclick = () => {
-    if (!settingsBar.hidden) return cancelSettings.click();
+  const rememberSettings = () => {
     earlierSettings = {...getConfig(),accountId:accSel.value,edited:userEditedSettings};
     const {model,effort} = earlierSettings;
     $('[data-chat-saved]',settingsBar).textContent = '현재 · ' +
       [accSel.selectedOptions[0]?.textContent,model || '기본 모델',effort].filter(Boolean).join(' · ');
+  };
+  settingsBtn.onclick = () => {
+    if (!settingsBar.hidden) return cancelSettings.click();
+    if (candidateFailed && !candidateTask) candidateTask = loadCandidates();
+    rememberSettings();
     settingsBar.hidden = false;
     settingsBar.scrollTop = 0;
     settingsBtn.setAttribute('aria-expanded', 'true');
@@ -1840,39 +2162,52 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (state.sel.kind !== 'recent') return;
     const waiting = historyOnly();
     const target = providerName(getSelectedAgent());
-    const label = needsAccount() ? '계정 선택 필요' : localSelected() && !localReady() ? '서버·모델 선택 필요' : '이어서 보내기';
+    const label = needsAccount()
+      ? (accountWait?.sending ? '계정 확인 후 전송' : candidateTask ? '저장 계정 확인 중…' : candidateFailed ? '계정 확인 실패 · 다시 시도' : '계정 선택 필요')
+      : localSelected() && !localReady() ? '서버·모델 선택 필요' : '이어서 보내기';
     const hint = `${target} · ${label}`;
     if (waiting && connEl.classList.contains('chat-conn-hint')) {
       if (connEl.textContent !== hint) connEl.textContent = hint;
-      connEl.title = recentSession(sid)?.ideOnly ? 'IDE 기록을 새 CLI 세션에 전달합니다.' : hint;
+      const title = recentSession(sid)?.ideOnly ? 'IDE 기록을 새 CLI 세션에 전달합니다.' : hint;
+      if (connEl.title !== title) connEl.title = title;
     }
-    if (!repBtn.classList.contains('is-sending')) repBtn.setAttribute('aria-label', waiting ? hint : '대화 전송');
+    const aria = waiting ? hint : '대화 전송';
+    if (!repBtn.classList.contains('is-sending') && repBtn.getAttribute('aria-label') !== aria) repBtn.setAttribute('aria-label', aria);
     const resume = $('#btnResume');
     if (resume) {
-      resume.hidden = !waiting;
-      resume.title = `${target} · 입력하지 않고 세션만 이어 열기`;
-      resume.setAttribute('aria-label', resume.textContent.trim() + ' · ' + resume.title);
+      if (resume.hidden === waiting) resume.hidden = !waiting;
+      const title = `${target} · 입력하지 않고 세션만 이어 열기`;
+      if (resume.title !== title) {
+        resume.title = title;
+        resume.setAttribute('aria-label', resume.textContent.trim() + ' · ' + title);
+      }
     }
     const status = $('[data-history-origin]');
-    if (status) status.textContent = providerName(baseAgent) + (waiting ? ' · 기록 열람 중' : ' · 연결됨');
+    const origin = providerName(baseAgent) + (waiting ? ' · 기록 열람 중' : ' · 연결됨');
+    if (status && status.textContent !== origin) status.textContent = origin;
   };
   const checkLaunchChoice = () => {
     if (!needsAccount() && !(historyOnly() && localSelected() && !localReady())) return '';
+    if (needsAccount() && candidateFailed) return '저장 계정을 확인하지 못했습니다. 연결 후 다시 시도하세요.';
     if (settingsBar.hidden) settingsBtn.click();
     if (needsAccount()) accSel.focus();
     return needsAccount() ? '저장한 계정을 찾을 수 없습니다. 사용할 계정을 선택하세요.' : '로컬 LLM 서버, 모델, 추론 성능을 확인하세요.';
   };
 
+  const paintApplyBtn = (visible, title, label = '변경 적용', primary = true) => {
+    if (applyBtn.hidden === visible) applyBtn.hidden = !visible;
+    if (applyBtn.textContent !== label) applyBtn.textContent = label;
+    applyBtn.classList.toggle('primary', primary);
+    if (applyBtn.title !== title) applyBtn.title = title;
+  };
   const syncApplyBtn = () => {
     if (!applyBtn || !barHost.isConnected) return;
     const cfg = getConfig();
     resumeHint();
     if (prefKey && settingsBar.hidden && !needsAccount()) chatLaunchPrefs.set(prefKey, cfg);
+    if (applyBtn.disabled) return;
     if (cfg.agent === 'local') {
-      applyBtn.hidden = !localReady();
-      if (applyBtn.textContent !== '변경 적용') applyBtn.textContent = '변경 적용';
-      applyBtn.className = 'btn-sm primary';
-      applyBtn.title = '선택한 서버와 모델로 대화를 엽니다';
+      paintApplyBtn(localReady(), '선택한 서버와 모델로 대화를 엽니다');
       return;
     }
     const lt = findLiveTerm();
@@ -1882,19 +2217,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const accChanged = cfg.account !== ltAcc && !(cfg.account === `__cli__:${ltAgent}` && !lt.account?.id);
       const dirty = accChanged || cfg.agent !== ltAgent || cfg.model !== (lt.model || '') || cfg.effort !== (lt.effort || '');
       if (!dirty) userEditedSettings = false;
-      applyBtn.hidden = !dirty;
-      if (applyBtn.textContent !== '변경 적용') applyBtn.textContent = '변경 적용';
-      applyBtn.className = 'btn-sm primary';
-      applyBtn.title = '선택한 계정 · CLI · 모델 · 추론 성능으로 대화를 이어서 다시 시작합니다';
+      paintApplyBtn(dirty, '선택한 계정 · CLI · 모델 · 추론 성능으로 대화를 이어서 다시 시작합니다');
     } else if (!activeConsolePid) {
       const accDiff = !!cfg.account && !cfg.account.startsWith('__cli__:') && cfg.account !== baselineAccId;
       const nonDefault = cfg.agent !== baseAgent || accDiff || !!cfg.model || !!cfg.effort;
-      applyBtn.hidden = !nonDefault;
       const label = cfg.agent !== baseAgent ? '이 CLI로 이어하기' : '이 설정으로 열기';
-      if (applyBtn.textContent !== label) applyBtn.textContent = label;
-      applyBtn.className = 'btn-sm';
-      applyBtn.title = '선택한 계정 · CLI · 모델 · 추론 성능으로 터미널을 열어 이어갑니다';
-    } else {
+      paintApplyBtn(nonDefault, '선택한 계정 · CLI · 모델 · 추론 성능으로 터미널을 열어 이어갑니다', label, false);
+    } else if (!applyBtn.hidden) {
       applyBtn.hidden = true;
     }
   };
@@ -1965,6 +2294,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   }
 
   accSel.onchange = () => {
+    accountNotice?.remove();
     userEditedSettings = true;
     const nextAg = getSelectedAgent();
     void syncLocalChoice();
@@ -1983,15 +2313,27 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
 
   const loadCandidates = async () => {
+    candidateFailed = false;
+    accountNotice?.remove();
+    if (needsAccount() && accSel.selectedOptions[0]) accSel.selectedOptions[0].textContent = '저장 계정 확인 중…';
+    candidateRead?.abort();
+    candidateRead = new AbortController();
+    const signal = AbortSignal.any([uiLifetime.signal,candidateRead.signal]);
     try {
-      const r = await api(`/api/switch/candidates?id=${encodeURIComponent(sid || '')}${activeTermId ? `&term=${encodeURIComponent(activeTermId)}` : ''}`);
-      if (r?.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(r.accountPrefs);
-      if (!barHost.isConnected) return;
-      if (!Array.isArray(r?.candidates)) {
-        if (needsAccount()) accSel.selectedOptions[0].textContent = '계정 확인 불가 · 다시 선택';
-        return;
-      }
+      const receivePrefs = window.beginAccountPrefsRead?.();
+      const path = `/api/switch/candidates?id=${encodeURIComponent(sid || '')}${activeTermId ? `&term=${encodeURIComponent(activeTermId)}` : ''}`;
+      const opts = { requireOk:true, signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]) };
+      const r = await api(path,opts).catch(async error => {
+        if (!accountWait || opts.signal.aborted || (error.name !== 'TypeError' && ![502,503,504].includes(error.status))) throw error;
+        await new Promise(resolve => setTimeout(resolve,350));
+        if (!accountWait || opts.signal.aborted || !barHost.isConnected || navigator.onLine === false) throw error;
+        return api(path,opts);
+      });
+      if (signal.aborted || !barHost.isConnected) return;
+      receivePrefs?.(r?.accountPrefs);
+      if (!Array.isArray(r?.candidates)) throw new Error('Invalid account list');
       const edited = userEditedSettings ? getConfig() : null;
+      const explicit = edited && accSel.value ? edited : null;
       const lt = findLiveTerm();
       const curTermAgent = lt?.agent || baseAgent;
       const curAccFromResp = r.candidates.find((c) => c.current && (c.agent || 'claude') === curTermAgent);
@@ -2030,12 +2372,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         : null;
       const options = [...accSel.options];
       const accountOption = (cfg) => cfg && options.find(o => o.value === cfg.account && o.dataset.agent === cfg.agent);
-      const chosen = accountOption(edited) || (edited && options.find(o => o.dataset.agent === edited.agent))
-        || accountOption(savedPref)
+      const saved = verifyAccount && !lt ? { agent:initAgent, account:expectedAccount } : savedPref;
+      const current = lt?.account?.id && { agent:curTermAgent, account:lt.account.id };
+      const chosen = accountOption(explicit) || (explicit && options.find(o => o.dataset.agent === explicit.agent))
+        || accountOption(current) || (!lt && accountOption(saved))
         || (curAccFromResp && accountOption({ account: curAccFromResp.id, agent: curAccFromResp.agent || 'claude' }))
         || savedAccOpt || options.find(o => o.dataset.agent === initAgent) || options[0];
       baselineAccId = curAccFromResp?.id || [...accSel.options].find((o) => o.dataset.agent === baseAgent)?.value || baselineAccId;
-      const wanted = edited || savedPref || (verifyAccount && {agent:initAgent,account:expectedAccount});
+      const wanted = explicit || saved;
       if (!lt && historyOnly() && wanted?.account && wanted.agent !== 'local'
         && !wanted.account.startsWith('__cli__:') && !accountOption(wanted)) {
         const placeholder = new Option('계정 선택 필요', '');
@@ -2059,16 +2403,56 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       else if (lt && meCtl?.syncFromTerm) meCtl.syncFromTerm(curSelectedAg, postModel, postEffort);
       else meCtl?.setCli(curSelectedAg, postModel, postEffort);
       if (lt) lastSyncedTermSig = termSigOf(lt);
+      if (!settingsBar.hidden) {
+        if (!edited) rememberSettings();
+        else if (!earlierSettings?.accountId && accountOption(saved)) earlierSettings.accountId = saved.account;
+      }
       syncApplyBtn();
     } catch {
-      if (barHost.isConnected && needsAccount() && accSel.selectedOptions[0]) accSel.selectedOptions[0].textContent = '계정 확인 불가 · 다시 선택';
+      if (signal.aborted || !barHost.isConnected) return;
+      candidateFailed = true;
+      if (needsAccount() && accSel.selectedOptions[0]) accSel.selectedOptions[0].textContent = '계정 확인 실패 · 다시 시도';
+    } finally {
+      if (!signal.aborted) {
+        candidateTask = null;
+        if (barHost.isConnected) resumeHint();
+      }
     }
   };
-  loadCandidates();
+  candidateTask = loadCandidates();
+
+  // A delayed lookup can only release the original action for this exact draft and account.
+  const pendingAccount = () => needsAccount() && (candidateTask || candidateFailed);
+  const awaitAccount = async (sending = false) => {
+    if (accountWait) return false;
+    const attachments = () => JSON.stringify(chatAttCtl.snapshot());
+    const intent = accountWait = { sid, sending, text:requestDraft(), quote:quotedMsg, files:attachments() };
+    candidateTask ||= loadCandidates();
+    resumeHint();
+    try {
+      await candidateTask;
+      return accountWait === intent && !uiLifetime.signal.aborted && barHost.isConnected
+        && historyOnly() && state.sel.id === sid && !chatAttCtl.isLoading() && !loadingSessionRefs.size
+        && intent.sid === sid && intent.text === requestDraft() && intent.quote === quotedMsg && intent.files === attachments()
+        && (needsAccount() || (accSel.value === expectedAccount && getSelectedAgent() === initAgent));
+    } finally {
+      if (accountWait === intent) {
+        accountWait = null;
+        if (barHost.isConnected) resumeHint();
+      }
+    }
+  };
+  if (verifyAccount) barHost.addEventListener('input', () => {
+    if (!accountWait) return;
+    accountWait = null;
+    resumeHint();
+  }, {signal:uiLifetime.signal});
 
   // Identical polling results must keep the status nodes and their animations alive.
-  const paintConnection = html => {
+  const paintConnection = (html, title) => {
     if (connEl.innerHTML !== html) connEl.innerHTML = html;
+    const next = title ?? connEl.textContent.trim();
+    if (connEl.title !== next) connEl.title = next;
   };
   const syncConn = () => {
     if (!barHost.isConnected) return;
@@ -2076,11 +2460,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const queueTerm = lt?.queuedChatState ? lt
       : state.terms.find(t => t.queuedChatState && (String(t.id) === activeTermId || (sid && t.sessionId === sid)))
         || lt || state.terms.find(t => String(t.id) === activeTermId);
-    syncQueue(queueTerm);
+    syncQueue(queueTerm && sameConversation(queueTerm) ? queueTerm : null, historySid);
     slash?.syncCommand();
     const reviewPick=$('[data-cooperate]',barHost);
     if(reviewPick){
-      const hidden=!lt || !chatHost || !['claude','codex','agy'].includes(lt.agent) || !!(lt.projectTask||lt.operator||lt.research);
+      const hidden=!lt || !chatHost || !['claude','codex','agy'].includes(lt.agent) || !!(lt.projectTask||lt.research);
       if (reviewPick.hidden!==hidden) reviewPick.hidden=hidden;
       for (const option of reviewPick.options) {
         const disabled=option.value===lt?.agent;
@@ -2101,9 +2485,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           }
           if (meCtl?.syncFromTerm) meCtl.syncFromTerm(ltAgent, lt.model || '', lt.effort || '');
           else meCtl?.setCli(ltAgent, lt.model || '', lt.effort || '');
-          if (!lt.projectTask && typeof saveAccountPref === 'function') {
-            saveAccountPref({ account: accSel?.value || lt.account?.id || '', cli: ltAgent, model: lt.model || '', effort: lt.effort || '' });
-          }
         }
       }
       const meta = typeof termStatusMeta === 'function' ? termStatusMeta(lt) : null;
@@ -2112,23 +2493,19 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const stTxt = meta ? meta.shortLabel : (st === 'busy' ? '실행 중' : '대기');
       const meBadge = [lt.model, lt.effort].filter(Boolean).join('/');
       const queueNote = st === 'busy' ? ' · 전송 시 대기열' : '';
-      paintConnection(`<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}${queueNote}</span>`);
-      connEl.title = `터미널 t:${lt.id} 연결됨 · ${stTxt}${queueNote}${meBadge ? ` · ${meBadge}` : ''}`;
+      paintConnection(`<span class="dot ${dotCls}" style="width:7px;height:7px"></span><span>${esc(stTxt)}${queueNote}</span>`,
+        `터미널 t:${lt.id} 연결됨 · ${stTxt}${queueNote}${meBadge ? ` · ${meBadge}` : ''}`);
     } else if (directRunning) {
-      paintConnection('<span class="dot busy" style="width:7px;height:7px"></span><span>실행 중</span>');
-      connEl.title = '직접 호출 · 실행 중';
+      paintConnection('<span class="dot busy" style="width:7px;height:7px"></span><span>실행 중</span>', '직접 호출 · 실행 중');
     } else if (consoleLink && !consoleLink.canSend()) {
       paintConnection('외부 창 · 읽기 전용');
-      connEl.title = connEl.textContent;
     } else if (activeConsolePid) {
-      paintConnection('<span class="dot idle" style="width:7px;height:7px"></span><span>콘솔 연결됨</span>');
-      connEl.title = `콘솔 pid:${activeConsolePid} 연결됨`;
-    } else if (sid && typeof recentSession === 'function' && recentSession(sid)?.ideOnly) {
+      paintConnection('<span class="dot idle" style="width:7px;height:7px"></span><span>콘솔 연결됨</span>', `콘솔 pid:${activeConsolePid} 연결됨`);
+    } else if (state.sel.kind !== 'recent' && sid && typeof recentSession === 'function' && recentSession(sid)?.ideOnly) {
       paintConnection(`<span class="badge">IDE</span> <span class="ums" style="margin:0">Antigravity IDE 전용 기록 · 입력 시 새 CLI 세션으로 맥락을 자동 인계합니다</span>`);
-    } else {
+    } else if (state.sel.kind !== 'recent') {
       paintConnection(`<span class="ums" style="margin:0">연결된 터미널 없음 · 입력 시 세션을 이어 열어 전송합니다</span>`);
     }
-    if (!lt && !activeConsolePid && !directRunning) connEl.title = connEl.textContent.trim();
     connEl.classList.toggle('chat-conn-hint', !lt && !activeConsolePid && !directRunning);
     syncApplyBtn();
     syncPipelineLock();
@@ -2195,13 +2572,27 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
 
   const directBar = $('[data-direct-cli-bar]', barHost);
   const directBadge = $('[data-direct-badge]', barHost);
+  const mainReview = $('[data-main-review]',barHost);
   const directAccSel = $('[data-direct-acc]', barHost);
   const directModelSel = $('[data-direct-model]', barHost);
   const directEffSel = $('[data-direct-effort]', barHost);
   let directAgentShown = '', directVersion = 0;
-  const syncDirectCliBar = async (forceRefresh = false) => {
+  const syncDirectCliBar = async (forceRefresh = false, explicitModel) => {
     if (!directBar || !repIn) return;
-    const m = /^@(claude|codex|agy|gflow|local)(?:\s|$)/i.exec(requestDraft().trimStart());
+    const draft=requestDraft().trimStart();
+    const m = /^@(claude|codex|agy|gflow|local)(?:\s|$)/i.exec(draft);
+    const compare=/^(?:@compare|\/(?:compare|비교))(?:\s|$)/i.test(draft);
+    const owner=findLiveTerm();
+    const eligible=owner?.startedAt && !owner.research && !owner.projectMerge && ['codex','claude','agy'].includes(owner.agent);
+    mainReview.parentElement.hidden=!(eligible && (compare || (m && !/^(gflow|local)$/i.test(m[1]))));
+    for (const field of directBar.querySelectorAll('.chat-me-field')) field.hidden=compare;
+    if (compare && eligible) {
+      directVersion++;
+      directAgentShown='';
+      directBadge.textContent='AI 비교';
+      directBar.hidden=false;
+      return;
+    }
     if (!m) {
       if (!directBar.hidden) directBar.hidden = true;
       if (directAgentShown) directVersion++;
@@ -2221,7 +2612,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const pref = window.HUB_DIRECT_CLI.getPref(ag);
     const delCfg = window.__hubDelegationConfig || {};
     const initAcc = delCfg.accounts?.[ag] || pref.account;
-    const initModel = delCfg.models?.[ag] || pref.model;
+    const recent = ag==='agy' && pref.successAccount===initAcc ? pref.successModel : undefined;
+    const initModel = explicitModel ?? (delCfg.models?.[ag] || (recent ?? pref.model));
     const initEff = delCfg.efforts?.[ag] || pref.effort;
     directAccSel.previousElementSibling.textContent = ag === 'local' ? '서버' : '호출 계정';
     directAccSel.setAttribute('aria-label', ag === 'local' ? '로컬 LLM 서버' : '외부 CLI 호출 계정');
@@ -2274,6 +2666,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       return;
     }
     directAccSel.onchange = null;
+    // A fast Enter must not reuse the previous provider's selections.
+    directAccSel.replaceChildren(new Option(initAcc, initAcc));
+    directModelSel.replaceChildren(new Option(initModel || '자동 기본 모델', initModel));
+    directEffSel.replaceChildren(new Option(initEff, initEff));
     const [cands, cliOpts] = await Promise.all([
       window.HUB_DIRECT_CLI.getCandidates(),
       window.HUB_DIRECT_CLI.getCliOptions(),
@@ -2323,7 +2719,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       el.setAttribute('aria-selected', String(i === mentionActive));
       if (i === mentionActive) {
         el.scrollIntoView({ block: 'nearest' });
-        window.hubSakuga?.glide?.(el);
+        window.hubStyleFx?.glide?.(el);
       }
     });
   };
@@ -2338,7 +2734,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     repIn.setSelectionRange(pos, pos);
     closeMention();
     fitRep();
-    syncDirectCliBar(true);
+    syncDirectCliBar(true,item.model);
     repIn.focus();
   };
   let directServers;
@@ -2421,8 +2817,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   }, true);
   repIn.addEventListener('blur', () => setTimeout(closeMention, 140));
 
-  const draftKey = sid || (activeTermId ? `term:${activeTermId}` : recoveryKey);
-  let draftSaveTimer = null;
+  let draftKey = sid || resolveTermSessionId(ltInit)
+    || (activeTermId ? termDraftKey(activeTermId) : consolePid ? `con:${consolePid}` : '');
+  let draftSaveTimer = null, draftStartedAt = ltInit?.startedAt;
+  let restoredSend, uneditedFallback, lastSidebarDraft = '';
   let pasteHintTimer = null;
   const comparisonSent=text=>{
     if(!repIn.isConnected || !text || requestDraft().trim()!==text || commandDraft.length || quotedMsg || chatAttCtl.hasItems())return;
@@ -2450,6 +2848,21 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (pasteHintEl && !pasteHintEl.hidden && !repIn.value.trim()) pasteHintEl.hidden = true;
   };
   let fitRaf = 0;
+  function saveSidebarDraft() {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+    const drafts = window.HUB_UX?.drafts;
+    if (!repIn.isConnected || !drafts) return;
+    const value = requestDraft();
+    // A held message already belongs to its outbox. Do not save it as an unrelated draft.
+    if (restoredSend?.heldId && value === restoredSend.typed) return;
+    if (lastSidebarDraft === value) return;
+    lastSidebarDraft = value;
+    drafts.set(draftKey, value);
+  }
+  uiLifetime.signal.addEventListener('abort', () => {
+    if (draftSaveTimer || fitRaf) saveSidebarDraft();
+  }, {once:true});
   const nativeFit = CSS.supports('field-sizing', 'content');
   let fittedValue, fittedWidth;
   const fitRep = (fromInput = false) => {
@@ -2468,13 +2881,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     syncInputIntent();
     if (fromInput !== true) slash?.syncCommand();
     clearTimeout(draftSaveTimer);
-    draftSaveTimer = setTimeout(() => {
-      if (!repIn.isConnected) return;
-      const had = window.HUB_UX?.drafts?.has?.(sid, activeTermId);
-      window.HUB_UX?.drafts?.set?.(draftKey, requestDraft());
-      const hasNow = window.HUB_UX?.drafts?.has?.(sid, activeTermId);
-      if (had !== hasNow && typeof renderSide === 'function') renderSide();
-    }, 200);
+    draftSaveTimer = lastSidebarDraft === requestDraft() ? null : setTimeout(saveSidebarDraft, 200);
   };
   const scheduleFitRep = () => {
     updateSendAvailability();
@@ -2484,15 +2891,41 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (repIn.isConnected) fitRep(true);
     });
   };
-  repIn.addEventListener('input', event => { if (!event.isComposing) { slash?.syncCommand(); scheduleFitRep(); } });
+  repIn.addEventListener('input', event => {
+    // An older fit timer can run before the next frame and publish an unsaved draft.
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+    restoredSend = uneditedFallback = null;
+    if (!event.isComposing) { slash?.syncCommand(); scheduleFitRep(); }
+  });
   repIn.addEventListener('compositionend', scheduleFitRep);
   repIn.addEventListener('paste', (ev) => {
     const pasted = ev.clipboardData?.getData?.('text/plain') || '';
     const hint = window.HUB_UX?.detectPasteIntent?.(pasted);
-    if (!hint || !pasteHintEl) return;
-    pasteHintEl.innerHTML = `<button type="button" class="smart-chip" data-paste-apply>${esc(hint.label)} 적용</button><button type="button" class="ghost icon-btn btn-sm" data-paste-close aria-label="닫기">${ICO.close}</button>`;
+    if (!pasteHintEl) return;
+    const term = findLiveTerm(), cwd = term?.cwd;
+    const local = t => t?.startedAt && !t.meta?.remoteRun && !t.remoteRun;
+    const rows = local(term) && cwd && pasted.length <= 64000 && window.HUB_CODE?.open && /:\d|, line \d|\(\d+(?:,\d+){0,3}\)/.test(pasted)
+      ? window.HUB_EDITOR_TOOLS?.errorLocations?.(pasted, cwd) : null;
+    if (!hint && !rows?.length) { pasteHintEl.hidden = true; return; }
+    const apply = hint ? `<button type="button" class="smart-chip" data-paste-apply>${esc(hint.label)} 적용</button>` : '';
+    const locate = rows?.length ? '<button type="button" class="smart-chip" data-paste-location>오류 위치</button>' : '';
+    pasteHintEl.innerHTML = apply + locate + `<button type="button" class="ghost icon-btn btn-sm" data-paste-close aria-label="닫기">${ICO.close}</button>`;
     pasteHintEl.hidden = false;
-    pasteHintEl.querySelector('[data-paste-apply]').onclick = () => {
+    if (locate) {
+      const btn = pasteHintEl.querySelector('[data-paste-location]');
+      const key = getPipelineQueueKey();
+      const jump = row => {
+        const live = findLiveTerm();
+        if (!btn.isConnected || !local(live) || live.cwd !== cwd || key !== getPipelineQueueKey()) return;
+        pasteHintEl.hidden = true;
+        window.HUB_CODE.open({cwd, ...row, trace:{rows,index:rows.indexOf(row)}});
+      };
+      btn.onclick = () => rows.length === 1 ? jump(rows[0]) : openMoreMenu(btn, rows.map(row => ({
+        label: row.file + ':' + row.line + (row.column ? ':' + row.column : ''), onClick: () => jump(row),
+      })));
+    }
+    if (hint) pasteHintEl.querySelector('[data-paste-apply]').onclick = () => {
       if (!repIn.value.startsWith(hint.prefix)) repIn.value = `${hint.prefix}${repIn.value}`;
       pasteHintEl.hidden = true;
       fitRep();
@@ -2510,24 +2943,46 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       text, submittedText, cursor,
     });
   };
+  // Native resume can return the PTY before its first session snapshot.
+  const resumeTarget = (term, sessionId) => {
+    if (!sessionId || term.sessionId === sessionId) return term;
+    if (term.sessionId) throw Object.assign(new Error('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.'),
+      { code:'SESSION_CHANGED', delivery:'not-sent' });
+    return { ...term, sessionId };
+  };
   const connectOpenedTerm = async (term, alreadySent = false) => {
-    activeTermId = String(term.id);
-    if (chatHost) chatHost._liveChatTermId = activeTermId;
-    await refreshOverview();
-    if (String(findLiveTerm()?.id) !== activeTermId) {
-      const current = await api(`/api/term/read?id=${encodeURIComponent(activeTermId)}&lines=1`).catch(() => null);
-      if (!current?.ok || current.exited !== null) {
-        if (alreadySent) return;
+    const openedId = String(term.id);
+    const sameLaunch = item => String(item?.id) === openedId && item.exited === null &&
+      (!term.startedAt || item.startedAt === term.startedAt);
+    // The launch response is authoritative even when an earlier overview is still in flight.
+    const known = state.terms.find(item => String(item.id) === openedId);
+    if (!alreadySent && sameLaunch(known)) term = resumeTarget(term, known.sessionId);
+    if (term.startedAt && sameLaunch(term) && (!known || sameLaunch(known))) {
+      if (!known) state.terms = [term, ...state.terms];
+      void refreshOverview();
+    } else {
+      const current = await api(`/api/term/read?id=${encodeURIComponent(openedId)}&lines=1`+termScopeQuery(term.startedAt,term.sessionId),
+        { signal: AbortSignal.timeout(7000) }).catch(() => null);
+      if (!current?.ok || !sameLaunch(current)) {
+        if (alreadySent) return term;
         throw Object.assign(new Error(current?.error || '새로 연 터미널에 연결하지 못했습니다.'), {
-          delivery: 'not-sent', failedTermId: activeTermId,
+          delivery: 'not-sent', failedTermId: openedId,
         });
       }
+      if (!alreadySent) term = resumeTarget(term, current.sessionId);
+      if (!term.startedAt) term = { ...term, startedAt: current.startedAt };
       const { lines, ...live } = current;
-      state.terms = [{ ...term, ...live }, ...state.terms.filter(row => String(row.id) !== activeTermId)];
+      state.terms = [{ ...term, ...live }, ...state.terms.filter(row => String(row.id) !== openedId)];
     }
+    activeTermId = openedId;
+    if (chatHost) chatHost._liveChatTermId = activeTermId;
     if (barHost.isConnected) syncConn();
+    return term;
   };
-  const sendToTerm = async (id, text, { waitForReady = false, resendIfMissing = false, nativeCommand = null, cooperate = '', job = null } = {}) => {
+  const sendToTerm = async (term, text, { waitForReady = false, resendIfMissing = false, nativeCommand = null, cooperate = '', job = null, record } = {}) => {
+    const { id } = term;
+    const { startedAt, sessionId } = job || term;
+    if (record && !job) record.destination = {id:String(id), startedAt, sessionId};
     const isPromptSlash = Boolean(nativeCommand && !nativeCommand.clearsChat && !nativeCommand.tui && (nativeCommand.takesArgs || text.trim() !== nativeCommand.command));
     const isCodexGoal = nativeCommand?.command === '/goal' &&
       (state.terms.find(t => String(t.id) === String(id))?.agent || getConfig().agent) === 'codex';
@@ -2539,15 +2994,26 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }) : null;
     let result;
     try {
-      await (job ? job.progress : window.ChatProgress?.ready());
-      result = await api('/api/term/send', { method: 'POST', signal: AbortSignal.timeout(60000), body: { id, text, submit: true, waitForReady, ...(cooperate && {cooperate}),
-        expectedStartedAt: job ? job.startedAt : state.terms.find(term => String(term.id) === String(id))?.startedAt,
-        resendIfMissing, clearDraft: true, nativeSlash: isCodexGoal || Boolean(nativeCommand && !isPromptSlash),
-        ...(job?.mode === 'after' && {afterTurn:true}), ...(job?.mode === 'now' && {immediate:true}),
-        queueIfBusy: !isCodexGoal && (!nativeCommand || isPromptSlash) } });
+      const prepare = async () => {
+        if (job?.prepareText) text = await job.prepareText();
+        await (job ? job.progress : window.ChatProgress?.ready());
+        return { id, text, submit: true, waitForReady, ...(cooperate && {cooperate}),
+          expectedStartedAt: startedAt, ...(sessionId && {expectedSessionId:sessionId}),
+          resendIfMissing, clearDraft: !job?.fromCard, nativeSlash: isCodexGoal || Boolean(nativeCommand && !isPromptSlash),
+          ...(job?.mode === 'after' && {afterTurn:true}), ...(job?.mode === 'now' && {immediate:true}),
+          queueIfBusy: !isCodexGoal && (!nativeCommand || isPromptSlash) };
+      };
+      result = job?.durable ? await offlineChat.transmit(job.durable,prepare)
+        : await api('/api/term/send', {method:'POST', signal:AbortSignal.timeout(60000), body:await prepare()});
     } catch (err) {
       removePendingChatMessage(job?.host || chatHost, optimistic);
       throw err;
+    }
+    if (job?.durable && result.handledElsewhere) {
+      job.handledElsewhere = true;
+      removePendingChatMessage(job.host, optimistic);
+      job.host?._triggerPoll?.();
+      return;
     }
     if (!result.ok) {
       removePendingChatMessage(job?.host || chatHost, optimistic);
@@ -2563,9 +3029,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         paintChatPending(job?.host || chatHost);
         (job?.host || chatHost)?._triggerPoll?.();
       } else removePendingChatMessage(job?.host || chatHost, optimistic);
-      if (!optimistic || cooperate) toast(cooperate?'기본 요청만 대기열에 추가했습니다. 협업은 시작하지 않았습니다.':'전송 대기열에 추가했습니다.');
+      if (!optimistic || cooperate) toast(cooperate?'협업 검토도 예약했습니다. 기본 요청이 접수되면 시작합니다.':'전송 대기열에 추가했습니다.');
       void refreshOverview().then(syncConn);
-      return;
+      return result;
     }
     if (optimistic) {
       optimistic.sending = false;
@@ -2581,9 +3047,28 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         openResumedTerm(term, { kind: term.agent, resume: resolveTermSessionId(term) }, 'split');
       }
     }
+    return result;
   };
 
-  const launchWithConfig = async ({ openTerm = false, pendingText = '' } = {}) => {
+  const launchWithConfig = async (options = {}) => {
+    if (!historyOnly()) return launch(options);
+    const key = sid;
+    if (historyLaunches.has(key)) {
+      if (!options.record?.text) return;
+      throw Object.assign(new Error('세션을 여는 중입니다. 입력은 유지됩니다.'), {delivery:'not-sent'});
+    }
+    const button = $('#btnResume');
+    historyLaunches.add(key);
+    if (button) button.disabled = true;
+    try { return await launch(options); }
+    finally {
+      historyLaunches.delete(key);
+      if (button?.isConnected) button.disabled = false;
+    }
+  };
+  const launch = async ({ openTerm = false, record }) => {
+    const pendingText = record?.text || '';
+    if (!pendingText && pendingAccount() && !await awaitAccount()) return;
     const choiceError = checkLaunchChoice();
     if (choiceError) throw Object.assign(new Error(choiceError), { delivery: 'not-sent' });
     const cursor = { sentAt: Date.now(), minIndex: 0 };
@@ -2600,9 +3085,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         : await structuredPost({ action: 'create', agent: 'local', cwd: term?.cwd || cwd, ...settings });
       localRunPreference(settings);
       const draft = !pendingText && requestDraft().trim();
-      if (draft) {
-        try { localStorage.setItem('ccd.draft.' + chat.id, JSON.stringify(draft)); } catch {}
-      }
+      if (draft) window.savePromptDraft(chat.id, draft);
       if (pendingText) {
         const current = await structuredGet({ id: chat.id }).catch(error => {
           throw Object.assign(error, { delivery: 'not-sent' });
@@ -2642,17 +3125,23 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         openMode: 'dashboard',
       };
       const res = await runSwitchRequest(payload);
-      if (!res?.ok) throw Object.assign(new Error(res?.error || '설정 변경 적용에 실패했습니다'),
-        { delivery: payload.followUp ? res?.delivery : 'not-sent', code: res?.code, failedTermId: res?.term?.id });
-      if (res.term) {
-        rememberChoice();
+      if (res?.restored && res.term?.id) {
         activeTermId = String(res.term.id);
+        if (chatHost) chatHost._liveChatTermId = activeTermId;
+        void refreshOverview();
+      }
+      if (!res?.ok) throw Object.assign(new Error(res?.error || '설정 변경 적용에 실패했습니다'),
+        { delivery: payload.followUp ? res?.delivery : 'not-sent', code: res?.code, failedTermId: res?.restored ? undefined : res?.term?.id });
+      if (res.term) {
+        if (!isCrossPlatform && !res.crossPlatform && !res.followUpSubmitted)
+          res.term = resumeTarget(res.term, resume);
+        rememberChoice();
         baselineAccId = cfg.account;
         userEditedSettings = false;
         lastSyncedTermSig = termSigOf(res.term);
         if (prefKey) chatLaunchPrefs.set(prefKey, cfg);
       }
-      if (res.term?.id) await connectOpenedTerm(res.term, res.followUpSubmitted);
+      if (res.term?.id) res.term = await connectOpenedTerm(res.term, res.followUpSubmitted);
       else await refreshOverview();
       if (pendingText && !res.term?.id) throw Object.assign(new Error('터미널을 열 수 없습니다.'),
         { delivery: payload.followUp ? undefined : 'not-sent' });
@@ -2660,7 +3149,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         if (res.deliveryError) throw Object.assign(new Error(res.deliveryError), {
           code: res.code, delivery: res.delivery, failedTermId: res.term.id,
         });
-        if (!res.followUpSubmitted) await sendToTerm(res.term.id, pendingText, { waitForReady: true });
+        if (!res.followUpSubmitted) await sendToTerm(res.term, pendingText, { waitForReady: true, record });
         else notifySent(res.term.id, pendingText, res.submittedText, cursor);
       }
       if (res.term) {
@@ -2669,7 +3158,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           openResumedTerm(res.term, { kind: cfg.agent, resume: res.crossPlatform ? undefined : sid }, openTerm ? 'split' : undefined);
         } else {
           syncConn();
-          loadCandidates();
+          candidateTask = loadCandidates();
         }
       }
       const meDesc = [providerName(cfg.agent), cfg.model || '', cfg.effort || ''].filter(Boolean).join(' · ');
@@ -2689,12 +3178,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       ...(cfg.effort ? { effort: cfg.effort } : {}),
       ...(cfg.agent === 'claude' ? { skipPermissions: true, fork: !!liveDesktop } : {}),
     };
-    const t = await api('/api/term/new', { method: 'POST', body });
+    let t = await api('/api/term/new', { method: 'POST', body });
     if (t.error || !t.id) throw Object.assign(new Error(t.error || '터미널을 열 수 없습니다.'), {
       delivery: body.recoverFollowUp ? t.delivery : 'not-sent', code: t.code, failedTermId: t.term?.id,
     });
+    if (!t.recovered && !body.fork && (body.kind !== 'agy' || t.existing)) t = resumeTarget(t, resume);
     rememberChoice();
-    await connectOpenedTerm(t, t.recovered);
+    t = await connectOpenedTerm(t, t.recovered);
     if (prefKey) chatLaunchPrefs.set(prefKey, cfg);
     if (t.recovered) {
       if (pendingText) notifySent(t.id, pendingText, t.submittedText, cursor);
@@ -2702,7 +3192,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       return t;
     }
     if (pendingText) {
-      await sendToTerm(t.id, pendingText, { waitForReady: true });
+      await sendToTerm(t, pendingText, { waitForReady: true, record });
     }
     if (openTerm && barHost.isConnected) {
       window.ACH_DOCK?.saveDockOpen('term', ['term', 'chat']);
@@ -2717,6 +3207,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
 
   barHost._getLaunchConfig = getConfig;
   barHost._launchResume = async (openWithChat = true) => {
+    if (sendingReply || applyBtn.disabled || accountWait) return;
     try { await launchWithConfig({ openTerm: openWithChat }); }
     catch (er) { toast(er.message, 6000, 'danger'); }
   };
@@ -2740,14 +3231,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
 
   function updateSendAvailability() {
-    const reason = attachmentsLoading || loadingSessionRefs.size ? '첨부 파일을 준비 중입니다.' : !requestDraft().trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
+    const reason = attachmentsFailed ? failedAttachmentHint :
+      attachmentsLoading || loadingSessionRefs.size ? '첨부 파일을 준비 중입니다.' :
+      !requestDraft().trim() && !attachmentReady ? '메시지를 입력하거나 파일을 첨부하세요.' : '';
     const disabled = String(Boolean(reason));
     if (repBtn.getAttribute('aria-disabled') !== disabled) repBtn.setAttribute('aria-disabled', disabled);
     if (chatOutboxes.has(recoveryKey) && !reason) {
       if (!repBtn.disabled && repBtn.getAttribute('aria-label') === '전송 대기열에 추가') return;
       repBtn.disabled = false;
       repBtn.classList.remove('is-sending');
-      repBtn.innerHTML = ICO.send || '✈';
+      repBtn.querySelector('.typing-dots')?.remove();
       repBtn.title = '순서대로 자동 전송 (Enter)';
       repBtn.setAttribute('aria-label', '전송 대기열에 추가');
       return;
@@ -2756,11 +3249,14 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const title = reason || (getActivePipelineLock() ? '완료 후 자동 전송 대기열에 추가 (Enter)' : historyOnly() ? '이어서 보내기 (Enter)' : '대화 전송 (Enter)');
     if (repBtn.title !== title) repBtn.title = title;
   }
-  const chatAttCtl = createAttachmentStrip($('[data-chat-atts]', barHost), cwd, (ready, loading) => {
+  const stripEl = $('[data-chat-atts]', barHost);
+  const onAttachments = (ready, loading, failed) => {
     attachmentReady = ready;
     attachmentsLoading = loading;
+    attachmentsFailed = failed;
     updateSendAvailability();
-  });
+  };
+  let chatAttCtl = createAttachmentStrip(stripEl, cwd, onAttachments);
   updateSendAvailability();
   const addReview = (text, attachment) => {
     const paths = Array.isArray(attachment) ? attachment : attachment ? [attachment] : [];
@@ -2771,6 +3267,12 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     repIn.focus();
   };
   barHost._stageChatDraft = addReview;
+  barHost._noteGroup = () => {
+    const term = findLiveTerm();
+    return sessionGroupForEntry({ kind:'term', item:{
+      id:term?.id || activeTermId, sessionId:term?.sessionId || sid, windowParent:term?.windowParent
+    } });
+  };
   const captureScreenReview = async () => {
     try {
       await openScreenReview((text, attachment) => {
@@ -2787,17 +3289,17 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
   async function startIndependent(liveTermNow) {
     if (!await confirmHubMessage('현재 브랜치의 마지막 커밋에서 별도 작업 폴더와 세션을 만들까요? 저장소의 미커밋 변경은 포함되지 않습니다.')) return;
-    let workspace;
     try {
-      workspace = await previewRequest({ op:'isolate', term:liveTermNow.id, startedAt:liveTermNow.startedAt });
-      const request = { kind:liveTermNow.agent, cwd:workspace.cwd, account:liveTermNow.account?.id,
+      if (!state.features?.sessionIsolation) throw Error('Hub 서버를 업데이트하고 새로고침한 뒤 독립 작업을 시작하세요.');
+      const request = { kind:liveTermNow.agent, isolateWorktree:true, account:liveTermNow.account?.id,
+        isolateFrom:{term:liveTermNow.id, startedAt:liveTermNow.startedAt},
         model:liveTermNow.model, effort:liveTermNow.effort };
       const t = await api('/api/term/new', { method:'POST', body:request, requireOk:true });
       if (!t.id) throw Error(t.error || '새 세션을 연결하지 못했습니다.');
       await refreshOverview();
       openResumedTerm(t, request, 'chat');
-      toast(workspace.branch + '에서 시작했습니다.');
-    } catch (error) { toast([workspace?.cwd, error.message].filter(Boolean).join(' · '), 6000, 'danger'); }
+      toast(t.isolatedBranch ? t.isolatedBranch + '에서 시작했습니다.' : '독립 작업 세션에 연결했습니다.');
+    } catch (error) { toast(error.message, 6000, 'danger'); }
   }
   toolsBtn.onpointerdown = () => { selectedText = getSelectedText(); };
   const modeButton = $('[data-delivery-mode]', barHost);
@@ -2817,14 +3319,29 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const trace = text => addReview(text, '');
     const mobile = toolsBtn.closest('.chat-reply-in');
     const coop = $('[data-cooperate]', barHost);
+    const noteGroup = barHost._noteGroup();
+    const mic = $('[data-chat-mic]', barHost);
+    const recent=chatHost?._recentWork?.();
+    const outbox=chatOutboxes.get(recoveryKey);
     const items = [
-      mobile && { label:settingsBtn.getAttribute('aria-expanded') === 'true' ? '실행 설정 닫기' : '실행 설정',
+      recent?.length && {label:'최근 작업 요약',icon:ICO.list,onClick:()=>openMoreMenu(toolsBtn,recent)},
+      outbox?.length && {quick:true,label:(offlineChat.disconnected()?'연결 후 자동 전송':'전송 대기')+' · '+outbox.length,
+        onClick:()=>openMoreMenu(toolsBtn,outbox.map(({entry})=>({
+          label:[entry.queueLabel, String(entry.typed||entry.text||'').slice(0,50)].filter(Boolean).join(' · '),
+          onClick:()=>chatHost?.querySelector('.chat-bottom-float button')?.click()
+        })))},
+      mic && !mic.hidden && !mic.getClientRects().length && {label:mic.getAttribute('aria-label'),onClick:()=>mic.click()},
+      noteGroup && { quick:true, label: '그룹 위키', icon: ICO.list, onClick: () => openGroupWiki(noteGroup.id) },
+      mobile && { quick:true, label:settingsBtn.getAttribute('aria-expanded') === 'true' ? '실행 설정 닫기' : '실행 설정',
         icon:ICO.settings, onClick:()=>settingsBtn.click() },
-      mobile && coop && !coop.hidden && { label:'AI 협업', onClick:()=>openMoreMenu(toolsBtn,
+      mobile && coop && !coop.hidden && { quick:true, label:'AI 협업', onClick:()=>openMoreMenu(toolsBtn,
         Array.from(coop.options, option => ({
           label:option.textContent, checked:option.selected, disabled:option.disabled,
           onClick:()=>{ coop.value=option.value; coop.dispatchEvent(new Event('change',{bubbles:true})); }
         }))) },
+      ...(term?.supportsAfterTurn && !term.projectTask && term.status==='busy' ? [
+        {label:'작업 완료 후 실행',onClick:()=>setDelivery(term,'after')}
+      ] : []),
       ...(term?.agent==='codex' && !term.projectTask && (term.turnActive || term.status==='busy') ? term.supportsFollowup ? [
         { heading:'다음 요청 전송 방식' },
         { label:'현재 작업에 반영', onClick:()=>setDelivery(term,'now') },
@@ -2833,8 +3350,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       ...(window.chatNavigation?.(chatHost,term)||[]),
       selection && { label: '선택한 텍스트 첨부', icon: ICO.clip, onClick: () =>
         addReview(selection.split('\n').map(line => '> ' + line).join('\n'), '') },
-      id && { label: term ? '터미널 조작' : '전송 원인 추적', icon: ICO.terminal,
-        onClick: () => openChatTerminalControls(term, String(id), trace, !term) },
+      id && { quick:true, label: term ? '터미널 조작' : '전송 원인 추적', icon: ICO.terminal,
+        onClick: () => openChatTerminalControls(term, String(id), trace, !term,
+          {startedAt:term?.startedAt,sessionId:term?.sessionId || historySid || undefined}) },
       navigator.mediaDevices?.getDisplayMedia && { label: '화면 영역 첨부', icon: ICO.monitor, onClick: captureScreenReview },
       canPreview(term) && { label: '새 화면 실행 및 검증', icon: ICO.play,
         onClick: () => openPreviewLab({term:term.id, startedAt:term.startedAt}) },
@@ -2846,13 +3364,22 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     ].filter(Boolean);
     if (!items.length) items.push({ label: '프롬프트 스니펫', onClick: () =>
       openSlashSnippetsDrawer('', text => addReview(text, ''), repIn.value) });
-    openMoreMenu(toolsBtn, items);
+    if (!mobile || items.length <= 4) return openMoreMenu(toolsBtn, items);
+    const quick = items.filter(item => item.quick);
+    const more = items.filter(item => !item.quick);
+    const showQuick = () => openMoreMenu(toolsBtn, [
+      ...quick, {label:'더 보기', icon:ICO.more, onClick:showMore}
+    ]);
+    const showMore = () => openMoreMenu(toolsBtn, [
+      {label:'뒤로 가기', icon:ICO.chevLeft, onClick:showQuick}, {divider:true}, ...more
+    ]);
+    showQuick();
   };
   const quoteBar = $('[data-chat-quote]', barHost);
   const quoteTxtEl = $('[data-chat-quote-txt]', barHost);
   let quotedMsg = null;
   const syncQuote = window.messageQuote.controls(quoteBar, quoteTxtEl, repIn);
-  const setQuotedMsg = (info) => {
+  const setQuotedMsg = (info, focus = true) => {
     quotedMsg = info?.text ? (typeof info.truncated === 'boolean' ? info : { ...info, ...window.messageQuote.normalize(info.text) }) : null;
     if (!quoteBar || !quoteTxtEl) return;
     if (!quotedMsg) {
@@ -2866,7 +3393,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     quoteTxtEl.title = quotedMsg.text;
     syncQuote();
     quoteBar.hidden = false;
-    repIn?.focus();
+    if (focus) repIn?.focus();
   };
   barHost._setQuote = setQuotedMsg;
   quoteTxtEl.onclick = () => { if (quotedMsg) void chatHost?._jumpToIndex?.(quotedMsg.index - 1); };
@@ -2874,26 +3401,27 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const dropZone = barHost.closest('.chat-shell') || barHost;
   barHost._addSessionReference = async ref => {
     const key = ref.sessionId || `term:${ref.termId}`;
-    if (loadingSessionRefs.has(key)) return;
-    loadingSessionRefs.add(key);
+    const refs = loadingSessionRefs, strip = chatAttCtl;
+    if (refs.has(key)) return;
+    refs.add(key);
     updateSendAvailability();
     try {
       const result = await api('/api/session/reference', { method: 'POST', body: ref, requireOk: true });
-      if (!barHost.isConnected) return;
-      if (result.path && !chatAttCtl.snapshot().some(item => item.path === result.path)) {
-        chatAttCtl.addPaths([{ path: result.path, name: result.title }]);
+      refs.delete(key);
+      if (result.path && !strip.snapshot().some(item => item.path === result.path)) {
+        strip.addPaths([{ path: result.path, name: result.title }]);
       }
-      repIn.focus({ preventScroll: true });
+      if (strip === chatAttCtl && barHost.isConnected) repIn.focus({ preventScroll: true });
     } catch (error) {
-      if (barHost.isConnected) toast(error.message, 6000, 'danger', {
-        label: '다시 시도', onClick: () => barHost.isConnected && barHost._addSessionReference(ref),
+      if (strip === chatAttCtl && barHost.isConnected) toast(error.message, 6000, 'danger', {
+        label: '다시 시도', onClick: () => strip === chatAttCtl && barHost.isConnected && barHost._addSessionReference(ref),
       });
     } finally {
-      loadingSessionRefs.delete(key);
+      refs.delete(key);
       if (barHost.isConnected) updateSendAvailability();
     }
   };
-  attachFileInput(dropZone, null, cwd, { onFiles: chatAttCtl.addFiles, onPaths: chatAttCtl.addPaths });
+  attachFileInput(dropZone, null, cwd, { onFiles: (...args) => chatAttCtl.addFiles(...args), onPaths: (...args) => chatAttCtl.addPaths(...args) });
   bindFilePick(barHost, null, cwd, { onFiles: (fl, it) => chatAttCtl.addFiles(fl, it) });
 
   let sendingReply = false;
@@ -2913,62 +3441,199 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     sendError.hidden = !record?.error;
     const held = record?.error && chatOutboxes.get(recoveryKey)?.some(item => item.entry.waiting);
     $('[data-chat-dismiss]', barHost).textContent = held ? '건너뛰기' : '닫기';
+    const changed = record?.error && changedSession(record);
     const sample = record?.typed?.slice(0, 36);
-    sendNote.textContent = record?.error ? `${record.uncertain ? '전달 여부 확인 필요' : '전송 실패'} · ${record.error}${sample ? ` · “${sample}”` : ''}${held ? ' · 다음 메시지 보류' : ''}` : '';
+    sendNote.textContent = changed ? '이전 세션의 자동 전송을 보류했습니다. 원래 세션에서 확인하세요.' : record?.error ? `${record.uncertain ? '전달 여부 확인 필요' : '전송 실패'} · ${record.error}${sample ? ` · “${sample}”` : ''}${held ? ' · 다음 메시지 보류' : ''}` : '';
+    $('[data-chat-retry]', barHost).hidden = !!changed;
     $('[data-chat-retry]', barHost).disabled = Boolean(record?.sending);
     const check = $('[data-chat-check-draft]', barHost);
     const target = record?.failedTermId || activeTermId;
-    check.hidden = !target || !/CLI 입력창/.test(record?.error || '');
+    check.hidden = changed || !target || !/CLI 입력창/.test(record?.error || '');
     check.onclick = () => select({ kind: 'term', id: String(target) }, IS_MOBILE ? 'screen' : 'split');
   };
   const recovered = chatSendRecovery.get(recoveryKey);
-  let restoredSend;
+  function changedSession(record){
+    if (record?.consoleTarget) return !consoleAddressCurrent(record.consoleTarget) ||
+      record.consoleTarget.pid !== activeConsolePid || !!findLiveTerm();
+    const target=record?.destination;
+    if(!target)return false;
+    const term=findLiveTerm();
+    if(record.heldId)return !offlineChat.resume(record,term);
+    if(record.saveFailed && !offlineChat.matches(target))return true;
+    return target.id!==String(term?.id) || target.startedAt!==term?.startedAt ||
+      Boolean(target.sessionId && target.sessionId!==term?.sessionId);
+  }
   function restoreSendDraft(record) {
-    if (record.areaReview || requestDraft().trim() || chatAttCtl.hasItems()) return;
+    if (changedSession(record) || record.areaReview || quotedMsg || loadingSessionRefs.size || chatAttCtl.hasItems()) return;
+    if (requestDraft().trim()) {
+      // Older versions also saved a failed send as a sidebar draft before the outbox loaded.
+      if (record.heldId && uneditedFallback === record.typed && requestDraft() === uneditedFallback) restoredSend = record;
+      return;
+    }
     repIn.value = record.typed;
     chatAttCtl.addPaths(record.attachments);
-    setQuotedMsg(record.quote);
+    setQuotedMsg(record.quote, false);
     restoredSend = record;
     fitRep();
     showSendError();
   }
-  if (recovered && !recovered.sending) restoreSendDraft(recovered);
   if (pendingReviewDraft?.kind === state.sel.kind && pendingReviewDraft.id === String(state.sel.id)) {
     const draft = pendingReviewDraft;
     pendingReviewDraft = null;
-    addReview(draft.text, draft.attachment);
+    if (draft.target?.startedAt && !artifactTermFor(draft.target)) toast(artifactTargetChanged().message);
+    else addReview(draft.text, draft.attachment);
   }
-  barHost._restoreFailedSend = (key, record) => {
-    if (key === recoveryKey) { restoreSendDraft(record); showSendError(); }
-  };
-  if (chatHost) chatHost._confirmChatSend = (messages, base) => {
-    const record = chatSendRecovery.get(recoveryKey);
-    if (!record?.text || !(record.sending || record.error)) return;
-    if (!messages.some((message, i) => matchesChatRecord(record, message, base + i, getConfig().agent === 'agy'))) return;
-    record.confirmed = true;
-    if (record.sending) return;
-    chatSendRecovery.delete(recoveryKey);
-    advanceChatSend(recoveryKey);
-    if (restoredSend === record && requestDraft().trim() === record.typed && quotedMsg === record.quote
-        && JSON.stringify(chatAttCtl.snapshot().map(item => item.path)) === JSON.stringify(record.attachments.map(item => item.path))) {
-      clearRequestDraft();
-      chatAttCtl.discard(record.attachments);
-      setQuotedMsg(null);
-      window.HUB_UX?.drafts?.clear?.(draftKey);
-      fitRep();
+  function matchesRestoredDraft(record) {
+    return restoredSend === record && !attachmentsLoading && !attachmentsFailed && !loadingSessionRefs.size &&
+      requestDraft() === record.typed && quotedMsg === (record.quote ?? null) &&
+      JSON.stringify(chatAttCtl.snapshot().map(item => item.path)) === JSON.stringify(record.attachments.map(item => item.path));
+  }
+  function clearRestoredDraft(record) {
+    if (!matchesRestoredDraft(record)) return;
+    if (record.heldId) {
+      // Only this automatic copy belongs to the outbox. Another tab may have saved a newer draft.
+      commandDraft = [];
+      repIn.value = '';
+      const drafts = window.HUB_UX?.drafts;
+      if (drafts?.get?.(draftKey) === record.typed) drafts.clear(draftKey);
+    } else clearRequestDraft();
+    // Rehydrating a failed draft assigns fresh chip IDs. Only clear the matched copy.
+    chatAttCtl.clear();
+    setQuotedMsg(null);
+    restoredSend = null;
+    fitRep();
+  }
+  // Keep files and quotes in the tab's bounded chat cache, never in localStorage.
+  function parkDraftParts() {
+    const keep = quotedMsg || chatAttCtl.hasItems() || loadingSessionRefs.size;
+    chatAttCtl.mount(null, null);
+    if (keep && !(restoredSend && matchesRestoredDraft(restoredSend))) {
+      ChatFeed.remember('parts:'+draftKey, { strip:chatAttCtl, quote:quotedMsg, refs:loadingSessionRefs });
     }
+  }
+  function restoreDraftParts() {
+    const parts = ChatFeed.position('parts:'+draftKey);
+    if (!parts) return;
+    ChatFeed.remember('parts:'+draftKey, null);
+    loadingSessionRefs = parts.refs;
+    chatAttCtl = parts.strip;
+    chatAttCtl.mount(stripEl, onAttachments);
+    setQuotedMsg(parts.quote, false);
+  }
+  function resetComposerDraft() {
+    parkDraftParts();
+    restoredSend = null;
+    commandDraft = [];
+    repIn.value = '';
+    setQuotedMsg(null);
+    chatAttCtl = createAttachmentStrip(stripEl, cwd, onAttachments);
+    loadingSessionRefs = new Set();
+    attachmentsFailed = attachmentsLoading = attachmentReady = false;
+    delivery = undefined;
+    modeButton.hidden = true;
+    const picker = $('[data-cooperate]',barHost);
+    if (picker) picker.value = '';
+    if (pasteHintEl) pasteHintEl.hidden = true;
+    closeMention();
+    slash?.close();
+  }
+  barHost._syncSendTarget = () => {
+    const record = chatSendRecovery.get(recoveryKey);
+    if (record?.error && changedSession(record)) clearRestoredDraft(record);
+    const term = findLiveTerm();
+    if (term && !term.restoring && activeTermId === String(term.id)) {
+      const replaced = draftStartedAt && term.startedAt && draftStartedAt !== term.startedAt;
+      draftStartedAt = term.startedAt || draftStartedAt;
+      const key = term.sessionId || (replaced && termDraftKey(term.id));
+      if (key && key !== draftKey) {
+        saveSidebarDraft();
+        const oldKey = draftKey, oldHistory = repHist;
+        const provisional = !replaced && oldKey === termDraftKey(term.id);
+        if (provisional) {
+          const pending = chatPipelineQueues.get(oldKey);
+          const destination = getPipelineQueueKey();
+          if (pending?.length && !chatPipelineQueues.has(destination)) {
+            chatPipelineQueues.set(destination, pending);
+            chatPipelineQueues.delete(oldKey);
+          }
+        }
+        const drafts = window.HUB_UX?.drafts;
+        const draft = requestDraft();
+        const adopt = provisional && !restoredSend && !drafts?.get?.(key) && !ChatFeed.position('parts:'+key);
+        if (!adopt) resetComposerDraft();
+        sid = term.sessionId || null;
+        prefKey = sid || `term:${activeTermId}`;
+        draftKey = key;
+        repHist = bindHistory(key);
+        if (adopt && draft && repHist?.saveDraftIfEmpty?.()) {
+          lastSidebarDraft = draft;
+          drafts?.set?.(key, draft);
+          if (oldHistory?.clearDraft?.()) drafts?.clear?.(oldKey, draft);
+        }
+        if (!adopt) restoreDraftParts();
+        slash?.syncCommand(true);
+        fitRep();
+        syncPipelineLock();
+      }
+    }
+    if (record?.error) {
+      restoreSendDraft(record);
+      showSendError();
+    }
+    if (chatHost?._liveChatHints?.length) paintChatPending(chatHost);
+  };
+  barHost._restoreFailedSend = (key, record) => {
+    if (key !== recoveryKey) return;
+    if (record) restoreSendDraft(record);
+    showSendError();
+  };
+  barHost._clearFailedSend = (key, record, clearDraft) => {
+    if (key !== recoveryKey) return;
+    if (clearDraft) clearRestoredDraft(record);
     restoredSend = null;
     showSendError();
-    renderSide();
-    window.HUB_OPS?.syncInboxBadge?.();
+    updateSendAvailability();
   };
-  $('[data-chat-dismiss]', barHost).onclick = () => {
-    if (chatSendRecovery.get(recoveryKey)?.sending) return;
-    chatSendRecovery.delete(recoveryKey);
-    advanceChatSend(recoveryKey);
-    showSendError();
-    renderSide();
-    window.HUB_OPS?.syncInboxBadge?.();
+  if (chatHost) chatHost._confirmChatSend = (messages, base, claimed) => {
+    const record = chatSendRecovery.get(recoveryKey);
+    if (!record?.text || record.confirmed || changedSession(record) ||
+        !(record.sending || (record.error && record.uncertain))) return;
+    const active = record.sending && record.destination && chatOutboxes.get(recoveryKey)?.[0]?.entry;
+    if (active) {
+      record.minIndex = active.minIndex;
+      if (!active.confirmed) return;
+    } else {
+      const agy = getConfig().agent === 'agy';
+      const start = record.minIndex;
+      const found = messages.some((message, i) => {
+        const row = base + i;
+        if (!matchesChatRecord(record, message, row, agy)) return false;
+        if (!record.destination || (!claimed.has(row) && !record.priorEchoes)) return true;
+        if (record.priorEchoes) record.priorEchoes--;
+        record.minIndex = row + 1;
+        return false;
+      });
+      if (!found) {
+        if (record.error && start !== record.minIndex) chatSendRecovery.set(recoveryKey, record);
+        return;
+      }
+    }
+    record.confirmed = true;
+    if (!record.sending && record.heldId) void offlineChat.forget({deliveryId:record.heldId});
+    resolveChatHold(recoveryKey,record);
+  };
+  $('[data-chat-dismiss]', barHost).onclick = async () => {
+    const record=chatSendRecovery.get(recoveryKey);
+    if (!record || record.sending) return;
+    const skip = (record.heldId || record.saveFailed) && chatOutboxes.get(recoveryKey)?.some(item=>item.entry.waiting);
+    if (record.heldId) {
+      record.sending=true;
+      showSendError();
+      const removed=await offlineChat.forget({deliveryId:record.heldId});
+      record.sending=false;
+      if (!removed) return showSendError();
+    }
+    resolveChatHold(recoveryKey,record,!!skip);
   };
   $('[data-chat-retry]', barHost).onclick = () => sendReply(true);
   const launchChanged = existing => {
@@ -2982,25 +3647,87 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     );
   };
   let resolvingArtifact = false;
-  const sendReply = async (retry = false, areaReview = '') => {
+  const goalTarget = () => {
+    const term = findLiveTerm();
+    return JSON.stringify([term?.id, term?.startedAt, term?.sessionId || sid, activeConsolePid, getConfig()]);
+  };
+  const dismissGoal = () => barHost.querySelector('[data-goal-confirm]')?.remove();
+  repIn.addEventListener('input', dismissGoal);
+  function askClearGoal() {
+    if (barHost.querySelector('[data-goal-confirm]')) return;
+    const target = goalTarget();
+    const panel = document.createElement('div');
+    panel.className = 'chat-quote-bar';
+    panel.dataset.goalConfirm = '';
+    panel.setAttribute('role','group');
+    panel.setAttribute('aria-label','현재 목표를 삭제할까요?');
+    panel.innerHTML = `<strong>현재 목표를 삭제할까요?</strong>
+      <button type="button" class="ghost btn-sm">목표 유지</button>
+      <button type="button" class="danger btn-sm">목표 삭제</button>`;
+    const [keep, clear] = panel.querySelectorAll('button');
+    keep.onclick = () => { dismissGoal(); repIn.focus(); };
+    panel.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); keep.click(); }
+    };
+    clear.onclick = () => {
+      if (!panel.isConnected) return;
+      dismissGoal();
+      void sendReply(false, '', null, target);
+    };
+    commandStatus.parentElement.before(panel);
+    keep.focus({preventScroll:true});
+  }
+  const sendReply = async (retry = false, areaReview = '', queuedItem = null, approvedGoal = null) => {
+    const previous = chatSendRecovery.get(recoveryKey);
+    if (retry && previous?.consoleTarget && changedSession(previous)) return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+    const failed = retry && previous?.destination ? previous : null;
+    const cardTarget = queuedItem?.cardTarget || (failed?.fromCard && failed.destination);
+    if (cardTarget) {
+      if (!barHost.isConnected || !offlineChat.matches(cardTarget) || String(findLiveTerm()?.id) !== cardTarget.id)
+        return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+      if (retry) areaReview = failed.typed;
+    }
+    const submittedHistory = repHist;
+    const started = performance.now();
     if (consoleLink && !consoleLink.canSend()) {
       const message = '외부 창을 확인할 수 없어 입력을 보류했습니다.';
       if (areaReview) throw Object.assign(new Error(message), { delivery:'not-sent' });
       return toast(message);
     }
+    if (!areaReview && !retry) {
+      if (!chatAttCtl.readyToSend()) return;
+      if (loadingSessionRefs.size) return toast('첨부 파일을 준비하는 중입니다…');
+    }
     const activeLock = getActivePipelineLock();
+    const clearing = !areaReview && !retry && /^\/goal\s+clear$/i.test(requestDraft().trim()) &&
+      (findLiveTerm()?.agent || getConfig().agent) === 'codex';
+    if (approvedGoal && (!clearing || approvedGoal !== goalTarget() || !barHost.isConnected))
+      return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+    if (clearing) {
+      if (activeLock || queuedItem) return toast('현재 전송을 마치면 이 명령을 실행할 수 있습니다.');
+      if (quotedMsg || chatAttCtl.hasItems()) return toast('목표를 삭제하려면 첨부와 인용을 먼저 해제하세요.');
+      if (!approvedGoal) return askClearGoal();
+    }
     if (activeLock && !retry) {
       const queuedText = (areaReview || requestDraft()).trim();
-      const queuedAtts = chatAttCtl.snapshot();
+      const queuedAtts = areaReview ? [] : chatAttCtl.snapshot();
       if (!queuedText && !queuedAtts.length) return;
-      if (chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
-      const items = getPipelineQueue();
+      if (!cardTarget && chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+      const items = getPipelineQueue(true);
+      if (cardTarget && items.some(item => item.cardTarget && item.text === queuedText)) {
+        toast('전송 대기열에 이미 추가했습니다.');
+        return {queued:true};
+      }
+      const choice = $('[data-cooperate]',barHost);
+      const cooperate = !areaReview && choice && !choice.hidden && !/^[\/@]/.test(queuedText) && choice.value;
+      if (cooperate) choice.value = '';
       items.push({
+        cardTarget, cooperate,
         id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         auto:true, startedAt:findLiveTerm()?.startedAt,
         text: queuedText,
         attachments: queuedAtts.map((a) => ({ path: a.path, name: a.name })),
-        quote: quotedMsg ? { ...quotedMsg } : null,
+        quote: !areaReview && quotedMsg ? { ...quotedMsg } : null,
         at: Date.now(),
       });
       if (!areaReview) {
@@ -3008,45 +3735,55 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         showRequestCommands();
         if (queuedAtts.length) chatAttCtl.discard(queuedAtts);
         if (quotedMsg) setQuotedMsg(null);
-        window.HUB_UX?.drafts?.clear?.(draftKey);
         fitRep();
       }
       renderPipelineQueue(true);
       toast('진행 중인 작업이 완료되면 자동으로 전송합니다');
-      return;
+      return {queued:true};
     }
-    const previous = chatSendRecovery.get(recoveryKey);
-    const failed = retry && previous?.destination ? previous : null;
     const draft = failed ? failed.typed : requestDraft().trim();
-    const keepDraft = failed && (restoredSend !== failed || requestDraft().trim() !== draft ||
-      quotedMsg !== failed.quote || JSON.stringify(chatAttCtl.snapshot().map(a=>a.path)) !== JSON.stringify(failed.attachments.map(a=>a.path)));
+    const keepDraft = failed && !matchesRestoredDraft(failed);
     const target = findLiveTerm();
-    const live = target && !areaReview && !localSelected() && !launchChanged(target)
-      && (failed || (!/^[\/@]/.test(draft) && !$('[data-cooperate]',barHost)?.value)) ? target : null;
+    const live = cardTarget ? target : target && !areaReview && !localSelected() && !launchChanged(target)
+      && (failed || !/^[\/@]/.test(draft)) ? target : null;
+    if (failed && changedSession(failed))return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
     if (failed && (!live || String(live.id) !== failed.destination.id || live.startedAt !== failed.destination.startedAt))
       return toast('원래 터미널을 확인할 수 없습니다. 전송 대상과 실행 설정을 확인하세요.');
+    if (!areaReview && offlineChat.disconnected() && (!live || retry || delivery?.mode==='now')) {
+      return toast('연결 후 전송하세요. 입력은 유지됩니다.');
+    }
     const outbox = chatOutboxes.get(recoveryKey);
-    if (resolvingArtifact || ((sendingReply || repBtn.disabled || previous?.sending) && !(live && outbox?.length))) {
+    if (resolvingArtifact || ((outbox?.length || sendingReply || repBtn.disabled || previous?.sending) && !(live && outbox?.length))) {
       if (areaReview) throw Object.assign(new Error('메시지를 전송하는 중입니다.'), { delivery:'not-sent' });
       if (draft) toast('현재 전송을 마치면 이 명령을 실행할 수 있습니다.');
       return;
     }
-    if (!retry && previous?.error && outbox?.length) return toast('앞선 메시지를 다시 보내거나 닫으면 대기열이 이어집니다.');
+    if (!retry && previous?.error && (outbox?.length || previous.heldId || previous.saveFailed)) return toast('앞선 메시지를 다시 보내거나 닫으면 대기열이 이어집니다.');
     if (!retry && outbox?.length >= 21) return toast('전송 대기 중인 메시지가 20개입니다. 현재 입력은 보관했습니다.');
-    if (loadingSessionRefs.size) return toast('첨부 파일을 준비하는 중입니다…');
-    if (areaReview && previous?.error) {
+    if (!cardTarget && loadingSessionRefs.size) return toast('첨부 파일을 준비하는 중입니다…');
+    if (areaReview && previous?.error && !retry) {
       throw Object.assign(new Error('이전 전송 오류를 먼저 확인해 주세요.'), { delivery: 'not-sent' });
     }
     if (retry && previous?.areaReview) areaReview = previous.typed;
     if (!areaReview && previous?.areaReview) return toast('이전 전송 오류를 먼저 확인해 주세요.');
-    if (previous?.uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+    const acceptUncertain = !!previous?.uncertain;
+    if (acceptUncertain) {
+      if (!await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+      if (!barHost.isConnected || repHist !== submittedHistory || changedSession(previous)) return;
+    }
+    if (retry && (!previous || previous.confirmed || previous !== chatSendRecovery.get(recoveryKey))) return;
     const rawTyped = areaReview || draft;
     const preDirect = areaReview ? null : parseChatDirectRequest(rawTyped, findLiveTerm()?.agent || getConfig().agent);
     if (!failed && !preDirect && !areaReview && slash?.dispatch(requestDraft, clearRequestDraft)) return;
-    const choiceError = !preDirect && checkLaunchChoice();
+    if (!preDirect && !areaReview && pendingAccount() && !await awaitAccount(true)) return;
+    if (approvedGoal && (!barHost.isConnected || approvedGoal !== goalTarget() || requestDraft().trim() !== draft))
+      return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+    const choiceError = !cardTarget && !preDirect && (historyLaunches.has(sid) ? '세션을 여는 중입니다. 입력은 유지됩니다.' : checkLaunchChoice());
     if (choiceError) {
       if (areaReview) throw Object.assign(new Error(choiceError), { delivery: 'not-sent' });
-      return toast(choiceError, 5000, 'danger');
+      accountNotice?.remove();
+      accountNotice = toast(choiceError, 5000, 'danger');
+      return;
     }
     if (!areaReview) slash?.close();
     const typed = rawTyped;
@@ -3057,9 +3794,22 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (['after', 'before-after'].includes(direct?.pipeline) && direct.explicitAfter === 'api' && !window.__hubDelegationConfig?.afterApi?.length) {
       return toast('설정에서 /after API 검토 모델을 먼저 선택하세요.', 4000, 'danger');
     }
+    async function scheduleReview(termId,expectedStartedAt,sessionId,agents,question) {
+      if (!offlineChat.matches({id:termId,startedAt:expectedStartedAt,sessionId}))
+        throw new Error('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+      const result = await api('/api/delegation/after', {
+        method:'POST', requireOk:true, signal:AbortSignal.timeout(45000),
+        body:{ termId,expectedStartedAt,sessionId,cwd,agents,
+          includeApi:!direct.explicitAfter || direct.explicitAfter === 'api', apiOnly:direct.explicitAfter === 'api',
+          question:`방금 세션에서 완료된 작업 결과를 검토하고 문제점·개선점을 간결히 알려주세요.\n\n[원래 작업 지시]\n${question}` }
+      });
+      if (!result?.ok) throw new Error(result?.error || '후행 검토 예약 실패');
+      return result;
+    }
     if (direct?.pipeline === 'after' && !retry) {
       const targetAgents = direct.targets;
       const curTerm = findLiveTerm();
+      const startedAt = curTerm?.startedAt;
       const curTermId = curTerm?.id ? String(curTerm.id) : '';
       const callSid = resolveTermSessionId(curTerm) || sid || '';
       if (!curTermId) return toast('먼저 실행 중인 터미널 세션에서 /after를 사용해 주세요.', 4000, 'danger');
@@ -3068,22 +3818,17 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       let delivered = false;
       const mainText = [quotedMsg && window.messageQuote.block(quotedMsg), direct.sessionQuestion || direct.question].filter(Boolean).join('\n\n');
       if (quotedMsg) setQuotedMsg(null);
-      const lockKey = `term:${curTermId}`;
+      const lockKey = pipelineKey(curTermId, startedAt, callSid);
       chatPipelineLocks.set(lockKey, { kind: 'after-submitting', targets: targetAgents, startedAt: Date.now() });
       syncPipelineLock();
       const pending = chatHost ? recordPendingChatMessage(chatHost, { termId: curTermId, text: mainText, submittedText: mainText }) : null;
       try {
         const isCodexGoal = (curTerm?.agent === 'codex') && /^\/goal(?:\s|$)/i.test(mainText.trim());
-        const sendRes = await api('/api/term/send', { method: 'POST', body: { id: curTermId, expectedStartedAt: curTerm.startedAt, text: mainText, submit: true, clearDraft: true, nativeSlash: isCodexGoal } });
-        if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+        const sendRes = await sendTerminalAction('/api/term/send', { id:curTermId, expectedStartedAt:startedAt, expectedSessionId:callSid || undefined, text:mainText, submit:true, clearDraft:true, nativeSlash:isCodexGoal });
         if (pending && sendRes.promptDigest) pending.promptDigest = sendRes.promptDigest;
         delivered = true;
-        repHist?.sent(typed, { preserveNewerDraft: true });
-        const afterRes = await api('/api/delegation/after', {
-          method: 'POST',
-          body: { termId: curTermId, sessionId: callSid, cwd, agents: targetAgents, includeApi: !direct.explicitAfter || direct.explicitAfter === 'api', apiOnly: direct.explicitAfter === 'api', question: `방금 세션에서 완료된 작업 결과를 검토하고 문제점·개선점을 간결히 알려주세요.\n\n[원래 작업 지시]\n${direct.question}` },
-        });
-        if (afterRes?.ok === false || afterRes?.error) throw new Error(afterRes.error || '후행 검토 예약 실패');
+        submittedHistory?.sent(typed, { preserveNewerDraft: true });
+        const afterRes = await scheduleReview(curTermId,startedAt,callSid,targetAgents,direct.question);
         chatPipelineLocks.delete(lockKey);
         if (afterRes?.pipeline) window.HUB_OPS?.upsertPipelineState?.(afterRes.pipeline);
         syncPipelineLock();
@@ -3094,7 +3839,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         syncPipelineLock();
         if (delivered) return toast(`작업은 전달됐지만 후행 검토 예약에 실패했습니다. ${err.message}`, 6000, 'danger');
         removePendingChatMessage(chatHost, pending);
-        if (!requestDraft().trim() && !quotedMsg && repIn.isConnected) {
+        if (repHist === submittedHistory && !requestDraft().trim() && !quotedMsg && repIn.isConnected) {
           repIn.value = typed;
           setQuotedMsg(originalQuote);
           repIn.dispatchEvent(new Event('input', { bubbles: true }));
@@ -3118,26 +3863,28 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (targets[0] === 'local' && !direct.pipeline && !direct.compare && (!chosen?.account || !chosen.model || directEffSel.disabled)) {
         return toast('로컬 LLM 서버와 모델을 확인한 후 다시 보내세요.');
       }
+      const reviewRequested = !direct.pipeline && !mainReview.parentElement.hidden && mainReview.checked;
       const selectedText = quotedMsg?.text || '';
       const referenceIndex = quotedMsg?.index;
       if (quotedMsg) setQuotedMsg(null);
-      window.HUB_UX?.drafts?.clear?.(draftKey);
-      if (sid && activeTermId) window.HUB_UX?.drafts?.clear?.(`term:${activeTermId}`);
+      if (sid && activeTermId) window.HUB_UX?.drafts?.clear?.(`term:${activeTermId}`, typed);
       if (flowImages.length) chatAttCtl.discard(flowImages);
       clearRequestDraft();
       showRequestCommands();
       fitRep();
-      repHist?.sent(typed);
+      submittedHistory?.sent(typed, { preserveNewerDraft: true });
 
       const curTerm = findLiveTerm();
+      const startedAt = curTerm?.startedAt;
       const curTermId = curTerm?.id ? String(curTerm.id) : '';
       const callSid = resolveTermSessionId(curTerm) || sid || '';
       const sessionKey = callSid || (curTermId ? `term:${curTermId}` : recoveryKey);
-      const msgNodes = chatHost ? chatHost.querySelectorAll('.msg[data-mi]') : [];
-      const lastGi = msgNodes.length ? Number(msgNodes[msgNodes.length - 1].dataset.gi ?? (msgNodes.length - 1)) : -1;
+      const end = chatHost?._chatTranscriptEnd;
+      const lastGi = Number.isSafeInteger(end) ? end - 1 : Number(Array.from(chatHost?.querySelectorAll('.msg[data-gi]') || []).at(-1)?.dataset.gi ?? -1);
+      chatHost?._onChatSubmit?.({ direct:true });
       const directAttachments = flowImages.map(item => item.path);
       const isBeforePipe = direct.pipeline === 'before' || direct.pipeline === 'before-after';
-      const beforeLockKey = curTermId ? `term:${curTermId}` : sessionKey;
+      const beforeLockKey = pipelineKey(curTermId, startedAt, callSid);
       const beforeLock = isBeforePipe ? { kind: direct.pipeline, targets, callIds: [], startedAt: Date.now() } : null;
       if (beforeLock) {
         chatPipelineLocks.set(beforeLockKey, beforeLock);
@@ -3150,7 +3897,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         const cfgEff = window.__hubDelegationConfig?.efforts?.[targetAg] || '';
         const current = chosen?.agent === targetAg ? chosen : null;
         const chosenAcc = current?.account || cfgAcc || pref.account;
-        const chosenModel = current?.model ?? (cfgModel || pref.model || '');
+        const lastModel = targetAg==='agy' && pref.successAccount===chosenAcc ? pref.successModel : undefined;
+        const chosenModel = current?.model ?? (cfgModel || (lastModel ?? pref.model) || '');
         const chosenEff = current?.effort ?? (cfgEff || pref.effort);
         window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
         const callId = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -3181,22 +3929,26 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         });
         syncConn();
         window.HUB_DIRECT_CLI.notifyStatusChange();
+        let streamed = '', frame;
+        const updateTime = () => window.HUB_DIRECT_CLI.updateDirectTime(ac.body, startedAt, streamed);
+        const tickTimer = setInterval(updateTime, 250);
+        const paintStream = () => {
+          frame = 0;
+          if (ac.signal.aborted || !ac.mount) return;
+          window.HUB_DIRECT_CLI.updateCall(sessionKey,callId,{reply:streamed});
+          window.HUB_DIRECT_CLI.paintDirectText(ac.body, streamed, paintStream, targetAg);
+        };
+        ac.mount = el => {
+          ac.body = el;
+          window.HUB_DIRECT_CLI.paintDirectText(el, streamed, paintStream);
+          updateTime();
+        };
+        const refreshResult = () => {
+          ac.mount = null;
+          const feed = ac.body?.isConnected ? ac.body.closest('.chat-scroll') : chatHost;
+          if (feed?.isConnected && feed._refreshDirect?.(sessionKey) === false) feed._triggerPoll?.();
+        };
         chatHost?._triggerPoll?.();
-        const tickTimer = setInterval(() => {
-          if (!chatHost?.isConnected) return clearInterval(tickTimer);
-          if (document.hidden || chatHost.closest('[hidden]')) return;
-          const elapsedSec = (Date.now() - startedAt) / 1000;
-          const el = chatHost?.querySelector?.(`[data-direct-time="${callId}"]`);
-          if (el) el.textContent = `${elapsedSec.toFixed(1)}초`;
-          if (!streamed && elapsedSec >= 60) {
-            const hintEl = chatHost?.querySelector?.(`[data-direct-wait-hint="${callId}"]`);
-            if (hintEl && !hintEl.dataset.longWait) {
-              hintEl.dataset.longWait = '1';
-              hintEl.textContent = '작업이 아직 마무리되지 않았습니다. 완료될 때까지 계속 기다리는 중…';
-            }
-          }
-        }, 250);
-        let streamed = '';
         try {
           const r = await window.HUB_DIRECT_CLI.streamSidechat({
             callId,
@@ -3204,6 +3956,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             afterIndex: lastGi,
             sessionId: callSid,
             termId: curTermId,
+            ...(reviewRequested && startedAt && {reviewWithMain:true,expectedStartedAt:startedAt,reviewCount:targets.length}),
             selectedText,
             referenceIndex,
             question: targetAg !== 'gflow' && directAttachments.length ? [directAttachments.map(quotePath).join(' '), question].filter(Boolean).join(' ') : question,
@@ -3220,43 +3973,37 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             onMeta: (m) => {
               if (m.accountLabel) {
                 window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { accountLabel: m.accountLabel });
-                const lbl = chatHost?.querySelector?.(`[data-direct-acc-lbl="${callId}"]`);
-                if (lbl) lbl.textContent = m.accountLabel;
+                const header = ac.body?.closest('.msg-direct-a')?.querySelector('.direct-card-hd');
+                if (header) header.title = '계정: ' + m.accountLabel;
               }
             },
             onDelta: (txt) => {
               streamed += txt;
-              window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { reply: streamed });
-              const nearBottom = chatHost && ChatFeed.atEnd(chatHost) && !chatHost._editingPrompt?.();
-              const el = chatHost?.querySelector?.(`[data-direct-body="${callId}"]`);
-              if (el && !ChatFeed.locked(el)) {
-                const first = !el.dataset.streaming;
-                el.dataset.streaming = '1';
-                el.textContent = streamed;
-                if (first) window.hubSakuga?.handoff?.(el,targetAg);
-                window.hubSakuga?.reply?.(el);
-              }
-              if (nearBottom && chatHost) chatHost.scrollTop = chatHost.scrollHeight;
+              frame ||= requestAnimationFrame(paintStream);
             },
           });
+          cancelAnimationFrame(frame);
           ac.signal.throwIfAborted();
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
-          if (targetAg === 'gflow') chatAttCtl.discard(flowImages);
           const finalReply = r.reply || streamed || '';
-          const output = chatHost?.querySelector?.(`[data-direct-body="${callId}"]`);
-          if (output && !output.dataset.streaming) window.hubSakuga?.handoff?.(output,targetAg);
+          if (targetAg==='agy' && finalReply.trim() && finalReply!=='(응답 없음)')
+            window.HUB_DIRECT_CLI.setPref('agy',{successAccount:chosenAcc,successModel:r.model ?? chosenModel});
+          const output = ac.body?.isConnected && ac.body;
+          if (output && !output.dataset.streaming) window.hubStyleFx?.handoff?.(output,targetAg);
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'done',
             reply: finalReply,
+            mainReview:r.mainReview,
             accountLabel: r.accountLabel || undefined,
             ms: r.ms || (Date.now() - startedAt),
           });
           syncConn();
           window.HUB_DIRECT_CLI.notifyStatusChange();
-          chatHost?._triggerPoll?.();
+          refreshResult();
           return { id: callId, agent: targetAg, status: 'done', reply: finalReply };
         } catch (err) {
+          cancelAnimationFrame(frame);
           clearInterval(tickTimer);
           window.HUB_DIRECT_CLI.clearController(callId);
           if (targetAg === 'gflow' && !repIn.value) { repIn.value = typed; fitRep(); }
@@ -3264,12 +4011,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, {
             status: 'error',
             cancelled: err.name === 'AbortError',
+            confirmedError: err.status === 'error',
             error: errMsg,
             ms: err?.ms || (Date.now() - startedAt),
           });
           syncConn();
           window.HUB_DIRECT_CLI.notifyStatusChange();
-          chatHost?._triggerPoll?.();
+          refreshResult();
           return { id: callId, agent: targetAg, status: 'error', reply: '', error: errMsg };
         }
       };
@@ -3289,20 +4037,19 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             : [
                 ...doneList.map((item) => `[다른 AI(@${item.agent}) 사전 응답]\n${String(item.reply).trim().slice(0, 4500)}`),
                 `[원래 사용자 요청]\n${reqForSession}`,
-                '위 여러 AI의 사전 응답을 현재 워크스페이스와 대화 맥락에 대조해 유효한 부분을 종합 반영하고, 변경된 파일과 검증 결과를 요약해 주세요. 선택이 필요한 대안이 있으면 먼저 물어봐 주세요.',
+                '다른 AI의 의견은 참고 자료입니다. 원래 요청과 작업 상태를 직접 대조해 상충하는 제안의 타당성을 판단하고 요청 범위에서만 반영하세요. 판단 근거와 검증 결과를 요약하세요.',
               ].join('\n\n');
-          const pending = chatHost ? recordPendingChatMessage(chatHost, { termId: curTermId, text: handoff, submittedText: handoff }) : null;
+          let delivered = false, pending;
           try {
-            const sendRes = await api('/api/term/send', { method: 'POST', body: { id: curTermId, expectedStartedAt:curTerm.startedAt, text: handoff, submit: true, clearDraft: true } });
-            if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
+            if (!offlineChat.matches({id:curTermId,startedAt,sessionId:callSid}))
+              throw new Error('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+            pending = chatHost ? recordPendingChatMessage(chatHost, { termId: curTermId, text: handoff, submittedText: handoff }) : null;
+            const sendRes = await sendTerminalAction('/api/term/send', { id:curTermId, expectedStartedAt:startedAt, expectedSessionId:callSid || undefined, text:handoff, submit:true, clearDraft:false });
+            delivered = true;
             if (pending && sendRes.promptDigest) pending.promptDigest = sendRes.promptDigest;
             void refreshOverview?.();
             if (direct.pipeline === 'before-after' && Array.isArray(direct.afterTargets)) {
-              const afterRes = await api('/api/delegation/after', {
-                method: 'POST',
-                body: { termId: curTermId, sessionId: callSid, cwd, agents: direct.afterTargets, includeApi: !direct.explicitAfter || direct.explicitAfter === 'api', apiOnly: direct.explicitAfter === 'api', question: `방금 세션에서 완료된 작업 결과를 검토하고 문제점·개선점을 간결히 알려주세요.\n\n[원래 작업 지시]\n${question}` },
-              });
-              if (afterRes?.ok === false || afterRes?.error) throw new Error(afterRes.error || '후행 검토 예약 실패');
+              const afterRes = await scheduleReview(curTermId,startedAt,callSid,direct.afterTargets,question);
               chatPipelineLocks.delete(beforeLockKey);
               if (afterRes?.pipeline) window.HUB_OPS?.upsertPipelineState?.(afterRes.pipeline);
               syncPipelineLock();
@@ -3315,6 +4062,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           } catch (err) {
             chatPipelineLocks.delete(beforeLockKey);
             syncPipelineLock();
+            if (delivered) return toast(`작업은 전달됐지만 후행 검토 예약에 실패했습니다. ${err.message}`, 6000, 'danger');
             if (pending && typeof removePendingChatMessage === 'function') removePendingChatMessage(chatHost, pending);
             toast(`사전 응답 완료 (세션 자동 전달 실패: ${err.message})`, 4000, 'danger');
           }
@@ -3330,10 +4078,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       resolvingArtifact = true;
       try {
         const paths = await inferChatArtifacts(typed, { chatHost, sid: resolveTermSessionId(term) || sid, termId: term?.id || activeTermId });
-        if (!barHost.isConnected || requestDraft().trim() !== typed) return;
+        if (!barHost.isConnected || repHist !== submittedHistory || requestDraft().trim() !== typed) return;
         if (!chatAttCtl.hasItems() && !quotedMsg) chatAttCtl.addPaths(paths);
       } catch {
-        if (!barHost.isConnected || requestDraft().trim() !== typed) return;
+        if (!barHost.isConnected || repHist !== submittedHistory || requestDraft().trim() !== typed) return;
       } finally { resolvingArtifact = false; }
       if (chatAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
     }
@@ -3342,7 +4090,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       return toast('새 대화를 시작하려면 첨부와 인용을 먼저 해제하세요.');
     }
     const isPromptSlash = Boolean(nativeCommand && !nativeCommand.clearsChat && !nativeCommand.tui && (nativeCommand.takesArgs || attachments.length || nativeCommand.text.trim() !== nativeCommand.command));
-    const bodyText = [...attachments.map(item => quotePath(item.path)), typed].filter(Boolean).join(' ');
+    // An attachment at the start of a restored message must not look like a CLI command.
+    const withFiles = paths => {
+      const files = paths.map(quotePath);
+      if (files.length && /^[\/@]/.test(files[0])) files[0] = `"${files[0]}"`;
+      return [...files, typed].filter(Boolean).join(' ');
+    };
+    const bodyText = attachments.length ? withFiles(attachments.map(item => item.path)) : typed;
     if (!bodyText) return;
     const quote = failed ? failed.quote : areaReview || (nativeCommand && !isPromptSlash) ? null : quotedMsg;
     const quotePrefix = quote ? window.messageQuote.block(quote) + '\n\n' : '';
@@ -3353,84 +4107,144 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       : '';
     let text = nativeText || `${quotePrefix}${bodyText}`;
     const picker=$('[data-cooperate]',barHost);
-    const cooperate=!nativeCommand&&!areaReview&&!retry&&picker?.value;
-    const mode = failed?.deliveryMode || delivery?.mode;
-    if (mode && (!live?.supportsFollowup || nativeCommand || cooperate || (!failed &&
+    const cooperate=!nativeCommand&&!areaReview&&(retry ? failed?.cooperate : queuedItem ? queuedItem.cooperate : picker?.value);
+    const mode = queuedItem || cardTarget ? undefined : failed?.deliveryMode || delivery?.mode;
+    if (cooperate && mode==='now') return toast('협업 검토를 함께 보내려면 일반 전송 또는 작업 완료 후 실행을 선택하세요.');
+    if (mode && ((!live?.supportsFollowup && !(mode==='after' && live?.supportsAfterTurn)) || nativeCommand || (!failed &&
         (String(live.id)!==delivery.id || live.startedAt!==delivery.startedAt)))) {
-      return toast('연결된 Codex 세션의 일반 메시지에만 전달 방식을 지정할 수 있습니다.');
+      return toast('현재 세션에서 이 전송 방식을 사용할 수 없습니다. 일반 메시지인지 확인하세요.');
     }
-    if (mode && !failed) setDelivery();
-    const owner=cooperate&&findLiveTerm();
+    const owner=cooperate&&live;
     if(cooperate){
       if(!owner||picker.hidden||localSelected()||userEditedSettings||getConfig().agent!==owner.agent)
         return toast('현재 실행 중인 세션에서 계정·모델 변경 없이 협업을 선택하세요.');
-      picker.value='';
+      if (offlineChat.disconnected()) return toast('연결 후 협업 요청을 보내세요. 입력은 유지됩니다.');
+      if (!retry && !queuedItem) picker.value='';
     }
-    const record = { deliveryMode:mode, typed, text, attachments, quote, ...chatSendCursor(chatHost), areaReview: Boolean(areaReview), sending: true };
-    const lookup = live && infer && !previous?.sending
+    if (mode && !failed) setDelivery();
+    const offline = live && offlineChat.disconnected();
+    if (offline && (!live.startedAt || !state.features?.deliveryReceipts)) return toast('연결 후 전송하세요. 입력은 유지됩니다.');
+    const record = { deliveryMode:mode, cooperate, typed, text, attachments, quote, ...chatSendCursor(chatHost), areaReview: Boolean(areaReview), fromCard:!!cardTarget, sending: true };
+    const lookup = live && !offline && infer && !previous?.sending
       ? inferChatArtifacts(typed, { chatHost, sid: resolveTermSessionId(live) || sid, termId:live.id }).catch(() => []) : null;
-    if (live) record.destination = {id:String(live.id), startedAt:live.startedAt};
+    if (live) record.destination = {id:String(live.id), startedAt:live.startedAt, sessionId:live.sessionId};
     const job = live && {
-      mode, host:chatHost, startedAt:live.startedAt, progress:window.ChatProgress?.ready()?.catch(() => {}),
+      mode, fromCard:!!cardTarget, host:chatHost, startedAt:live.startedAt, sessionId:live.sessionId, progress:!offline && window.ChatProgress?.ready()?.catch(() => {}),
       entry:{ text, submittedText:text, termId:String(live.id), sending:true, ...chatSendCursor(chatHost), until:Date.now()+30000 }
     };
-    if (!areaReview && !keepDraft) {
-      clearRequestDraft();
-      chatAttCtl.discard(attachments);
-      if (quote && quotedMsg === quote) setQuotedMsg(null);
-      fitRep();
-    } else if (areaReview) {
+    if (job && failed?.heldId) {
+      job.durable=offlineChat.resume(failed,live);
+      if (!job.durable) return toast('실행 계정이나 대화가 변경됐습니다. 원래 세션을 확인하세요.');
+      job.durable.acceptUncertain=acceptUncertain;
+      record.heldId=failed.heldId;
+      record.heldOwner=failed.heldOwner;
+      record.heldSessionId=failed.heldSessionId;
+    }
+    const saving = job && !cooperate && !nativeCommand && (!retry || failed?.saveFailed) &&
+      mode !== 'now' && live.startedAt && state.features?.deliveryReceipts
+      ? offlineChat.reserve(recoveryKey, live, job, offline, failed) : null;
+    const atEnd = job && !keepDraft && chatHost?.hasAttribute('data-streaming') && ChatFeed.atEnd(chatHost);
+    if (!areaReview && !keepDraft && repHist === submittedHistory && (!job?.durable || requestDraft().trim()===draft)) {
+      if (failed) clearRestoredDraft(failed);
+      else {
+        clearRequestDraft();
+        chatAttCtl.discard(attachments);
+        if (quote && quotedMsg === quote) setQuotedMsg(null);
+        fitRep();
+      }
+    } else if (areaReview && !cardTarget) {
       repIn.readOnly = true;
     }
+    let stored;
     if (job) {
+      chatHost?._onChatSubmit?.({atEnd});
       stageChatSend(recoveryKey, job, retry);
+      if (!retry && !areaReview && !document.hidden && chatHost?.isConnected) {
+        requestAnimationFrame(() => {
+          const card=chatHost.querySelector('#chatLiveHost .msg-pending');
+          if (chatHost.isConnected && card?._lines?.some(row=>row.item===job.entry))
+            hubReadPace.echo(performance.now()-started);
+        });
+      }
+      window.hubMotion?.icon?.(repBtn, offline || job.ready || mode==='after' ? 'queued' : 'send');
       if (job.ready) await job.ready;
-    }
+      if (saving) {
+        const savingHint = setTimeout(() => {
+          job.entry.queueLabel = '저장 중…';
+          paintChatPending(job.host);
+        }, 500);
+        stored = await saving;
+        clearTimeout(savingHint);
+        job.entry.saving = false;
+        if (stored && job.earlier?.length) await offlineChat.waitForEarlier(job);
+      }
+    } else if (!areaReview) window.hubMotion?.icon?.(repBtn,'send');
     sendingReply = true;
     chatSendRecovery.set(recoveryKey, record);
     if (previous?.error) showSendError();
     repBtn.disabled = true;
     repBtn.classList.add('is-sending');
     repBtn.setAttribute('aria-label', '전송 중…');
-    repBtn.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+    repBtn.insertAdjacentHTML('beforeend', '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>');
     if (job && requestDraft().trim()) updateSendAvailability();
     try {
-      if (lookup) {
-        const paths = await lookup;
-        if (paths.length) {
-          record.attachments = paths.map(path => ({path}));
-          record.text = job.entry.text = job.entry.submittedText = text = [...paths.map(path => quotePath(path)), typed].join(' ');
+      if (saving) {
+        if (!stored) {
+          const err=offlineChat.unsaved(job.durable,record);
+          job.durable = null;
+          throw err;
+        }
+        if (offline || offlineChat.disconnected()) {
+          offlineChat.defer(job, true);
+          return {queued:true};
+        }
+        if (job.entry.queueLabel) {
+          job.entry.queueLabel = '';
           paintChatPending(job.host);
         }
       }
-      rememberLongPrompt(record, chatHost);
-      if (job) rememberLongPrompt(job.entry, job.host);
+      if (saving || job?.ready) {
+        const cursor = chatSendCursor(job.host);
+        cursor.minIndex = Math.max(record.minIndex, cursor.minIndex);
+        Object.assign(job.entry, cursor);
+        Object.assign(record, cursor);
+      }
+      // The sender owns its receipt while waiting for attachment and SMART data.
+      if (job) job.prepareText = async () => {
+        const paths = lookup && await lookup;
+        if (paths?.length) {
+          record.attachments = paths.map(path => ({path}));
+          record.text = job.entry.text = job.entry.submittedText = text = withFiles(paths);
+          paintChatPending(job.host);
+        }
+        rememberLongPrompt(record, chatHost);
+        rememberLongPrompt(job.entry, job.host);
+        return text;
+      };
+      else rememberLongPrompt(record, chatHost);
       if(cooperate){
-        await sendToTerm(owner.id,text,{waitForReady:owner.status!=='busy',cooperate});
+        await sendToTerm(owner,text,{job,waitForReady:owner.status!=='busy',cooperate,resendIfMissing:retry});
         syncConn();
         return;
       }
       const launchAndSend = async () => {
-        if (localSelected()) return launchWithConfig({ pendingText: text });
-        if (!nativeCommand) return launchWithConfig({ pendingText: text });
+        if (localSelected() || !nativeCommand) return launchWithConfig({ record });
         const term = await launchWithConfig();
         if (!term?.id) throw new Error('터미널을 열 수 없습니다.');
-        await sendToTerm(term.id, text, { waitForReady: true, nativeCommand });
+        await sendToTerm(term, text, { waitForReady: true, nativeCommand, record });
         return term;
       };
-      if (!live && localSelected()) { await launchAndSend(); return; }
+      if (!live && localSelected()) return await launchAndSend();
       const existing = live || findLiveTerm();
       if (existing) {
-        if (!live && launchChanged(existing)) {
-          await launchAndSend();
-          return;
-        }
+        if (!live && areaReview) throw artifactTargetChanged();
+        if (!live && launchChanged(existing)) return await launchAndSend();
         try {
-          await sendToTerm(existing.id, text, { job, waitForReady: existing.status !== 'busy', resendIfMissing: retry, nativeCommand });
+          const result = await sendToTerm(existing, text, { job, record, waitForReady: !!cardTarget || existing.status !== 'busy', resendIfMissing: retry, nativeCommand });
           syncConn();
-          return;
+          return result;
         } catch (sendErr) {
-          if (job && (job.mode || job.ready || !barHost.isConnected)) throw sendErr;
+          if (cardTarget || job && (job.durable || job.mode || job.ready || !barHost.isConnected || repHist !== submittedHistory)) throw sendErr;
           if (sendErr.delivery !== 'not-sent' ||
             (sendErr.code !== 'TERMINAL_EXITED' && !/no such running terminal/i.test(String(sendErr.message || '')))) throw sendErr;
           // Cached terminal exited between polls — refresh and transparently resume & deliver.
@@ -3439,7 +4253,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           await refreshOverview();
           const fresh = findLiveTerm();
           if (fresh && String(fresh.id) !== String(existing.id)) {
-            await sendToTerm(fresh.id, text, { waitForReady: true, resendIfMissing: retry, nativeCommand });
+            await sendToTerm(fresh, text, { record, waitForReady: true, resendIfMissing: retry, nativeCommand });
             syncConn();
             return;
           }
@@ -3448,22 +4262,46 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         }
       }
       if (activeConsolePid) {
-        if (getConfig().agent !== baseAgent) { await launchAndSend(); return; }
-        const cursor = chatSendCursor(chatHost);
-        if (consoleLink && !consoleLink.canSend()) throw Object.assign(new Error('연결된 콘솔 창을 확인할 수 없습니다.'), { delivery:'not-sent' });
-        const r = await api('/api/console/send', { method: 'POST', body: { pid: activeConsolePid, text, submit: true, resendIfMissing: retry, nativeSlash: !!nativeCommand } });
-        if (!r.ok) throw Object.assign(new Error(r.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: r.delivery });
-        syncConn();
-        if (!nativeCommand) notifySent(null, text, r.submittedText, cursor);
-        if (nativeCommand?.tui) toast('명령 결과는 연결된 CLI 창에서 확인하세요.');
-        return;
+        if (getConfig().agent !== baseAgent) return await launchAndSend();
+        record.consoleTarget = consoleTarget;
+        if (!consoleAddressCurrent(consoleTarget) || (consoleLink && !consoleLink.canSend()))
+          throw Object.assign(new Error('연결된 콘솔 창을 확인할 수 없습니다.'), { delivery:'not-sent' });
+        const pending = !nativeCommand && recordPendingChatMessage(chatHost, {
+          consolePid: activeConsolePid, consoleTarget, text, sending: true,
+        });
+        if (pending) paintChatPending(chatHost);
+        try {
+          const r = await sendTerminalAction('/api/console/send', {
+            ...consoleTarget, text, submit: true, resendIfMissing: retry, nativeSlash: !!nativeCommand,
+          });
+          if (pending) {
+            pending.sending = false;
+            pending.until = Date.now() + 30000;
+            if (r.submittedText) pending.submittedText = r.submittedText;
+            paintChatPending(chatHost);
+            chatHost._triggerPoll?.();
+          }
+          syncConn();
+          if (nativeCommand?.tui) toast('명령 결과는 연결된 CLI 창에서 확인하세요.');
+          return r;
+        } catch (error) {
+          removePendingChatMessage(chatHost, pending);
+          throw error;
+        }
       }
-      await launchAndSend();
+      return await launchAndSend();
     } catch (er) {
+      if (job?.durable && !retry && (er===offlineChat.waitForRebind || (offlineChat.disconnected() && !er.delivery))) {
+        if (record.confirmed) return;
+        offlineChat.defer(job);
+        return {queued:true};
+      }
       if (er.name === 'TimeoutError') er = new Error('1분 동안 접수를 확인하지 못했습니다. 다시 보내기 전에 대화 기록을 확인하세요.');
       const failedTerm = state.terms.find(t => String(t.id) === String(er.failedTermId || activeTermId));
-      const recoverySid = sid || resolveTermSessionId(failedTerm);
-      if (!cooperate && !nativeCommand && (recoverySid || er.failedTermId) && getConfig().agent === 'codex' && er.code === 'CODEX_SOURCE_MISSING' && er.delivery === 'not-sent') {
+      const recoverySid = job?.sessionId || sid || resolveTermSessionId(failedTerm);
+      const targetChanged = job && failedTerm && (job.startedAt !== failedTerm.startedAt ||
+        (job.sessionId && failedTerm.sessionId && job.sessionId !== failedTerm.sessionId));
+      if (!cardTarget && !targetChanged && !cooperate && !nativeCommand && (recoverySid || er.failedTermId) && getConfig().agent === 'codex' && er.code === 'CODEX_SOURCE_MISSING' && er.delivery === 'not-sent') {
         try {
           const cfg = getConfig();
           const recovered = await api('/api/term/new', { method: 'POST', body: {
@@ -3472,22 +4310,29 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           } });
           if (!recovered.recovered || !recovered.id) throw Object.assign(
             new Error(recovered.error || '복구 세션으로 전송하지 못했습니다.'), { delivery: recovered.delivery });
+          if (job?.durable) await offlineChat.forget(job.durable);
           await refreshOverview();
-          if (barHost.isConnected) openResumedTerm(recovered, { kind: 'codex' }, 'chat');
+          if (barHost.isConnected && repHist === submittedHistory) openResumedTerm(recovered, { kind: 'codex' }, 'chat');
           toast('남아 있는 대화 이력과 메시지를 새 Codex 세션에 전달했습니다.');
           return;
         } catch (recoveryError) {
           er = recoveryError;
         }
       }
-      if (areaReview) throw er;
-      if (record.confirmed) return;
-      record.error = er.delivery === 'unconfirmed' ? 'Enter를 보냈습니다. 대화에서 접수 여부를 확인하세요.' : er.message;
+      if (areaReview && !cardTarget) throw er;
+      if (record.confirmed && er.delivery !== 'not-sent' && !er.held) return;
+      record.confirmed = false;
+      record.error = chatDeliveryError(er);
       record.uncertain = er.delivery !== 'not-sent';
+      if (job && record.uncertain) record.priorEchoes = previousChatEchoes(job);
       record.failedTermId = er.failedTermId;
     } finally {
       sendingReply = false;
       record.sending = false;
+      if (record.error && job?.durable && !await offlineChat.hold(job.durable,record)) {
+        job.handledElsewhere = true;
+        record.error = '';
+      }
       if (record.error) {
         if (job) removePendingChatMessage(job.host, job.entry);
         chatSendRecovery.set(recoveryKey, record);
@@ -3496,27 +4341,32 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         chatHost?._triggerPoll?.();
       } else {
         chatSendRecovery.delete(recoveryKey);
-        if (repIn.isConnected && !requestDraft().trim()) {
-          window.HUB_UX?.drafts?.clear?.(draftKey);
-          if (sid && activeTermId) window.HUB_UX?.drafts?.clear?.(`term:${activeTermId}`);
+        if (repHist === submittedHistory && repIn.isConnected && !requestDraft().trim()) {
+          const drafts = window.HUB_UX?.drafts;
+          for (const key of [draftKey, sid && activeTermId && `term:${activeTermId}`]) {
+            if (key && drafts?.get?.(key)?.trim() === typed) drafts.clear(key);
+          }
         }
         if (pasteHintEl) pasteHintEl.hidden = true;
-        if (!areaReview) repHist?.sent(typed, { preserveNewerDraft: true });
+        if (!areaReview && !job?.handledElsewhere && !job?.offline) submittedHistory?.sent(typed, { preserveNewerDraft: true });
       }
       showSendError();
-      advanceChatSend(recoveryKey, job);
-      renderSide();
+      if (job?.durable && !job.offline && !record.error && record.confirmed) await offlineChat.forget(job.durable);
+      if (job?.offline) void offlineChat.send(job);
+      else advanceChatSend(recoveryKey, job);
+      queueHubPaint();
       if (repBtn.isConnected) {
         repIn.readOnly = false;
         repBtn.disabled = !!consoleLink && !consoleLink.canSend();
         repBtn.classList.remove('is-sending');
         repBtn.setAttribute('aria-label', '대화 전송');
-        repBtn.innerHTML = ICO.send || '✈';
+        repBtn.querySelector('.typing-dots')?.remove();
         updateSendAvailability();
       }
     }
   };
   barHost._sendAreaReview = text => sendReply(false, text);
+  if (chatHost) chatHost._sendCardPrompt = (cardTarget,text) => sendReply(false,text,{cardTarget});
   const commandStatus = $('[data-chat-command-status]', barHost);
   const commandBadges = $('[data-chat-command-badges]', commandStatus);
   const canComposeMore = () => commandDraft.length > 0 && typeof isComposableSlash === 'function' && commandDraft.every((c) => isComposableSlash(c.label));
@@ -3580,12 +4430,25 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         : openSlashChatAction(action, args, barHost, chatHost),
     };
   }, sendReply, { showButton: false, onCommand: showRequestCommands, canPick: () => (!commandDraft.length ? 'all' : canComposeMore() ? 'composable' : false) }) : null;
-  const histKey = sid || resolveTermSessionId(state.terms.find((x) => String(x.id) === String(termId)))
-    || (termId ? `term:${termId}` : consolePid ? `con:${consolePid}` : '');
-  const repHist = window.bindPromptHistory?.(repIn, histKey, {
-    getValue: requestDraft, fallbackDraft: recovered ? '' : window.HUB_UX?.drafts?.get?.(draftKey),
-    onChange: () => { commandDraft = []; fitRep(); },
-  });
+  let historyLife;
+  function bindHistory(key) {
+    historyLife?.abort();
+    historyLife = new AbortController();
+    uneditedFallback = repIn.value || chatSendRecovery.has(recoveryKey) ? '' : window.HUB_UX?.drafts?.get?.(draftKey);
+    lastSidebarDraft = uneditedFallback || '';
+    return window.bindPromptHistory?.(repIn, key, {
+      lifetime:AbortSignal.any([uiLifetime.signal, historyLife.signal]),
+      getValue:requestDraft, fallbackDraft:uneditedFallback,
+      onChange: () => { commandDraft = []; fitRep(); },
+    });
+  }
+  let repHist = bindHistory(draftKey);
+  restoreDraftParts();
+  uiLifetime.signal.addEventListener('abort', parkDraftParts, {once:true});
+  if (recovered && !recovered.sending) {
+    restoreSendDraft(recovered);
+    showSendError();
+  }
   slash?.syncCommand(true);
   repBtn.onclick = () => sendReply();
   if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(repIn, () => sendReply());

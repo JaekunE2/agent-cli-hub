@@ -44,7 +44,12 @@ test('group only failed attempts of one delivery, including saved records',t=>{
   const done=submit('same-id');
   p.change(p.view(ref).key,done.id,'report',{percent:100,message:'확인'});
   done.state('done',{final:true});
+  hub.index.get=()=>({_smartUsage:[{id:attempt.id,tokens:70,usd:0.001},{id:done.id,tokens:230,usd:0.003}]});
   const saved=createChatProgress(hub).view(ref);
+  assert.equal(saved.recent[0].usage.tokens,230);
+  assert.equal(saved.recent[0].previousAttempts[0].usage.tokens,70);
+  assert.equal(saved.recent[0].previousAttempts[1].usage,undefined);
+  assert.ok(saved.recent[0].previousAttempts[0].endedAt>=saved.recent[0].previousAttempts[0].startedAt);
   assert.deepEqual(saved.recent.map(r=>r.status),['done','failed']);
   assert.equal(saved.recent[0].previousAttempts.length,2);
   assert.equal(saved.recent[0].previousAttempts[0].history[0].percent,20);

@@ -1,10 +1,8 @@
 'use strict';
+const {broadcast}=require('./terminal-output');
 // Only reconcile an existing mirror. A snapshot is not new user activity.
 module.exports=function resync(t,snap,buf,recordAttempt){
-  function send(msg){
-    const frame=JSON.stringify(msg);
-    for(const ws of t.clients)try{ws.send(frame);}catch{t.clients.delete(ws);}
-  }
+  const send=msg=>broadcast(t,msg);
   const resized=snap.cols>0&&snap.rows>0&&(snap.cols!==t.cols||snap.rows!==t.rows);
   if(resized){
     t.cols=snap.cols;t.rows=snap.rows;

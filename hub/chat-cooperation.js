@@ -12,7 +12,7 @@ function choose(mode,main,cfg){
   return allowed.includes(mode)?[mode]:[]
 }
 
-function start({hub,term,mode,text,save,post=fetch}){
+function start({hub,term,mode,text,save,finish,post=fetch}){
   if(active.has(term))return '이전 협업이 진행 중입니다.'
   const agents=choose(mode,hub.agentOf?.(term)||term.agent||term.meta?.agent,hub.aiDelegation?.getConfig())
   if(!agents.length)return '설정 → AI 간 호출에서 다른 AI를 허용하세요. 병렬은 2명이 필요합니다.'
@@ -33,6 +33,7 @@ function start({hub,term,mode,text,save,post=fetch}){
           cwd:term.cwd||term.meta?.cwd,caller:'ai',fast:true})
       })
       const data=await res.json()
+      if(res.ok && data.ok && data.reply) return {id,agent,reply:data.reply}
       if(!res.ok&&!data.jobId)save({...entry,status:'error',error:data.error||'검토 요청 실패'})
     }catch{
       const job=[...(hub._sidechatJobs?.values()||[])].find(j=>j.coopId===id)
@@ -40,7 +41,10 @@ function start({hub,term,mode,text,save,post=fetch}){
     }
   }
   active.add(term)
-  setImmediate(()=>Promise.allSettled(agents.map(review)).finally(()=>active.delete(term)))
+  setImmediate(()=>Promise.allSettled(agents.map(review))
+    .then(rows=>finish?.(rows.map(r=>r.value).filter(Boolean)))
+    .catch(()=>console.warn('Hub review handoff unavailable'))
+    .finally(()=>active.delete(term)))
   return ''
 }
 module.exports={choose,start}

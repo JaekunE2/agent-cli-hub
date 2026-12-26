@@ -1,3 +1,7 @@
+function projectStartLabel(phase) {
+  return ({selecting:'AI 모델·추론 선택 중',preparing:'실행 준비 중',launching:'터미널 연결 중'})[phase] || '';
+}
+
 function openProjectTaskMenu(p, task, anchor, onMove) {
   if (!task) return;
   const ico = window.UI_ICO || {};
@@ -146,6 +150,9 @@ function projectBoard(p) {
     const menuAria = `${t.title} 메뉴`;
     const collapsed = typeof isTaskCollapsed === 'function' && isTaskCollapsed(p.id, t.id, compactDone && t.stage === 'done' && !marks?.has(t.id));
     const mark = marks?.get(t.id);
+    const startKey=p.id+':'+t.id;
+    const progress=projectStartLabel(state.projectStarts?.[startKey]);
+    const auto=p.autoModel && !t.lastRun && effectiveTaskConfig(p,t);
     return `<article class="pj-task${t.autoExclude ? ' is-auto-off' : ''}${collapsed ? ' is-collapsed' : ''}${mark ? ' is-plan-applied' : ''}" draggable="true" data-task="${esc(t.id)}" data-kind="${esc(k)}">
       <div class="pj-task-head">
         ${typeof collapseBtnHTML === 'function' ? collapseBtnHTML(collapsed, t.id) : ''}
@@ -156,9 +163,11 @@ function projectBoard(p) {
         ${kindBadgeHTML(t,true)}
         <button type="button" class="pj-auto-sw${t.autoExclude ? ' off' : ' on'}" data-toggle-auto="${esc(t.id)}" aria-pressed="${!t.autoExclude}" title="${t.autoExclude ? '자동 진행에 포함' : '자동 진행에서 제외'}">${t.autoExclude ? '자동 제외' : '자동 대상'}</button>
         ${mark ? `<span class="badge">초안 ${mark}</span>` : ''}
+        <span data-project-start="${esc(startKey)}" class="badge warn" role="status" ${progress?'':'hidden'}>${progress}</span>
         ${projectReviewBadgeHTML(t)}
         ${subs.length ? `<span class="badge">하위 ${subDone}/${subs.length}</span>` : ''}
       </div>
+      ${auto?.autoModel ? `<small class="pj-scope">${auto.aiChoice ? 'AI · '+esc(auto.model)+' · 추론 '+esc(auto.effort) : '실행 전 AI가 모델·추론 선택'}</small>` : ''}
       <span class="row" data-subchat-status-list></span>
       ${t.detail ? `<p class="pj-card-desc">${esc(typeof cleanTaskPreview === 'function' ? cleanTaskPreview(t.detail) : t.detail)}</p>` : ''}
       ${projectWaitHTML(p, t, subs)}

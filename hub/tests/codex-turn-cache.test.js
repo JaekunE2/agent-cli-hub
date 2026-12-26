@@ -1,0 +1,41 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path'),fs=require('node:fs'),os=require('node:os');
+const {createTermManager}=require('../term-manager');
+const {SearchIndex}=require('../searchindex');
+
+test('Codex keeps the running turn across append-only output and drops it on replacement',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hub-turn-replace-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const id='aaaaaaaa-bbbb-4ccc-8ddd-000000000000';
+  const file=path.join(root,'rollout-'+id+'.jsonl');
+  const index=new class extends SearchIndex {load(){}}(root,null,[]);
+  const hub=createTermManager({baseDir:root,CA:{MAIN:root},index});
+  const term={id:'1',cwd:root,meta:{cmd:'codex.exe',spawnedAt:1700000000000}};
+  const stamp=new Date(term.meta.spawnedAt+750).toISOString();
+  const meta=JSON.stringify({type:'session_meta',payload:{id,cwd:root,timestamp:stamp}})+'\n';
+  const event=type=>JSON.stringify({type:'event_msg',payload:{type}})+'\n';
+  const tail=JSON.stringify({type:'other',padding:'x'.repeat(80000)})+'\n';
+  const read=async n=>{
+    fs.utimesSync(file,1700000000+n,1700000000+n);
+    await index.updateFile(file);
+    assert.equal(hub.termDocOf(term).id,id);
+    return hub.codexTurnActive(term);
+  };
+  fs.writeFileSync(file,meta+event('task_started'));
+  assert.equal(await read(1),true);
+  assert.equal(index.get(id).createdAt,stamp);
+  fs.appendFileSync(file,tail);
+  assert.equal(await read(2),true);
+  const bytes=fs.statSync(file).size;
+  fs.writeFileSync(file,meta+event('other_action')+tail);
+  assert.equal(fs.statSync(file).size,bytes);
+  assert.equal(await read(3),null);
+  fs.appendFileSync(file,event('task_complete'));
+  assert.equal(await read(4),false);
+  const next=file+'.next';
+  fs.writeFileSync(next,meta+tail+tail);
+  fs.renameSync(next,file);
+  assert.equal(await read(5),null);
+});

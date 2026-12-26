@@ -125,20 +125,50 @@
 <div id="integratedPanel" role="tabpanel" aria-labelledby="integratedTab" hidden>
 <main class="integrated">
 <header><h2>통합 AI 사용</h2><strong id="flowStatus" role="status">준비</strong></header>
-<div class="flow-layout">
-<form id="flowForm">
-<fieldset>
 <div class="flow-modes" role="group" aria-label="진행 방식">
 <button type="button" id="flowWrite" aria-pressed="true">작성 · 검수</button>
 <button type="button" id="flowTalk" aria-pressed="false">기능 토의</button>
+<button type="button" id="flowExecute" aria-pressed="false" aria-controls="mission">목표 실행</button>
 </div>
+<form id="mission" class="flow-layout" hidden>
+<fieldset>
+<label for="missionGoal">이루고 싶은 목표</label>
+<textarea id="missionGoal" required maxlength="900" rows="4" placeholder="원하는 결과를 적어 주세요. 다음에 할 일은 AI가 정합니다."></textarea>
+<label>완료 기준과 허용 범위 (선택)
+<textarea id="missionScope" maxlength="500" rows="2" placeholder="꼭 지킬 조건이나 결과를 확인할 방법이 있으면 적어 주세요."></textarea></label>
+<label>작업할 Codex 세션<select id="missionTarget" required></select></label>
+<small id="missionPath"></small>
+<label class="flow-adaptive" for="missionWatch"><input type="checkbox" id="missionWatch" aria-describedby="missionHint">달성 후에도 계속 관리</label>
+<small id="missionHint">목표를 달성하거나 확인이 필요할 때까지 선택한 세션의 도구와 권한으로 실행합니다. AI 사용량이 발생합니다.</small>
+<button type="button" id="missionAccess" hidden>자동 호출 설정 열기</button>
+<button class="primary" id="missionStart" disabled>목표 맡기기</button>
+</fieldset>
+<section aria-label="목표 실행 상태">
+<header><b>실행 상태</b><button type="button" id="missionRefresh">새로고침</button></header>
+<p id="missionState" role="status"></p>
+<p id="missionProgress"></p>
+<div id="missionResult" hidden><b>최근 검증 근거</b><p id="missionProof"></p><b>다음 행동</b><p id="missionNext"></p></div>
+<p id="missionNotice" role="alert"></p>
+<footer>
+<button type="button" id="missionOpen" disabled>작업 세션 열기</button>
+<button type="button" id="missionCheck" hidden>지금 확인</button>
+<button type="button" id="missionPause" hidden>일시정지</button>
+<button type="button" id="missionResume" hidden>이어가기</button>
+<button type="button" id="missionClear" hidden>목표 해제</button>
+</footer>
+<small>결과와 검증 근거는 작업 세션에서 확인하세요. 게시·발송·지출 등은 허용 범위를 먼저 확인하도록 요청합니다.</small>
+</section>
+</form>
+<div class="flow-layout" id="flowLayout">
+<form id="flowForm">
+<fieldset>
 <details id="flowAccess" hidden>
 <summary>AI Relay 참여 설정</summary>
 <label>CLI 참여 방식<select id="flowMode">
 <option value="off">사용 안 함</option><option value="confirm">승인 후 실행</option><option value="auto">자동 허용</option>
 </select></label>
 <div id="flowAllowed"></div>
-<small>이 릴레이의 토의와 작성·검수에만 적용됩니다. 다른 세션의 호출 설정은 유지됩니다.</small>
+<small>이 릴레이의 토의와 작성·검수, 목표 실행에 적용됩니다. 목표 실행은 세션 선택 후 직접 확인합니다.</small>
 <footer><button type="button" id="flowApply">설정 저장</button><span id="flowSaved" role="status"></span></footer>
 </details>
 <label data-write>통합 팀<select name="preset"></select></label>
@@ -156,6 +186,11 @@
 <label>마감 참고<input name="due" type="datetime-local"></label></div>
 <div data-write class="flow-pair" id="flowRoles"></div>
 <label data-write><input name="parallel" type="checkbox">조사와 독립 분석을 병렬로 진행</label>
+<div data-write id="flowRepeat">
+<label class="flow-adaptive"><input type="checkbox" name="continuous" disabled aria-describedby="flowCost">계속 개선</label>
+<label id="flowLimit" hidden>최종 검수 최대 <input type="number" name="reviewCap" min="1" step="1" inputmode="numeric" disabled> 회</label>
+<small id="flowCost" aria-live="polite">자동 검토 설정 확인 중…</small>
+</div>
 <label id="flowAccount" hidden>Muse 계정<select name="muse"><option>1</option><option>2</option><option>3</option></select></label>
 <p data-write>선택한 AI에 작업 내용과 이전 결과를 전달합니다. 문서 작성·검수 전용이며 게시나 코드 실행은 하지 않습니다.</p>
 <p id="flowNotice"></p>
@@ -169,8 +204,9 @@
 <progress id="flowProgress" aria-label="완료한 단계" value="0" max="5"></progress>
 <p id="flowGoal"></p>
 <button type="button" id="flowTranscript" aria-controls="flowSteps" aria-expanded="false" hidden>토의 내용 보기</button>
-<div id="flowSteps"></div>
+<p id="flowCycle" role="status" hidden></p>
 <footer id="flowControls"></footer>
+<div id="flowSteps"></div>
 <div id="flowOutput" hidden><h3>작업 기록</h3>
 <footer><button id="flowDownload">Markdown 받기</button><button id="flowMemory">프로젝트 기억에 저장</button></footer>
 <p>최근 작업 한 건을 PC에 보관합니다. 새 작업 전에 필요한 결과를 저장하세요.</p></div>

@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 module.exports=async function open(f){
-  const browser=await require(process.env.HUB_PLAYWRIGHT||'playwright').chromium.launch();
+  const browser=await require(process.env.HUB_PLAYWRIGHT||'playwright').chromium.launch({args:['--disable-gpu']});
   const errors=[];
   try {
     const page=await browser.newPage();

@@ -11,6 +11,7 @@ const fixture = require('./browser-fixture');
   const messages = Array.from({ length: 121 }, (_, i) => ({
     role: i % 2 ? 'assistant' : 'user', text: `Message ${i}`, ts: new Date(start + i * 3600000).toISOString(),
   }));
+  messages[118].text='[허브 협업 결과 · 주 AI 판단 요청]\n<iframe>검토 원문</iframe>';
   const call = (name, afterIndex, hours) => ({
     id: `dc-${name}`, status: 'done', agent: 'codex', question: name, reply: `Reply to ${name}`,
     ts: start + hours * 3600000, afterIndex,
@@ -28,13 +29,18 @@ const fixture = require('./browser-fixture');
   });
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({args:['--disable-gpu']});
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
     await page.goto(app.url + '/?t=fixture&open=t:2&tab=chat');
     const card = name => page.locator(`.msg-direct-q[data-direct-id="dc-${name}"]`);
     await card('latest-anchor').waitFor({ timeout: 10000 });
     await card('latest-time').waitFor();
+    const summary = page.locator('[data-gi="118"] details');
+    assert.equal(await summary.evaluate(el=>el.open),false);
+    await summary.locator('summary').click();
+    assert.match(await summary.innerText(),/검토 원문/);
+    assert.equal(await summary.locator('iframe').count(),0);
     assert.equal(await card('old-anchor').count(), 0);
     assert.equal(await card('old-time').count(), 0);
 

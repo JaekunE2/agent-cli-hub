@@ -25,6 +25,7 @@ const HELP = `ccd — Agent CLI Hub CLI  (server ${BASE})
 
   up                               start the hub server if it is not running
   ls [--all]                       live Claude sessions, console windows, hub terminals (Claude / Codex / Cursor / shells)
+  hud-brief                         read-only Signal HUD work summary (JSON)
   read <target> [-n 60]            current screen text of a window / terminal
   send <target> <text...>          type text and press Enter (Enter is sent separately)
        [--no-enter]                  type only
@@ -119,25 +120,30 @@ const usageDir = () => {
 // GETs always; POSTs only when the request certainly never reached the server.
 const RETRY_MS = () => (['run', 'wait'].includes(pos[1]) && pos[0] === 'gpu') || (pos[0] === 'gpu' && flags.wait) ? 300_000 : 20_000;
 const NOT_SENT = /ECONNREFUSED|ECONNRESET|UND_ERR_SOCKET|other side closed|EPIPE|ENOTFOUND/;
-async function api(p, body, method) {
+async function api(p, body, method, signal) {
+  const hudRead = pos[0] === 'hud-brief' && method === 'GET' && body === undefined;
   const until = Date.now() + RETRY_MS();
   let r, delay = 500;
   for (;;) {
     try {
       r = await fetch(BASE + p, {
+        signal,
         method: method || (body ? 'POST' : 'GET'),
         headers: { 'x-token': token(), 'content-type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
       });
       break;
     } catch (e) {
+      if (hudRead) throw e; // The HUD owns its shorter, shared read deadline.
       const why = `${e.message} ${e.cause?.code || ''} ${e.cause?.message || ''}`;
-      if ((body && (p === '/api/chbook/activity' || p === '/api/preview' || !NOT_SENT.test(why))) || Date.now() > until) throw e;
+      if (signal?.aborted || (body && (p === '/api/chbook/activity' || p === '/api/preview' || !NOT_SENT.test(why))) || Date.now() > until) throw e;
       await new Promise((res) => setTimeout(res, delay));
       delay = Math.min(delay * 2, 5000);
     }
   }
   const j = await r.json().catch(() => ({}));
+  if (hudRead && !r.ok && r.status !== 401)
+    throw Object.assign(new Error('HUD read failed'), {status:r.status});
   if (r.status === 401) die('dashboard rejected the token (.token mismatch)');
   return j;
 }
@@ -275,13 +281,15 @@ const cmds = {
     const o = await api('/api/overview');
     const running = o.terms.filter((t) => t.exited === null);
     const g0 = await api('/api/restart-guard').catch(() => ({}));
+    if (g0.blockers?.length) die(g0.error);
     const survives = !!g0.note; // terminals live in the pty host → a restart does not touch them
     if (running.length && !flags.force && !survives) die(`restart would kill ${running.length} dashboard terminal(s): ${running.map((t) => `t:${t.id} ${t.title}`).join(', ')}\nre-run with --force if that is OK`);
     // never take running GPU jobs down with the terminals (older servers lack this endpoint)
     const guard = await api('/api/restart-guard').catch(() => ({}));
     if (guard.atRisk?.length && !flags['kill-gpu-jobs']) die(`restart would kill GPU job(s) running inside dashboard terminals: ${guard.atRisk.map((x) => `${x.label} (${x.by || x.id})`).join(', ')}
 wait for them to finish (or pause the research project first); --kill-gpu-jobs overrides only with the user's explicit OK`);
-    await api('/api/shutdown', {});
+    const result = await api('/api/shutdown', {});
+    if (result.ok !== true) die(result.error || '서버가 재시작 요청을 수락하지 않았습니다.');
     for (let i = 0; i < 20 && (await alive()); i++) await new Promise((r) => setTimeout(r, 300));
     await ensureUp(true);
     console.log('dashboard restarted');
@@ -954,6 +962,10 @@ wait for them to finish (or pause the research project first); --kill-gpu-jobs o
   },
   async url() { console.log(fs.readFileSync(path.join(DIR, 'url.txt'), 'utf8').trim()); },
 
+  async 'hud-brief'() {
+    const read = (p, signal) => api(p, undefined, 'GET', signal);
+    console.log(JSON.stringify(await require('./hud-brief').readLocal(read)));
+  },
   async ls() {
     const o = await overview();
     if (flags.json) return console.log(JSON.stringify(o, null, 1));
@@ -1478,6 +1490,6 @@ const FULL_HELP = PLUGIN_MANIFEST.help.length ? HELP.replace('\n<target>:', `\n$
 
 ${FULL_HELP}`);
   const savedCodexTokens = c === 'codex' && pos[1] === 'tokens' && !flags.watch;
-  if (c !== 'url' && !savedCodexTokens) await ensureUp(c === 'up' || c === 'restart');
+  if (c !== 'url' && c !== 'hud-brief' && !savedCodexTokens) await ensureUp(c === 'up' || c === 'restart');
   await cmds[c]();
 })().catch((e) => die(String(e.stack || e)));

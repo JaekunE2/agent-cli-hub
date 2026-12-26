@@ -16,7 +16,7 @@ test('manual and automatic launches persist the selected CLI and its source', as
   const projects = openProjects(file);
   const tasks = ['', 'claude', '', ''].map((agent, i) => ({
     id: String(i), title: 'Review', detail: '', stage: 'planned',
-    kind: 'review', termId: '', after: [], agent,
+    kind: 'review', termId: '', after: [], agent, ...(i<2 && {writePaths:[]}),
   }));
   const project = projects.save({ name: 'CLI project', cwd, goal: '', agent: 'codex', termIds: [], tasks });
   const launched = [];
@@ -24,7 +24,7 @@ test('manual and automatic launches persist the selected CLI and its source', as
     projects, terms: new Map(), deletingProjects: new Set(),
     projectAgents: ['codex', 'claude', 'agy'], projectAccounts: { resolve: () => ({}) },
     ensureProjectDir() {}, fingerprint: (s) => s,
-    cliModelEffortArgs: () => [], codexLaunch: () => ({ cmd: 'codex.exe', args: [] }),
+    cliModelEffortArgs: () => [], codexLaunch: args => ({ cmd: 'codex.exe', args }),
     agyExe: () => 'agy.exe', agySwap: { available: () => false },
     agentOf: (term) => term.agent, termInfo: (term) => ({ id: term.id, agent: term.agent }),
     createTerm(meta) {
@@ -41,6 +41,9 @@ test('manual and automatic launches persist the selected CLI and its source', as
     (_res, status) => assert.equal(status, 200), () => true);
   await manual('0');
   await manual('1');
+  assert.deepEqual(hub.terms.get('1').meta.args.slice(-4),['--sandbox','read-only','-a','never']);
+  assert.ok(hub.terms.get('2').meta.args.includes('Read,Grep,Glob'));
+  assert.ok(!hub.terms.get('2').meta.args.includes('--dangerously-skip-permissions'));
   assert.equal((await hub.startProjectTaskById(project.id, '2', { autoDispatch: false })).agent, 'codex');
   assert.match((await hub.startProjectTaskById(project.id, '3', { autoDispatch: false })).error, /CLI/);
   assert.deepEqual(launched, ['codex.exe', 'claude.exe', 'codex.exe', 'codex.exe']);

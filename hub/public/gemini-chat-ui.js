@@ -1,7 +1,21 @@
 'use strict';
 
+const geminiPending = new Map();
+function geminiDraftFiles(cwd,id) {
+  return createAttachmentStrip(null,cwd,null,{toPath:uploadChatFile,
+    pathThumbnail:path=>(id || /[\\/]uploads[\\/]/i.test(path)) ? geminiImageUrl(path,id) : ''});
+}
 const GEMINI_CHAT_API = '/api/gemini-chat';
-const geminiChatPost = body => api(GEMINI_CHAT_API, { method: 'POST', body, requireOk: true });
+async function geminiChatPost(body) {
+  // The provider request can take 120s. Leave time for the relay and never replay a write.
+  const signal = body.action === 'handoff' ? undefined : AbortSignal.timeout(body.action === 'create' ? 30_000 : 150_000);
+  try {
+    return await api(GEMINI_CHAT_API, { method: 'POST', body, requireOk: true, signal });
+  } catch (error) {
+    if (signal?.aborted) throw Error('Gemini 응답을 받지 못했습니다. 다시 보내기 전에 대화 기록을 확인하세요.');
+    throw error;
+  }
+}
 const geminiImageUrl = (path, id = '') => GEMINI_CHAT_API + '?' + new URLSearchParams({ image: path, id, t: TOKEN });
 const GEMINI_IMAGE_EXT = /\.(?:png|jpe?g|webp|heic|heif)$/i;
 
@@ -12,8 +26,9 @@ async function viewGeminiChat({ id, cwd = '', group = '' }) {
   $('[data-gemini-history]', $('#bar')).onclick = () => select({ kind: 'gemini', cwd, group });
   view.innerHTML = '<div class="empty" role="status">대화를 불러오는 중…</div>';
   try {
-    const result = await api(GEMINI_CHAT_API + (id ? '?id=' + encodeURIComponent(id) : ''), { requireOk: true });
-    if (gen !== viewGen) return;
+    const result = id ? await ChatFeed.openSession(view, GEMINI_CHAT_API, id)
+      : await api(GEMINI_CHAT_API, { requireOk: true, signal: AbortSignal.timeout(20000) });
+    if (!result || gen !== viewGen) return;
     if (id) {
       $('[data-gemini-history]', $('#bar')).onclick = () => select({ kind: 'gemini', cwd: result.cwd, group: result.group });
       return mountGeminiChat(view, result, gen);
@@ -122,30 +137,64 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
   let pending = false;
   let attachmentReady = false, attachmentLoading = false, attachmentFailed = false;
   const hasDraft = () => Boolean(input.value.trim() || attachmentReady);
+  const feed = host.parentElement;
+  const reads = new AbortController();
+  let partsKey = 'gemini-parts:' + session;
+  const parts = geminiPending.get(session) || ChatFeed.position(partsKey) || {files:geminiDraftFiles(chat.cwd,chat.id)};
+  ChatFeed.remember(partsKey,null);
+  const attached = parts.files;
+  feed._stopChatReads = () => {
+    reads.abort();
+    parts.finish = null;
+    attached.mount(null,null);
+    if (parts.sending || parts.failed || attached.hasItems()) ChatFeed.remember(partsKey,parts);
+  };
+  if (chat.id) {
+    feed._refreshSession = async () => {
+      if (pending) return 'sending';
+      const current = chat;
+      const next = await api(GEMINI_CHAT_API + '?id=' + encodeURIComponent(chat.id), {
+        requireOk:true, signal:AbortSignal.any([reads.signal, AbortSignal.timeout(8000)])
+      });
+      if (gen !== viewGen || !host.isConnected || chat !== current) return;
+      if (pending) return 'sending';
+      if (next.id !== current.id || !Array.isArray(next.messages)) return false;
+      if (next.cli) {
+        if (hasDraft() || attachmentLoading) {
+          show('다른 화면에서 CLI로 전환했습니다. 입력 중인 내용을 보관한 뒤 다시 열어 주세요.');
+          return false;
+        }
+        return select({kind:'gemini', id:chat.id});
+      }
+      chat = next;
+      paint();
+    };
+  }
   let syncSwitchLabel = () => {};
   const syncSend = () => {
-    send.disabled = pending || attachmentLoading || attachmentFailed || !getAccount() || !hasDraft();
+    const disabled = pending || attachmentLoading || attachmentFailed || !getAccount() || !hasDraft();
+    if (send.disabled !== disabled) send.disabled = disabled;
     syncSwitchLabel();
   };
   const history = window.bindPromptHistory?.(input, session, {
-    onChange: syncSend,
+    onChange: syncSend, lifetime: reads.signal,
     getHistory: () => chat.messages.filter(m => m.role === 'user').slice(-100).reverse().map(m => m.text),
   });
   const strip = $('[data-gemini-attachments]', view);
-  const attached = createAttachmentStrip(strip, chat.cwd, (ready, loading, failed) => {
+  attached.mount(strip,(ready,loading,failed)=>{
     attachmentReady = ready;
     attachmentLoading = loading;
     attachmentFailed = failed;
     syncSend();
-  }, { toPath: uploadChatFile, pathThumbnail: path => (chat.id || /[\\/]uploads[\\/]/i.test(path)) ? geminiImageUrl(path, chat.id) : '' });
+  });
   const addFiles = files => {
-    if (pending || !getAccount()) return;
+    if (input.readOnly || !getAccount()) return;
     const usable = [...files].filter(file => GEMINI_IMAGE_EXT.test(file.name) && file.size > 0 && file.size <= 12_000_000);
     if (usable.length !== files.length || !usable.length) show('PNG, JPEG, WebP, HEIC 또는 HEIF 이미지를 12MB 이하로 첨부하세요.');
     attached.addFiles(usable);
   };
   const addPaths = paths => {
-    if (pending || !getAccount()) return;
+    if (input.readOnly || !getAccount()) return;
     const usable = paths.filter(path => typeof path === 'string' && GEMINI_IMAGE_EXT.test(path));
     if (usable.length !== paths.length) show('이미지 파일을 첨부하세요.');
     attached.addPaths(usable);
@@ -156,7 +205,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     const selected = getAccount();
     if (!selected) return show('AI 사용량에서 Gemini API 키를 등록하세요.');
     try {
-      const { models } = await api(GEMINI_CHAT_API + '?account=' + encodeURIComponent(selected), { requireOk: true });
+      const { models } = await api(GEMINI_CHAT_API + '?account=' + encodeURIComponent(selected), { requireOk: true, signal: reads.signal });
       if (gen !== viewGen || selected !== getAccount() || !models?.length) return;
       const current = model.value;
       const choices = chat.id && !models.some(item => item.id === current) ? [{ id: current, label: current }, ...models] : models;
@@ -166,19 +215,75 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
   };
   if (account) account.onchange = loadModels;
   void loadModels();
+  const restore = document.createElement('button');
+  restore.type = 'button';
+  restore.className = 'ghost btn-sm';
+  restore.dataset.geminiRestore = '';
+  restore.textContent = '마지막 요청문 불러오기';
+  restore.hidden = true;
+  status.append(restore);
+  const waiting = 'Gemini API 응답을 기다리는 중…';
   const setBusy = value => {
     pending = value;
-    toggle.disabled = settings.inert = strip.inert = model.disabled = value;
-    $('.fpick', form).disabled = value;
+    toggle.disabled = settings.inert = model.disabled = value;
     if (account) account.disabled = value;
-    input.readOnly = value;
+    input.readOnly = strip.inert = $('.fpick', form).disabled = value && !parts.sending;
     syncSend();
+  };
+  const restoreRequest = () => {
+    if (pending || !parts.failed) return;
+    if (input.value || attached.hasItems()) return toast('작성 중인 메시지를 먼저 확인하세요.');
+    const {text,attachments} = parts.failed;
+    parts.failed = null;
+    restore.hidden = true;
+    input.value = text;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    if (attachments.length) attached.addPaths(attachments);
+  };
+  restore.onclick = restoreRequest;
+  const showFailure = () => {
+    show(parts.failed.error);
+    if (!input.value && !attached.hasItems()) restoreRequest();
+    else restore.hidden = false;
+  };
+  parts.finish = (result,draft) => {
+    setBusy(false);
+    if (!result) {
+      paint();
+      return showFailure();
+    }
+    chat = result;
+    history?.sent(draft.text, {preserveNewerDraft:true});
+    if (!state.sel.id) {
+      if (input.value) {
+        window.savePromptDraft(chat.id,input.value);
+        history?.clearDraft();
+      }
+      partsKey = 'gemini-parts:' + chat.id;
+      void refreshOverview();
+      return select({kind:'gemini',id:chat.id});
+    }
+    if (input.value) history?.saveDraftIfEmpty();
+    show(parts.failed?.error || '');
+    restore.hidden = !parts.failed;
+    paint();
   };
   const run = async (body, message, done, draft = null) => {
     if (pending || attachmentLoading || attachmentFailed) return;
+    if (draft) {
+      parts.sending = draft;
+      geminiPending.set(session,parts);
+      // Keep the unconfirmed text in the existing draft slot until it is acknowledged.
+      parts.edited=false;
+      history?.saveDraftIfEmpty();
+      ChatFeed.clearSent(input,host);
+      if (draft.attachments.length) attached.discard(draft.attachments);
+      paint(draft);
+    }
+    restore.hidden = true;
     setBusy(true);
-    if (draft) paint(draft);
-    show(message, true);
+    show(message,true);
+    let result;
     try {
       await progressView?.ready?.();
       if (!chat.id && progressView?.enabled?.()) {
@@ -186,35 +291,40 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
         await progressView.bind(created.id);
         chat=created;
       }
-      const result = await geminiChatPost(chat.id ? { ...body, id: chat.id, revision: chat.messages.length }
+      const reply = await geminiChatPost(chat.id ? { ...body, id: chat.id, revision: chat.messages.length }
         : { ...body, action: 'start', account: getAccount(), cwd: chat.cwd, group: chat.group });
-      if (gen === viewGen) { show(''); done(result); }
+      if (draft && (!reply?.id || (chat.id && reply.id!==chat.id) || !Array.isArray(reply.messages) ||
+          reply.messages.length<chat.messages.length+2)) throw Error('전송 결과를 확인할 수 없습니다. 연결 복구 후 대화 기록을 확인하세요.');
+      result = reply;
     } catch (error) {
-      if (gen === viewGen) { show(error.message); paint(); }
+      if (draft) parts.failed={...draft,error:error.message};
+      else if (gen===viewGen) show(error.message);
     } finally {
-      if (gen === viewGen) setBusy(false);
+      if (draft) {
+        geminiPending.delete(session);
+        parts.sending=null;
+        if (parts.finish) parts.finish(result,draft);
+        else if (result) history?.sent(draft.text,{preserveNewerDraft:true});
+      } else if (gen===viewGen) {
+        setBusy(false);
+        if (result) { show(''); done(result); }
+      }
     }
   };
   const slash = typeof bindSlashPicker === 'function' && bindSlashPicker(input,
     () => ({agent:'gemini',cwd:chat.cwd}), () => form.requestSubmit(), {showButton:false,hubOnly:true});
   form.onsubmit = event => {
     event.preventDefault();
-    if (slash && slash.dispatch()) return;
-    const text = input.value.trim();
-    if (!hasDraft() || !getAccount()) return;
-    const files = attached.snapshot();
-    const first = !state.sel.id;
-    run({ action: 'send', text, model: model.value, attachments: files.map(item => item.path) }, 'Gemini API 응답을 기다리는 중…', result => {
-      chat = result;
-      history?.sent(text, { preserveNewerDraft: true });
-      ChatFeed.clearSent(input, host);
-      attached.discard(files);
-      if (first) { void refreshOverview(); return select({ kind: 'gemini', id: chat.id }); }
-      paint();
-      if (!ChatFeed.locked(host)) input.focus({ preventScroll: true });
-    }, { role: 'user', text, attachments: files });
+    if (pending || send.disabled || (slash && slash.dispatch())) return;
+    const text = input.value.trim(), files = attached.snapshot();
+    window.hubMotion?.icon?.(send,'send');
+    run({action:'send',text,model:model.value,attachments:files.map(item=>item.path)},
+      waiting,null,{role:'user',text,attachments:files});
   };
-  input.addEventListener('input', syncSend);
+  input.addEventListener('input', () => {
+    if (parts.sending) parts.edited=true;
+    syncSend();
+  });
   window.bindEnterSubmit(input, () => { if (!send.disabled) form.requestSubmit(); });
   syncSwitchLabel = mountGeminiSettings(toggle, settings, hasDraft, choices => {
     if (!chat.messages.length) return show('먼저 Gemini API로 대화하세요.');
@@ -224,6 +334,12 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       openResumedTerm(result.term, { kind: result.account.agent, resume: result.convertedSessionId }, 'chat');
     });
   }, show);
+  if (!parts.edited && input.value.trim()===(parts.sending || parts.failed)?.text) input.value='';
+  if (parts.sending) {
+    setBusy(true);
+    show(waiting,true);
+    paint(parts.sending);
+  } else if (parts.failed) showFailure();
   syncSend();
   input.focus({ preventScroll: true });
 }

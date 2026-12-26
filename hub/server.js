@@ -98,7 +98,8 @@ const { forkClaudeJsonlAt, forkCodexJsonlAt, inferCodexHomeFromFile, editClaudeJ
 const { createUnifiedVault } = require('./unified-vault');
 const { createTermManager, waitForTerminalInput, dispatchTerminalPrompt } = require('./term-manager');
 const { prepareProjectPrompt } = require('./project-prompt');
-const { useTermScreen, trimIdleTermScreens } = require('./term-screen-cache');
+const attachTermViewer = require('./terminal-viewer');
+const { trimIdleTermScreens } = require('./term-screen-cache');
 const { createTermEventStore } = require('./term-events');
 const { createAccountSwitchService } = require('./account-switch');
 const { createProjectRoutes } = require('./routes-projects');
@@ -216,9 +217,13 @@ function startHelper(python = PY) {
 startHelper();
 
 let chain = Promise.resolve(), listCache = null, listAt = 0, listInflight = null;
-function helperCallRaw(req) {
+function helperCallRaw(req, beforeIO) {
   if (helperMissing) return Promise.resolve({ ok: false, error: helperMissing, consoles: [] });
   const run = () => new Promise((resolve) => {
+    // A snapshot can outlive its HTTP client while waiting behind another console.
+    if (req.op === 'read' && beforeIO?.()) return resolve({ ok: false, error: 'cancelled' });
+    // A queued console write may outlive the conversation it was addressed to.
+    if (req.op === 'send') beforeIO?.();
     if (!helper?.stdin?.writable) return resolve({ ok: false, error: 'helper not ready' });
     const id = ++rid;
     const t = setTimeout(() => { pending.delete(id); resolve({ ok: false, error: 'timeout' }); }, 8000);
@@ -230,7 +235,7 @@ function helperCallRaw(req) {
   chain = p.catch(() => {});
   return p;
 }
-function helperCall(req) {
+function helperCall(req, beforeIO) {
   if (CONFIG.consoles === false) return Promise.resolve(req.op === 'list' ? { ok: true, consoles: [] } : { ok: false, error: 'console windows are turned off (config consoles: false)' });
   if (req.op === 'list' && !req.fresh && !helperMissing) {
     if (listCache && Date.now() - listAt < 2000) return Promise.resolve(listCache);
@@ -238,7 +243,7 @@ function helperCall(req) {
     if (listCache && Date.now() - listAt < 60000) return Promise.resolve(listCache);
     return listInflight.then((r) => (r && r.ok !== false) || !listCache ? r : listCache);
   }
-  return helperCallRaw(req.op === 'list' ? { op: 'list' } : req);
+  return helperCallRaw(req.op === 'list' ? { op: 'list' } : req, beforeIO);
 }
 
 let lastIndexAt = 0;
@@ -254,7 +259,15 @@ setInterval(() => {
   connectIndexWatches();
   refreshIndex().catch(indexError);
 }, 120_000).unref?.();
-const watchAutopilot = () => checkAutopilotCompletions(hub).catch((e) => console.error('[autopilot-watch]', e));
+let startsRecovered=false;
+async function watchAutopilot(){
+  if (hub.stopping || !hub.getPtyHostPid?.())return;
+  if(!startsRecovered){
+    startsRecovered=true;
+    void hub.recoverProjectStarts().catch(err=>logServerError('project-recovery',err));
+  }
+  return checkAutopilotCompletions(hub).catch(e=>console.error('[autopilot-watch]',e));
+}
 
 const { createRemoteCliManager } = require('./remote-cli');
 const { createCHBookManager } = require('./chbook');
@@ -287,7 +300,7 @@ const hub = {
 hub.projectRecord = (t) => {
   const agent = hub.agentOf(t);
   if (agent === 'codex' && t.matchedProjectSession) return t.matchedProjectSession;
-  const sid = projectSession(t, agent, index.docs.values(), agent === 'agy' ? hub.agySessionOf(t) : null);
+  const sid = projectSession(t, agent, index.docs.candidates(agent,t.cwd), agent === 'agy' ? hub.agySessionOf(t) : null);
   if (agent === 'codex') return t.matchedProjectSession ||= sid;
   return sid;
 };
@@ -297,6 +310,7 @@ hub.projectTermRecord = (t) => {
   const attempt = { termId: String(t.id), startedAt: t.startedAt || t.meta.spawnedAt, model: t.meta.model,
     exitCode: t.exited, endedAt: t.exitedAt, failedLaunch: t._failedLaunch || undefined };
   return { projectId: t.meta.projectTask.projectId, taskId: t.meta.projectTask.taskId, sessionId: sid,
+    usageRole:t.meta.projectTask.retry?'retry':'execution',
     agent: hub.agentOf(t), accountId: t.account?.id, tokens: sid ? index.get(sid)?.tokens : null, attempt };
 };
 hub.rememberProjectTerm = t => {
@@ -311,6 +325,7 @@ Object.assign(hub, createAccountSwitchService(hub));
 hub.chatProgress = require('./chat-progress').createChatProgress(hub);
 const chatProgressRoutes = require('./chat-progress-routes')(hub.chatProgress);
 index.onChatProgress = hub.chatProgress.change;
+index.onGoalProgress = sessionId => hub.publishEvent?.('chat-progress',{sessionId});
 hub.geminiChat = require('./gemini-chat').createGeminiChat(hub);
 const geminiChatRoutes = require('./gemini-chat-routes')(hub, hub.geminiChat);
 hub.structuredChat = require('./structured-chat').createStructuredChat(hub);
@@ -456,6 +471,7 @@ hub.artifacts = artifactsMod;
 hub.verificationRuns = require('./verification-runs').createVerificationRuns(path.join(__dirname, 'data', 'verification-runs.json'));
 const workspaceContexts = createWorkspaceContexts(path.join(__dirname, 'data', 'workspace-contexts.json'));
 const sessionRoutes = createSessionRoutes(hub, workspaceContexts, logServerError);
+const projectRequests = require('./project-requests')(hub,projectRoutes,sessionRoutes);
 hub.confirmTerminalStartup = (term, options) => autoConfirmBranchStartupPrompts(hub, term, 18000, options);
 if (INSTANCE.autopilot) {
   hub.forgeWatch=require('./forge-watch')(hub);
@@ -542,6 +558,7 @@ const scheduleTransport = createScheduleTransport(() => scheduleEngine, logServe
 function resolveScheduleTarget({ appId, actionId, projectId, version, taskId, cwd, sessionId = '', termId = '', termStartedAt = 0, cli = 'codex', accountId = 'default', referenceDirs = [], model, effort }) {
   if (appId) return appsMod.scheduleAction({ appId, actionId });
   const {project,taskText,validRefs}=require('./schedule-context').scheduleContext({projectId,version,taskId,referenceDirs},projects);
+  if(project?.pausedAt)return {paused:true};
   const structured = hub.structuredChat.load(sessionId);
   const gemini = hub.geminiChat.load(sessionId);
   const chat = structured || gemini;
@@ -806,8 +823,7 @@ function ensureOperator(force = false) {
     }
     const agent = ['claude', 'codex', 'agy'].includes(oc.agent) ? oc.agent : 'claude';
     const me = cleanModelEffort(oc.model, oc.effort);
-    const dirKey = path.resolve(OPERATOR_DIR).toLowerCase();
-    const prior = [...index.docs.values()].some((d) => (d.agent || 'claude') === agent && d.cwd && path.resolve(d.cwd).toLowerCase() === dirKey)
+    const prior = !index.docs.candidates(agent,OPERATOR_DIR).next().done
       || (agent === 'claude' && fs.existsSync(path.join(CLAUDE_DIR, 'projects', path.resolve(OPERATOR_DIR).replace(/[^A-Za-z0-9]/g, '-'))));
     const kickoff = '운영 매뉴얼을 읽고 "시작 점검"을 해 주세요.';
     let cmd, args;
@@ -831,7 +847,7 @@ function ensureOperator(force = false) {
 Object.assign(hub, { readNotices, postNotice, OPERATOR_DIR, operatorTerm, operatorApiChat, stopApiOperator, ensureOperator, saveOperatorConfig });
 
 // ---------- HTTP & WebSocket ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const STATIC = {
   '/office-preview.js':'public/office-preview.js',
   '/office-history.js':'public/office-history.js',
@@ -858,6 +874,11 @@ const STATIC = {
   '/schedule-trigger.js': 'public/schedule-trigger.js', '/schedule-target.js': 'public/schedule-target.js',
   '/schedule-sync.js': 'public/schedule-sync.js',
   '/ui.js': 'public/ui.js', '/app-core.js': 'public/app-core.js', '/sidebar-ui.js': 'public/sidebar-ui.js',
+  '/group-wiki.js': 'public/group-wiki.js', '/wiki-nav.js': 'public/wiki-nav.js',
+  '/wiki-editor.js':'public/wiki-editor.js', '/wiki-tools.js':'public/wiki-tools.js',
+  '/wiki-layout.js':'public/wiki-layout.js',
+  '/wiki-archive.js':'public/wiki-archive.js', '/wiki-draft.js':'public/wiki-draft.js',
+  '/wiki-purify.js':'node_modules/dompurify/dist/purify.es.mjs',
   '/project-run-visibility.js': 'public/project-run-visibility.js',
   '/project-run-history-ui.js': 'public/project-run-history-ui.js',
   '/workspace-badges.js': 'public/workspace-badges.js', '/workspace-folder-edit.js': 'public/workspace-folder-edit.js',
@@ -881,7 +902,7 @@ const STATIC = {
   '/slash-picker.js': 'public/slash-picker.js', '/slash-picker.css': 'public/slash-picker.css',
   '/memory-controls.js': 'public/memory-controls.js',
   '/memory-graph.js': 'public/memory-graph.js',
-  '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
+  '/chat-answer.js': 'public/chat-answer.js', '/chat-ui.js': 'public/chat-ui.js', '/chat-work-card.js': 'public/chat-work-card.js',
   '/project-verification-ui.js': 'public/project-verification-ui.js',
   '/project-candidates-ui.js': 'public/project-candidates-ui.js',
   '/git-range-ui.js': 'public/git-range-ui.js',
@@ -929,12 +950,16 @@ const STATIC = {
 };
 
 const uiRelease = require('./ui-release')({
-  root: __dirname, i18n: I18N, pageTags: () => hub.plugins.pageTags(),
+  root: __dirname, i18n: I18N, pageTags: (files, excluded) => hub.plugins.pageTags(files, excluded),
   routes: { ...STATIC, '/':'public/index.html', '/app.js':'public/app.js', '/calendar.js':'public/calendar.js' },
   onChange({revision,issue}) {
     hub.uiRevision = revision;
     hub.uiIssue = issue;
     if (issue) console.warn('[ui] update held', issue);
+    else if (revision) setImmediate(() => {
+      if (hub.uiRevision !== revision || hub.uiIssue) return;
+      prepareUiPage(uiRelease.snapshot()).catch(err => logServerError('ui-preload', err));
+    });
     hub.overviewStale?.();
     hub.publishEvent?.('overview', {});
   },
@@ -960,7 +985,7 @@ function isCompressibleMime(mime) {
 }
 const STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 let staticCacheBytes = 0;
-function cachedStaticAsset(key, buf, compressible) {
+function cachedStaticAsset(key, buf, compressible, preparedGzip) {
   let entry = STATIC_CACHE.get(key);
   if (entry) {
     // Refresh LRU position
@@ -971,7 +996,7 @@ function cachedStaticAsset(key, buf, compressible) {
   const etag = `W/"${crypto.createHash('sha1').update(buf).digest('base64url').slice(0, 16)}"`;
   let gz = null;
   if (compressible && buf.length >= GZIP_MIN_BYTES) {
-    const zipped = zlib.gzipSync(buf, { level: 4 });
+    const zipped = preparedGzip ?? zlib.gzipSync(buf, { level: 4 });
     if (zipped.length < buf.length) gz = zipped;
   }
   const bytes = buf.length + (gz ? gz.length : 0);
@@ -1109,76 +1134,15 @@ hub.watchEventGit = require('./hub-event-sampling').watchHubEvents({
 });
 
 const { writeInteractiveTerm } = require('./interactive-term-input');
-hub.writeInteractiveTerm = (t, data) => writeInteractiveTerm(hub, t, data);
+hub.writeInteractiveTerm = (...args) => writeInteractiveTerm(hub, ...args);
 
-function buildUiBundle(kind, version) {
-  const indexHtml = uiRelease.text('/', version);
-  if (!indexHtml) return null;
-  const tagRe = kind === 'js'
-    ? /<script\s+src="(\/[^"?#]+\.js)(?:\?[^"]*)?"\s*><\/script>/gi
-    : /<link\s+rel="stylesheet"\s+href="(\/[^"?#]+\.css)(?:\?[^"]*)?"\s*>/gi;
-  const routes = [];
-  for (const m of indexHtml.matchAll(tagRe)) routes.push(m[1]);
-  if (!routes.length) return null;
-  const cacheKey = `bundle:${kind}:${hub.uiRevision || ''}:${version || ''}`;
-  const existing = STATIC_CACHE.get(cacheKey);
-  if (existing) return existing;
-  const parts = [];
-  for (const route of routes) {
-    let src = uiRelease.text(route, version);
-    if (src == null) {
-      const rel = STATIC[route] || (route.startsWith('/plugins/') ? route.slice(1) : 'public' + route);
-      try { src = fs.readFileSync(path.join(__dirname, rel), 'utf8'); } catch { return null; }
-    }
-    parts.push(kind === 'js' ? `/* ${route} */\n${src}\n;` : `/* ${route} */\n${src}`);
-  }
-  let joined = parts.join('\n');
-  try {
-    const esbuild = require('esbuild');
-    const transformed = esbuild.transformSync(joined, {
-      loader: kind,
-      minify: true,
-      target: 'es2020',
-      legalComments: 'none',
-    });
-    if (transformed?.code && transformed.code.length < joined.length) joined = transformed.code;
-  } catch (err) {
-    logServerError(`bundle-minify:${kind}`, err);
-  }
-  const buf = Buffer.from(joined);
-  return cachedStaticAsset(cacheKey, buf, true);
-}
-function rewriteIndexWithBundles(html, version) {
-  const vq = version ? `?v=${encodeURIComponent(version)}` : '';
-  const jsRe = /<script\s+src="\/[^"?#]+\.js(?:\?[^"]*)?"\s*><\/script>/gi;
-  const cssRe = /<link\s+rel="stylesheet"\s+href="\/[^"?#]+\.css(?:\?[^"]*)?"\s*>/gi;
-  let out = html;
-  const jsBundle = buildUiBundle('js', version);
-  if (jsBundle) {
-    const jsVer = vq ? `${vq}&h=${jsBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}` : `?h=${jsBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`;
-    const jsMatches = [...out.matchAll(jsRe)];
-    if (jsMatches.length > 1) {
-      let inserted = false;
-      out = out.replace(jsRe, () => {
-        if (!inserted) { inserted = true; return `<script src="/hub-bundle.js${jsVer}"></script>`; }
-        return '';
-      });
-    }
-  }
-  const cssBundle = buildUiBundle('css', version);
-  if (cssBundle) {
-    const cssVer = vq ? `${vq}&h=${cssBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}` : `?h=${cssBundle.etag.replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}`;
-    const cssMatches = [...out.matchAll(cssRe)];
-    if (cssMatches.length > 1) {
-      let inserted = false;
-      out = out.replace(cssRe, () => {
-        if (!inserted) { inserted = true; return `<link rel="stylesheet" href="/hub-bundle.css${cssVer}">`; }
-        return '';
-      });
-    }
-  }
-  return out;
-}
+const buildUiBundle = require('./ui-bundle-assets')({
+  cache: STATIC_CACHE, store: cachedStaticAsset, log: logServerError, gzipMin: GZIP_MIN_BYTES,
+  isCurrent: revision => hub.uiRevision === revision,
+  disk: require('./ui-pack-cache')(path.join(__dirname, 'data', 'ui-cache'),
+    crypto.createHmac('sha256', TOKEN).update('hub-ui-pack-v1').digest()),
+});
+const prepareUiPage = require('./ui-page')(buildUiBundle);
 
 const server = http.createServer((req,res)=>{
   res.on('error',err=>{
@@ -1198,9 +1162,13 @@ async function handleRequest(req, res) {
   catch { return send(res,400,{error:'Invalid URL'}); }
   const p = url.pathname;
   if (p === '/office-editor.js') return require('./office-bundle')(req,res);
+  if (p === '/hub-toggle.webp' && (req.method==='GET' || req.method==='HEAD')) {
+    return require('./ui-toggle-sheet').serve(url,req,res);
+  }
   if (p === '/hub-bundle.js' || p === '/hub-bundle.css') {
     const kind = p.endsWith('.js') ? 'js' : 'css';
-    const entry = buildUiBundle(kind, url.searchParams.get('v'));
+    const version = url.searchParams.get('v');
+    const entry = await buildUiBundle(kind, version ? uiRelease.snapshot(version) : uiRelease.refresh());
     if (!entry) return send(res, 404, { error: 'bundle unavailable' });
     if (etagMatches(req.headers['if-none-match'], entry.etag)) {
       res.writeHead(304, { etag: entry.etag, 'cache-control': 'no-cache', vary: 'Accept-Encoding' });
@@ -1223,7 +1191,7 @@ async function handleRequest(req, res) {
     const absSw = path.join(__dirname, 'public', 'sw.js');
     try {
       const raw = await fs.promises.readFile(absSw, 'utf8');
-      const fixedUrl = hub.chbookRelay?.getFixedUrlSync?.() || '';
+      const fixedUrl = hub.chbookRelay?.getFixedUrlSync?.({enabledOnly:true}) || '';
       const patched = raw.replace(
         "const DEFAULT_RELAY_FIXED_URL = '';",
         () => `const DEFAULT_RELAY_FIXED_URL = ${JSON.stringify(fixedUrl)};`,
@@ -1239,10 +1207,13 @@ async function handleRequest(req, res) {
       return res.end(buf);
     } catch { return send(res, 404, { error: 'sw not found' }); }
   }
-  if (p === '/' || STATIC[p] || p === '/app.js' || p === '/calendar.js' || p === '/manifest.json' || p === '/icon.svg') {
+  const pluginVersion = p.startsWith('/plugins/') && url.searchParams.get('v');
+  const pluginAsset = pluginVersion && uiRelease.snapshot(pluginVersion)?.assets.has(p);
+  if (p === '/' || STATIC[p] || p === '/app.js' || p === '/calendar.js' || p === '/manifest.json' || p === '/icon.svg' || pluginAsset) {
     const file = p === '/' ? 'public/index.html' : STATIC[p] || 'public' + p;
-    const text = uiRelease.text(p, url.searchParams.get('v'));
-    if (p === '/' && !text) {
+    const release = p === '/' ? uiRelease.refresh() : uiRelease.snapshot(url.searchParams.get('v'));
+    const text = release?.assets.get(p)?.text;
+    if (p === '/' && !release) {
       res.writeHead(503, { 'content-type':'text/plain; charset=utf-8', 'cache-control':'no-store' });
       return res.end('Hub UI unavailable: ' + hub.uiIssue);
     }
@@ -1252,7 +1223,7 @@ async function handleRequest(req, res) {
     const useGzip = compressible && acceptsGzip(req);
     if (p === '/') {
       const hostDevice = !isGuest(req) && !isRelayReq(req) && require('./artifacts').onHostDevice(req);
-      const bundled = rewriteIndexWithBundles(text, url.searchParams.get('v'))
+      const bundled = (await prepareUiPage(release))
         .replace('<head>', `<head><script>window.HUB_FILE_HOST=${hostDevice}</script>`);
       const html = isRelayReq(req)
         ? bundled.replace('<head>', '<head><script>window.QUICK_TUNNEL=true;window.HUB_RELAY=true;window.LOCAL_TOKEN="relay-session"</script>')
@@ -1274,7 +1245,7 @@ async function handleRequest(req, res) {
     }
     if (text != null) {
       const buf = Buffer.from(text);
-      const cacheKey = `ui:${p}:${hub.uiRevision || ''}:${url.searchParams.get('v') || ''}:${buf.length}`;
+      const cacheKey = `ui:${p}:${release.revision}:${buf.length}`;
       const entry = cachedStaticAsset(cacheKey, buf, compressible);
       if (etagMatches(req.headers['if-none-match'], entry.etag)) {
         res.writeHead(304, { etag: entry.etag, 'cache-control': 'no-cache', vary: 'Accept-Encoding' });
@@ -1289,7 +1260,8 @@ async function handleRequest(req, res) {
     const absFile = path.join(__dirname, file);
     let st;
     try { st = await fs.promises.stat(absFile); } catch { return send(res, 404, { error: 'not found' }); }
-    const diskEtag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
+    const toggle = p === '/sakuga-core.js';
+    const diskEtag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}${toggle?'-split1':''}"`;
     if (etagMatches(req.headers['if-none-match'], diskEtag)) {
       res.writeHead(304, { etag: diskEtag, 'cache-control': 'no-cache', vary: 'Accept-Encoding' });
       return res.end();
@@ -1298,7 +1270,11 @@ async function handleRequest(req, res) {
       const cacheKey = `disk:${absFile}:${diskEtag}`;
       let entry = STATIC_CACHE.get(cacheKey);
       if (!entry) {
-        const buf = await fs.promises.readFile(absFile);
+        let buf = await fs.promises.readFile(absFile);
+        if (toggle) {
+          const script = require('./ui-toggle-sheet').split(buf.toString('utf8'));
+          if (script) buf = Buffer.from(script);
+        }
         entry = cachedStaticAsset(cacheKey, buf, true);
         entry.etag = diskEtag;
       }
@@ -1372,10 +1348,15 @@ async function handleRequest(req, res) {
   }
   if (p === '/api/calendar/google/callback') return calendarMod.oauthCallback(url, res).catch((e) => send(res, 500, { error: e.message }));
   if (p === '/api/drive/google/callback') return driveMod.oauthCallback(url, res).catch((e) => send(res, 500, { error: e.message }));
-  if (await workspaceFolderRoutes(p, url, req, res, send, authed)) return;
+  if (await workspaceFolderRoutes(p, url, req, res, send, authed)) {
+    if (req.method !== 'GET' && res.statusCode < 300) hub.overviewStale();
+    return;
+  }
   if (await scheduleRoutes(p, url, req, res, send, authed)) return;
   if (p.startsWith('/api/triggers/webhook/') && await getAutomationRoutes().handleWebhook(p, req, res)) return;
   if (!authed(req, url)) return send(res, 401, { error: 'bad token' });
+  if (hub.stopping && !['GET','HEAD'].includes(req.method))
+    return send(res,503,{error:'허브 재시작 중입니다. 연결 후 다시 시도하세요.',delivery:'not-sent'});
   if (p === '/api/hud-control') {
     if (req.method !== 'POST' || isGuest(req) || req.headers['sec-fetch-site'] === 'cross-site' ||
         !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return send(res,403,{error:'허브 전체 권한이 필요합니다.'});
@@ -1487,7 +1468,7 @@ async function handleRequest(req, res) {
     if(res.statusCode===200)recovery.api();
   });
   if (p === '/api/events' && req.method === 'GET') return hubEvents.connect(req, res);
-  if (req.method === 'POST') hub.overviewStale();
+  if (req.method === 'POST' && !['/api/term/delivery','/api/console/delivery','/api/term/launch','/api/term/stream','/api/attention/seen'].includes(p)) hub.overviewStale();
 
   try {
     if (p === '/api/work-summary' && req.method === 'GET') {
@@ -1500,6 +1481,7 @@ async function handleRequest(req, res) {
     if (await androidTestRoutes(p, url, req, res, send)) return;
     if (await previewRoutes(p, req, res, send)) return;
     if (await structuredChatRoutes(p, url, req, res, body, send)) return;
+    if (await projectRequests(p,url,req,res,body,send,authed)) return;
     if (await projectRoutes.handleProjectRoutes(p, url, req, res, body, send, authed)) return;
     if (p.startsWith('/api/share/')) {
       hub._shareRoutes ||= require('./routes-share').createShareRoutes({
@@ -1584,6 +1566,11 @@ server.on('upgrade', (req, sock, head) => {
     return;
   }
   if (hookTransport.handleUpgrade(wss, req, sock, head, url, authed)) return;
+  if (url.pathname === '/ws/sidechat') {
+    if (!authed(req,url) || (isRelayReq(req) && relayRole(req)==='readonly')) return sock.destroy();
+    const job=hub._sidechatJobs?.get(url.searchParams.get('jobId'));
+    return wss.handleUpgrade(req,sock,head,ws=>require('./sidechat-feed').subscribe(job,ws));
+  }
   if (url.pathname === '/ws/events' && (isGuest(req) || isRelayReq(req))) {
     return wss.handleUpgrade(req, sock, head, hubEvents.connectSocket);
   }
@@ -1593,52 +1580,15 @@ server.on('upgrade', (req, sock, head) => {
   wss.handleUpgrade(req, sock, head, (ws) => {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
-    ws.readOnlyTermViewer = url.searchParams.get('preview') === '1' || (isRelayReq(req) && relayRole(req) === 'readonly');
-    ws.hiddenTermViewer = url.searchParams.get('hidden') === '1';
-    const relayHeartbeat = isRelayReq(req) && !ws.readOnlyTermViewer;
-    let viewerExpiry;
-    ws.on('error', () => t.clients.delete(ws));
-    ws.on('close', () => { clearTimeout(viewerExpiry); t.clients.delete(ws); });
-    t.clients.add(ws);
-    if (!ws.hiddenTermViewer && !ws.readOnlyTermViewer) useTermScreen(t);
-    ws.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows, ...(relayHeartbeat && { relayHeartbeat }) }));
-    const initLimit = ws.readOnlyTermViewer ? 24576 : 400000;
-    let initBuf = t.buf || '';
-    if (initBuf.length > initLimit) {
-      initBuf = initBuf.slice(-initLimit);
-      const nl = initBuf.indexOf('\n');
-      if (nl >= 0 && nl < 512) initBuf = initBuf.slice(nl + 1);
-    }
-    ws.send(JSON.stringify({ type: 'data', data: initBuf }));
-    if (t.exited !== null) ws.send(JSON.stringify({ type: 'exit', code: t.exited }));
-    if (ws.readOnlyTermViewer) return;
-    ws.on('message', (m) => {
-      let msg; try { msg = JSON.parse(m); } catch { return; }
-      if (!msg) return;
-      if (msg.type === 'viewer' && typeof msg.visible === 'boolean') {
-        ws.hiddenTermViewer = !msg.visible;
-        if (msg.visible) useTermScreen(t);
-        // A tunnel-level pong only proves the local relay proxy is alive.
-        if (relayHeartbeat && msg.probe) {
-          ws.send(JSON.stringify({ type: 'viewer-ack' }));
-          if (viewerExpiry) viewerExpiry.refresh();
-          else viewerExpiry = setTimeout(() => { ws.hiddenTermViewer = true; }, 30000).unref();
-        }
-      }
-      if (ws.hiddenTermViewer) return;
-      if (msg.type === 'input' && typeof msg.data === 'string' && msg.data) {
-        const inputError = (err) => {
-          if (err && !(err instanceof WorkspaceError)) logServerError('workspace-terminal-input', err);
-          if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'input-error', ...(err instanceof WorkspaceError
-            ? workspaceFailure(err, req) : { error: '터미널에 키 입력을 전달하지 못했습니다.' }) }));
-        };
-        hub.writeInteractiveTerm(t, msg.data).then(ok => { if (!ok) inputError(); }, inputError);
-      }
-      if (t.exited !== null) return;
-      if (msg.type === 'resize' && msg.cols > 0 && msg.rows > 0 && hub.resizeTerm(t, msg.cols, msg.rows)) {
-        for (const c of t.clients) if (c !== ws) c.send(JSON.stringify({ type: 'resize', cols: t.cols, rows: t.rows }));
-      }
-    });
+    if (url.searchParams.get('answer') === '1') return require('./terminal-answer').subscribe(hub,t,ws,url);
+    if (url.searchParams.get('preview') === '1' && require('./terminal-preview').subscribe(hub,t,ws,url)) return;
+    const relay = isRelayReq(req);
+    const inputError = (err) => {
+      if (err && !(err instanceof WorkspaceError)) logServerError('workspace-terminal-input', err);
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'input-error', ...(err instanceof WorkspaceError
+        ? workspaceFailure(err, req) : { error: '터미널에 키 입력을 전달하지 못했습니다.' }) }));
+    };
+    attachTermViewer(hub, t, ws, url, {relay, readOnly:relay && relayRole(req) === 'readonly', inputError});
   });
 });
 
@@ -1723,7 +1673,7 @@ hub.remoteInfo = remoteInfo;
 
 setInterval(() => {
   hub.saveTermsState();
-  try { workspaceContexts.linkTerms(sessionRoutes.folderSessionLinks()); }
+  try { workspaceContexts.linkTerms(sessionRoutes.folderSessionLinks); }
   catch (err) { logServerError('workspace-folder-link', err); }
 }, 15000).unref?.();
 setInterval(() => {
@@ -1808,7 +1758,7 @@ server.listen(PORT, HOST, () => {
   if (INSTANCE.autopilot) {
     setTimeout(()=>hub.projectCandidates.resume().catch(err=>logServerError('candidate-recovery',err)),5000).unref();
     require('./project-autopilot').attachProjectEvents(hub);
-    watchAutopilot();
+    void watchAutopilot();
     setInterval(watchAutopilot, 3500).unref?.();
     setInterval(() => hub.forgeWatch?.tick().catch(error => logServerError('review-watch', error)), 300_000).unref?.();
     setInterval(() => hub.projectCiWatch?.tick().catch(error => logServerError('project-ci-watch', error)), 300_000).unref?.();

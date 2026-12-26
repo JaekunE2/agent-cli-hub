@@ -2700,6 +2700,9 @@ class SakugaToggle extends fx.Base {
   static css = `
     :host { width: 108px; height: 54px; margin: 89px 21px 20px; }   /* the drawing is bigger than the button: this keeps room for all of it */
     .tog { position: relative; display: block; width: 108px; height: 54px; padding: 0; border: 0; border-radius: 27px; background: none; cursor: pointer; }
+    .tog:not(.painted) { box-shadow: inset 0 0 0 5px currentColor; }
+    .tog:not(.painted)::before { content:''; position:absolute; left:10px; top:10px; width:34px; height:34px; border-radius:50%; background:currentColor; }
+    .tog:not(.painted)[aria-checked=true]::before { left:64px; }
     .tog:disabled { cursor: not-allowed; opacity: .5; }
     canvas { position: absolute; left: 50%; top: 50%; width: 150px; height: 162.5px; margin: -115.6px 0 0 -75px; pointer-events: none; }`;
   get checked() { return this.hasAttribute('checked'); }
@@ -2734,6 +2737,7 @@ class SakugaToggle extends fx.Base {
   cur() { return this.seq[Math.min(this.seq.length - 1, this.pos)]; }
   draw(i) {
     const img = getSheet(); if (!img.complete || !img.naturalWidth) return;
+    if (this.shown < 0) this.b.classList.add('painted');
     this.c.clearRect(0, 0, FW, FH); this.c.drawImage(img, (i % COLS) * FW, Math.floor(i / COLS) * FH, FW, FH, 0, 0, FW, FH); this.shown = i;
   }
   frame(dt) {
@@ -2881,15 +2885,24 @@ class SakugaAgentStatus extends fx.Base {
     this.acc = 0;
     this.sfxCd = 0;
 
-    const c = at(this.pill);
     // Hub: a small status pill shares the chat header. Play one accent per transition.
     if (this.hasAttribute('compact')) {
       this.sy.x = .85;
-      if (st === 'thinking') auraSwirl(c.x, c.y, 24, { life: .52 });
-      if (st === 'tool') fx.kutsunaBolt(c.x-28, c.y+4, c.x+28, c.y-7, { width: 3, jag: 6, branches: 1, life: .32 });
-      if (st === 'done') kira(c.x+18, c.y-5, { r: 8 });
+      if (this._statusFrame) cancelAnimationFrame(this._statusFrame);
+      this._statusFrame = 0;
+      if (fx.calm || !['thinking','tool','done'].includes(st)) return;
+      this._statusFrame = requestAnimationFrame(() => {
+        this._statusFrame = 0;
+        if (!this.isConnected || document.hidden || fx.calm || this._state !== st) return;
+        const c = at(this.pill);
+        if (!c.w || !c.h) return;
+        if (st === 'thinking') auraSwirl(c.x, c.y, 24, { life: .52 });
+        if (st === 'tool') fx.kutsunaBolt(c.x-28, c.y+4, c.x+28, c.y-7, { width: 3, jag: 6, branches: 1, life: .32 });
+        if (st === 'done') kira(c.x+18, c.y-5, { r: 8 });
+      });
       return;
     }
+    const c = at(this.pill);
     if (st === 'idle') {
       this.tilt.to = 0; this.sy.to = 1;
     } else if (st === 'thinking') {

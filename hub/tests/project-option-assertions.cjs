@@ -42,4 +42,13 @@ module.exports = async (page, form, save, store, assert) => {
   assert.equal(await summary.count(), 0);
   await form.locator('[data-plan-prerequisites]').press('Enter');
   await summary.waitFor();
+  const loop=await page.evaluate(()=>{
+    const tasks=['A','B','C'].map((id,i)=>({id,title:id,after:[['B','C','A'][i]]}));
+    let message;
+    try { applyProjectPlanChanges({tasks:[]},tasks,['A','B','C']); }
+    catch (err) { message=err.message; }
+    return [projectPlanSummary(tasks,2),message];
+  });
+  assert.match(loop[0],/role="alert".*A → B → C → A/);
+  assert.match(loop[1],/A → B → C → A/);
 };

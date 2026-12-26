@@ -29,15 +29,18 @@ function termAttentionBadge(term) {
   return reason ? '<span class="badge warn">' + esc([reason, age].filter(Boolean).join(' · ')) + '</span>' : '';
 }
 
+function previewIdentity(kind, item) {
+  const session = kind === 'term' ? item : sessionOfConsole(item);
+  return [kind, item.id, session?.sessionId, session?.pid, session?.startedAt];
+}
+
 function activeTerminalsKey() {
   return JSON.stringify([
-    sessionListTerms().map(t => [t.id, termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
-    visibleConsoles().map(c => [c.id, consoleStateOf(c)]),
+    sessionListTerms().map(t => [previewIdentity('term', t), termStatusMeta(t).label, sideAttentionReason(t), terminalAttentionAge(t)]),
+    visibleConsoles().map(c => [previewIdentity('console', c), consoleStateOf(c)]),
     (state.activeApiChats || []).map(c => [c.sessionId, c.status, c.title, c.accountId, !['working', 'stopping', 'waiting'].includes(c.status) && ago(c.mtime)]),
   ]);
 }
-
-const homeKeyOf = () => visibleConsoles().map((c) => c.id).join(',') + '|' + state.terms.map((t) => t.id + (t.exited === null ? '' : 'x')).join(',');
 
 let homeAttentionExpanded = false;
 
@@ -155,7 +158,7 @@ function homeStatsHTML() {
     <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>${remTone === 'lo' ? 'AI 남은 한도' : 'AI 한도 임박'}</span></div>
       <div class="h-reading"><div class="h-stat-val">${minRemaining != null ? `${minRemaining}%` : '—'}</div>${meter(minRemaining, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
-      <div class="h-stat-sub">${minRemaining != null ? `조회된 ${rems.length}개 계정 중 최저` : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
+      <div class="h-stat-sub">${minRemaining != null ? (rems.length === 1 ? '1개 계정 기준' : `${rems.length}개 계정 중 최저`) : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
     </button>
     <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico cal">${ICO.calendar}</span>오늘 일정</span>${overN ? `<span class="badge lim">지연 ${overN}건</span>` : ''}</div>
@@ -651,9 +654,10 @@ function miniOutputButton(label) {
 function setMiniOutput(button, text) {
   if (!button || button._screen === text) return;
   button._screen = text.trim() ? text : '';
-  button.lastElementChild.textContent = button._screen
+  const label = button._screen
     ? text.split(/\r?\n/).filter(line => line.trim()).slice(-3).join('\n')
     : '출력 대기 중';
+  if (button.lastElementChild.textContent !== label) button.lastElementChild.textContent = label;
 }
 
 function expandMiniOutput(button) {
@@ -686,7 +690,7 @@ function termCardHTML(t, extraBadge = '') {
     : '';
   return `<div class="card" data-term="${t.id}"><div class="hd">${agentIcon(kind, dot)}
     <button type="button" class="t ghost">${esc(termLabel(t))}</button>
-    ${branchTagHTML(t.branch)}${pjBadge}${extraBadge}${kindBadge}${stBadge}${closeBtn}</div>
+    ${calledSessionTag(t)}${branchTagHTML(t.branch)}${pjBadge}${extraBadge}${kindBadge}${stBadge}${closeBtn}</div>
     <div class="mini" id="mini-${t.id}"><div class="mini-in"></div></div>${miniOutputButton(termLabel(t))}</div>`;
 }
 function conCardHTML(c) {
@@ -696,38 +700,152 @@ function conCardHTML(c) {
     <button type="button" class="t ghost">${esc(consoleLabel(c))}</button>${s?.limit ? '<span class="badge lim">한도</span>' : ''}<span class="badge agy">외부 콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
     <pre class="screen" id="scr-${c.id}">불러오는 중…</pre>${miniOutputButton(consoleLabel(c))}</div>`;
 }
-function bindMiniTerminals(gen, terms, cons) {
-  const offSince = new Map();
-  miniObserver?.disconnect();
-  const observer = miniObserver = new IntersectionObserver((entries) => {
-    if (observer !== miniObserver) return;
-    for (const en of entries) {
-      const id = en.target.id.slice(5);
-      if (en.isIntersecting) { offSince.delete(id); if (!document.hidden && !minis.some((m) => m.id === id)) { const t = terms.find((x) => String(x.id) === id); if (t) mountMini(t); } }
-      else offSince.set(id, Date.now());
-    }
-  }, { rootMargin: '300px 0px' });
-  for (const t of terms) { const h = $(`#mini-${t.id}`); if (h) miniObserver.observe(h); }
-  const sweep = () => {
-    if (gen !== viewGen || observer !== miniObserver) return;
-    for (const m of [...minis]) if (document.hidden || (offSince.has(m.id) && Date.now() - offSince.get(m.id) > 10_000)) unmountMini(m);
-    setTimeout(sweep, 3000);
+// External cards use HTTP snapshots. Only visible cards enter the queue.
+// A slow relay response may occupy one slot without holding up all other cards.
+function watchConsoleCards(signal) {
+  const cards = new Set(), visible = new Map(), waiting = new Set();
+  let active = 0;
+  const drop = card => {
+    const slot = visible.get(card);
+    if (!slot) return;
+    waiting.delete(card);
+    visible.delete(card);
+    clearTimeout(slot.timer);
+    slot.read?.abort();
   };
-  setTimeout(sweep, 3000);
-  window.onresize = () => minis.forEach(fitMini);
-  const tick = async () => {
-    for (const c of cons) {
-      if (gen !== viewGen || observer !== miniObserver) return;
-      const r = await api(`/api/console/read?pid=${c.id}`).catch((e) => ({ error: e.message }));
-      const el = $(`#scr-${c.id}`);
-      if (el && gen === viewGen && observer === miniObserver) {
-        paintScreen(el, r, 40);
-        setMiniOutput(el.nextElementSibling, el.textContent);
+  function drain() {
+    if (signal.aborted || document.hidden) return;
+    for (const card of waiting) {
+      if (active >= 2) break;
+      waiting.delete(card);
+      if (!card.isConnected) { drop(card); continue; }
+      refresh(card, visible.get(card));
+    }
+  }
+  async function refresh(card, slot) {
+    const read = slot.read = new AbortController();
+    active++;
+    const frame = await readConsoleFrame(card.dataset.id, read.signal).catch(e => ({error:e.message}));
+    active--;
+    if (!read.signal.aborted && !document.hidden && card.isConnected) {
+      slot.read = null;
+      const el = $('.screen', card);
+      paintScreen(el, frame, 40);
+      setMiniOutput(el.nextElementSibling, el.textContent);
+      slot.timer = setTimeout(() => { waiting.add(card); drain(); }, 2000);
+    }
+    drain();
+  }
+  const observer = new IntersectionObserver(entries => {
+    if (signal.aborted || document.hidden) return;
+    for (const {target, isIntersecting} of entries) {
+      if (!cards.has(target) || !target.isConnected) continue;
+      if (!isIntersecting) drop(target);
+      else if (!visible.has(target)) {
+        visible.set(target, {});
+        waiting.add(target);
       }
     }
-    if (gen === viewGen && observer === miniObserver) viewTimer = setTimeout(tick, 2000);
+    drain();
+  });
+  const reset = () => {
+    observer.disconnect();
+    for (const card of visible.keys()) drop(card);
+    if (!document.hidden && !signal.aborted) for (const card of cards) observer.observe(card);
   };
-  tick();
+  signal.addEventListener('abort', reset, {once:true});
+  document.addEventListener('visibilitychange', reset, {signal});
+  return {
+    add(card) {
+      cards.add(card);
+      if (!document.hidden) observer.observe(card);
+    },
+    remove(card) {
+      cards.delete(card);
+      observer.unobserve(card);
+      drop(card);
+    },
+  };
+}
+
+let miniView;
+function stopMiniPreviews() {
+  miniView?.abort();
+  miniView = null;
+  for (const m of [...minis]) unmountMini(m);
+}
+
+function bindMiniTerminals(gen, terms, cons) {
+  stopMiniPreviews();
+  const life = new AbortController();
+  const {signal} = life;
+  const managed = new Map();
+  let external, settle;
+  const pending = new Set();
+  const start = () => {
+    settle = null;
+    if (signal.aborted || gen !== viewGen || document.hidden) return;
+    for (const slot of pending) {
+      pending.delete(slot);
+      if (slot.card.isConnected) slot.mirror = mountMini(slot.term, $('.mini', slot.card));
+    }
+  };
+  // Skip cards crossed while the user is scrolling or the view is still gliding.
+  const afterScroll = () => {
+    clearTimeout(settle);
+    if (pending.size) settle = setTimeout(start, 80);
+  };
+  $('#view').addEventListener('scroll', afterScroll, {passive:true, signal});
+  function release(slot) {
+    pending.delete(slot);
+    if (slot.mirror) unmountMini(slot.mirror);
+    slot.mirror = null;
+  }
+  // On a narrow screen the xterm host is a hidden 1px box. Observe the actual card.
+  const observer = new IntersectionObserver(entries => {
+    if (signal.aborted || gen !== viewGen || document.hidden) return;
+    for (const {target, isIntersecting, intersectionRect} of entries) {
+      const slot = managed.get(target);
+      if (!slot) continue;
+      if (!isIntersecting || !target.isConnected || !intersectionRect.height || !intersectionRect.width) {
+        release(slot);
+        continue;
+      }
+      if (!slot.mirror) pending.add(slot);
+    }
+    afterScroll();
+  }, {threshold:[0,0.001]});
+  function add(card, term) {
+    if (!card) return;
+    if (!term) {
+      external ||= watchConsoleCards(signal);
+      return external.add(card);
+    }
+    managed.set(card, {card,term});
+    if (!document.hidden) observer.observe(card);
+  }
+  function remove(card) {
+    const slot = managed.get(card);
+    if (!slot) return external?.remove(card);
+    observer.unobserve(card);
+    release(slot);
+    managed.delete(card);
+  }
+  function reset() {
+    clearTimeout(settle);
+    observer.disconnect();
+    for (const [card, slot] of managed) {
+      release(slot);
+      if (!document.hidden && !signal.aborted) observer.observe(card);
+    }
+  }
+  miniView = {add, remove, abort: () => life.abort()};
+  for (const t of terms) add(document.getElementById('mini-' + t.id)?.parentElement, t);
+  if (cons.length) for (const card of document.querySelectorAll('#termsBody .card[data-id]')) add(card);
+  document.addEventListener('visibilitychange', reset, {signal});
+  hubNarrow.addEventListener('change', reset, {signal});
+  signal.addEventListener('abort', reset, {once:true});
+  window.addEventListener('resize', () => minis.forEach(fitMini), {signal});
 }
 
 async function resumeRecentSession(sid, btn) {
@@ -749,7 +867,6 @@ async function resumeRecentSession(sid, btn) {
 }
 
 function viewHome() {
-  homeKey = homeKeyOf();
   setBar('');
   $('#view').innerHTML = `<div class="page-wrap">
     <header class="h-hero">
@@ -765,6 +882,7 @@ function viewHome() {
     <div class="h-two" id="homeLists"></div>
     <div id="homeGroupResources"></div>
   </div>`;
+  window.hubAsciiLandscape?.($('#view .h-hero'));
   observeHomeWidgets();
   void loadCalendar();
   $('#view').onclick = async (e) => {
@@ -839,7 +957,7 @@ async function setListedFavorite(key, keys, on, trigger) {
     const shouldRestore = document.activeElement === trigger;
     renderSide();
     if (state.sel.kind === 'terms') {
-      viewTerms();
+      paintTermsBody();
       if (shouldRestore) {
         const attr = trigger.hasAttribute('data-recent-actions') ? 'data-recent-actions' : 'data-fav';
         const replacement = $(`#termsBody [${attr}="${CSS.escape(trigger.getAttribute(attr))}"]`);
@@ -849,35 +967,109 @@ async function setListedFavorite(key, keys, on, trigger) {
   } catch (error) { toast(error.message, 5000, 'danger'); }
 }
 
-function recentRowHTML(r) {
+function recentRowData(r, opened) {
   const ag = displayAgent(r);
   const on = state.favs.has(`sid:${r.sessionId}`);
   const sub = [base(r.cwd), ago(r.lastUserAt || r.mtime)].filter(Boolean).join(' · ') || providerName(ag);
-  return `<div class="m-row" data-key="recent:${esc(r.sessionId)}">
+  return {sessionId:r.sessionId, label:sessionLabel(r), branch:branchTagHTML(r.branch), ag, on, sub, opened};
+}
+
+function recentRowHTML({sessionId, label, branch, ag, on, sub, opened}) {
+  return `<div class="m-row" data-key="recent:${esc(sessionId)}">
     ${agentIcon(ag)}
-    <div class="m-row-main"><button type="button" class="ghost m-row-t" aria-label="${esc(sessionLabel(r))} · 기록 열기">${esc(sessionLabel(r))}</button><div class="m-row-s">${branchTagHTML(r.branch)}${on ? '<span class="recent-favorite" role="img" aria-label="즐겨찾기">★</span> ' : ''}${esc(sub)}</div></div>
+    <div class="m-row-main"><button type="button" class="ghost m-row-t" aria-label="${esc(label)} · 기록 열기">${esc(label)}</button><div class="m-row-s">${branch}${on ? '<span class="recent-favorite" role="img" aria-label="즐겨찾기">★</span> ' : ''}${esc(sub)}</div></div>
     <div class="m-row-end">
-      <button type="button" class="btn-sm" data-hresume="${esc(r.sessionId)}">${homeSessionTarget(r.sessionId) ? '열린 세션' : '이어하기'}</button>
-      <button type="button" class="ghost icon-btn btn-sm" data-recent-actions="${esc(r.sessionId)}" aria-label="${esc(`대화 메뉴: ${sessionLabel(r)}`)}" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
+      <button type="button" class="btn-sm" data-hresume="${esc(sessionId)}">${opened ? '열린 세션' : '이어하기'}</button>
+      <button type="button" class="ghost icon-btn btn-sm" data-recent-actions="${esc(sessionId)}" aria-label="${esc(`대화 메뉴: ${label}`)}" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
     </div>
   </div>`;
+}
+
+// Only the same launch can keep its output. Drop old readers before reusing an id.
+function syncTerminalRows(host, header, entries, listRows) {
+  const rows = entries.map(({kind, item}, i) => ({
+    key: JSON.stringify(previewIdentity(kind, item)),
+    term: kind === 'term' ? item : null,
+    html: listRows ? listRows[i] : kind === 'term' ? termCardHTML(item) : conCardHTML(item),
+  }));
+  const layout = listRows ? 'sheet' : 'grid';
+  const grid = host.lastElementChild;
+  const prior = grid?._sessionRows;
+  if (!prior || !grid.classList.contains(layout) || (!listRows && !miniView)) {
+    stopMiniPreviews();
+    host.innerHTML = header + '<div class="' + layout + '">' + rows.map(row => row.html).join('') + '</div>';
+    const next = host.lastElementChild;
+    next._header = header;
+    next._sessionRows = new Map(rows.map(({key, html}, i) => [key, {html, card:next.children[i]}]));
+    return false;
+  }
+  const focused = document.activeElement;
+  let keep = grid.contains(focused) ? focused : null;
+  const keys = new Set(rows.map(row => row.key));
+  for (const [key, {card}] of prior) {
+    if (keys.has(key)) continue;
+    if (!listRows) miniView.remove(card);
+    card.remove();
+    prior.delete(key);
+  }
+  let cursor = grid.firstElementChild;
+  for (const {key, html, term} of rows) {
+    const row = prior.get(key);
+    const card = row?.card;
+    if (row?.html !== html) {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const fresh = template.content.firstElementChild;
+      if (!row) {
+        grid.insertBefore(fresh, cursor);
+        prior.set(key, {card:fresh, html});
+        if (!listRows) miniView.add(fresh, term);
+        continue;
+      }
+      if (listRows) {
+        if (card.contains(focused)) {
+          const selector = focused.matches('[data-fav]') ? '[data-fav]' : focused.matches('[data-term-close]') ? '[data-term-close]' : '.m-row-t';
+          keep = $(selector, fresh) || $('.m-row-t', fresh);
+        }
+        card.replaceChildren(...fresh.childNodes);
+      } else {
+        if (card.firstElementChild.contains(focused)) keep = $('.t', fresh);
+        card.firstElementChild.replaceWith(fresh.firstElementChild);
+        $('.mini-output .sr-only', card).textContent = $('.mini-output .sr-only', fresh).textContent;
+      }
+      row.html = html;
+    }
+    if (cursor === card) cursor = cursor.nextElementSibling;
+    else if (grid.moveBefore) grid.moveBefore(card, cursor);
+    else grid.insertBefore(card, cursor);
+  }
+  if (grid._header !== header) {
+    while (grid.previousSibling) grid.previousSibling.remove();
+    grid.insertAdjacentHTML('beforebegin', header);
+    grid._header = header;
+  }
+  if (keep?.isConnected && document.activeElement !== keep) keep.focus({preventScroll:true});
+  return true;
+}
+
+function setTermsCount(count) {
+  const label = $('[data-terms-tab][aria-selected="true"] .seg-cnt');
+  if (label && label.textContent !== String(count)) label.textContent = count;
 }
 
 function paintTermsBody() {
   const host = $('#termsBody');
   if (!host) return;
   const gen = viewGen;
-  for (const m of [...minis]) unmountMini(m);
-  if (miniObserver) { miniObserver.disconnect(); miniObserver = null; }
-  clearTimeout(viewTimer);
-
   const tab = state.termsTab || 'active';
-  const cons = sortConsolesByState(visibleConsoles());
-  const terms = sortTermsByState(sessionListTerms());
-
+  if (tab !== 'active') stopMiniPreviews();
   if (tab === 'active') {
+    const cons = visibleConsoles();
+    const terms = sessionListTerms();
     activeTerminalListKey = activeTerminalsKey();
     const focusedFilter = host.contains(document.activeElement) ? document.activeElement.dataset.tviewFilt : undefined;
+    const focusedMode = host.contains(document.activeElement) && document.activeElement.dataset.tviewMode;
+    const mobileFilterFocused = document.activeElement === $('.terms-mobile-filter', host);
     const tf = state.termFilter || '';
     const apiChats = state.activeApiChats || [];
     const pendingChats = apiChats.filter(chat => chat.status === 'waiting');
@@ -887,7 +1079,9 @@ function paintTermsBody() {
     const finishedChats = apiChats.filter(chat => ['failed','stopped'].includes(chat.status));
     const shownChats = tf === 'input' ? pendingChats : tf === 'busy' ? runningChats : tf === 'done' ? completedChats : tf === 'exited' ? finishedChats : tf ? [] : apiChats;
     const counts = { all: terms.length + cons.length + apiChats.length, busy: runningChats.length, idle: 0, input: pendingChats.length, done: completedChats.length, exited: finishedChats.length };
+    setTermsCount(counts.all);
     if (!counts.all) {
+      stopMiniPreviews();
       host.innerHTML = '<div class="h-empty-card" data-tfirst><b>열려 있는 터미널이 없습니다</b><button class="primary" data-hopen-new="1">첫 터미널 열기</button></div>';
       return;
     }
@@ -924,13 +1118,13 @@ function paintTermsBody() {
       </div>
     </div>`;
 
-    let body = '';
+    let body = '', listRows;
     if (!mergedActive.length && shownChats.length) {
       body = '';
     } else if (!mergedActive.length) {
       body = `<div class="h-empty-card"><b>${tf ? '선택한 상태의 터미널이 없습니다' : '열려 있는 터미널이 없습니다'}</b><div class="empty">${tf ? '다른 상태 탭을 선택하거나 새 터미널을 열어보세요.' : '새 세션을 열어보세요.'}</div></div>`;
     } else if (state.termsView === 'list') {
-      const rows = mergedActive.map((entry) => {
+      listRows = mergedActive.map((entry) => {
         if (entry.kind === 'term') {
           const t = entry.item;
           const meta = termStatusMeta(t);
@@ -944,7 +1138,7 @@ function paintTermsBody() {
             ${agentIcon(kind, meta.dot)}
             <div class="m-row-main">
               <div class="session-row-head"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button>${status}</div>
-              <div class="m-row-s">${branchTagHTML(t.branch)}${esc([pj?.name || base(t.cwd), termKindLabel(t), last && ago(last)].filter(Boolean).join(' · '))}</div>
+              <div class="m-row-s">${calledSessionTag(t)}${branchTagHTML(t.branch)}${esc([pj?.name || base(t.cwd), termKindLabel(t), last && ago(last)].filter(Boolean).join(' · '))}</div>
             </div>
             <div class="m-row-end">
               ${st === 'exited' ? `<button class="ghost icon-btn btn-sm" data-term-close="${esc(t.id)}" aria-label="닫기">${ICO.close}</button>` : ''}
@@ -959,16 +1153,22 @@ function paintTermsBody() {
           <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(consoleLabel(c))}</button><div class="m-row-s">외부 콘솔</div></div>
           <div class="m-row-end">${folderBadge(folderTarget(sessionOfConsole(c) || c, false, true))}<span class="badge agy">외부 콘솔</span><span class="badge ${st === 'busy' ? 'warn' : 'ok'}">${st === 'busy' ? '실행 중' : '대기'}</span></div>
         </div>`;
-      }).join('');
-      body = `<div class="sheet">${rows}</div>`;
-    } else {
-      body = `<div class="grid">${mergedActive.map((e) => (e.kind === 'term' ? termCardHTML(e.item) : conCardHTML(e.item))).join('')}</div>`;
+      });
     }
     const apiRows = shownChats.map(chat => `<button type="button" class="ghost m-row" data-open-api-chat="${esc(chat.sessionId)}">
       ${agentIcon(chat.agent === 'gemini' ? 'bot' : chat.agent)}<span class="m-row-main"><span class="m-row-t">${esc(chat.title || '새 대화')}</span>
       <span class="m-row-s">${esc(chat.accountId || providerName(chat.agent))}${Object.hasOwn(finishedLabels, chat.status) && chat.mtime ? ` · <span data-session-age>${esc(ago(chat.mtime))}</span>` : ''}</span></span>
       ${Object.hasOwn(finishedLabels, chat.status) ? `<span class="srow-tag${chat.status === 'done' ? ' done' : ''}">` + finishedLabels[chat.status] + '</span>' : sideLiveStateTag(chat.status === 'waiting' ? 'approval' : 'busy')}</button>`).join('');
-    host.innerHTML = `${controls}${apiRows ? `<div class="sheet">${apiRows}</div>` : ''}${body}`;
+    const header = controls + (apiRows ? `<div class="sheet">${apiRows}</div>` : '');
+    if (mergedActive.length) {
+      const previousControls = host.firstElementChild;
+      const retained = syncTerminalRows(host, header, mergedActive, listRows);
+      if (!retained && !listRows) bindMiniTerminals(gen, shownTerms, shownCons);
+      if (previousControls === host.firstElementChild) return;
+    } else {
+      stopMiniPreviews();
+      host.innerHTML = header + body;
+    }
     const statusGroup = $('.terms-status', host);
     const compactFilter = $('.terms-mobile-filter', host);
     for(const btn of statusGroup.querySelectorAll('[data-tview-filt]')) {
@@ -982,23 +1182,53 @@ function paintTermsBody() {
     };
     const chosen = $('.on', statusGroup);
     if (chosen) statusGroup.scrollLeft = chosen.offsetLeft - statusGroup.offsetLeft - (statusGroup.clientWidth - chosen.offsetWidth) / 2;
-    const count = $('[data-terms-tab="active"] .seg-cnt');
-    if (count) count.textContent = counts.all;
+    if (focusedMode) $(`[data-tview-mode="${focusedMode}"]`, host)?.focus({preventScroll:true});
+    if (mobileFilterFocused) compactFilter.focus({preventScroll:true});
     if (focusedFilter !== undefined) {
       [...host.querySelectorAll('[data-tview-filt]')].find(button => button.dataset.tviewFilt === focusedFilter)
         ?.focus({ preventScroll: true });
     }
-    if (state.termsView !== 'list') bindMiniTerminals(gen, shownTerms, shownCons);
     return;
   }
 
   if (tab === 'recent') {
-    const previousFilter = $('#recFilter', host);
-    if (previousFilter?.dataset.composing) return;
-    const restoreFocus = previousFilter && document.activeElement === previousFilter;
+    let inp = $('#recFilter', host);
+    if (inp?.dataset.composing) return;
+    const pickerHTML = sessionAgentPicker();
+    if (!inp) {
+      host.innerHTML = `<div class="row recent-controls">
+        ${pickerHTML}
+        <div class="row" style="gap:6px">
+          <input id="recFilter" class="btn-sm" type="search" value="${esc(state.recentQuery || '')}" aria-label="최근 대화 목록 필터" placeholder="목록 필터…">
+          <button class="ghost icon-btn btn-sm" data-rrefresh="1" aria-label="세션 새로고침" title="세션 새로고침">${ICO.refresh}</button>
+        </div>
+      </div>`;
+      inp = $('#recFilter', host);
+      const update = e => {
+        if (e.type === 'compositionend') delete inp.dataset.composing;
+        if (e.isComposing || inp.dataset.composing) return;
+        if (state.recentQuery !== inp.value) {
+          state.recentQuery = inp.value;
+          recentVisibleCount = recentPageSize;
+        } else if (e.type !== 'compositionend') return;
+        paintTermsBody();
+      };
+      inp.addEventListener('compositionstart', () => { inp.dataset.composing = '1'; });
+      inp.addEventListener('compositionend', update);
+      inp.addEventListener('input', update);
+      const picker = $('[data-session-agent]', host);
+      picker.onchange = () => chooseSessionAgent(picker.value);
+    } else if (host._pickerHTML !== pickerHTML) {
+      const picker = $('[data-session-agent]', host);
+      const template = document.createElement('template');
+      template.innerHTML = pickerHTML;
+      picker.replaceChildren(...template.content.firstElementChild.children);
+      picker.value = state.recentAgent || '';
+    }
+    host._pickerHTML = pickerHTML;
+    if (inp.value !== state.recentQuery) inp.value = state.recentQuery || '';
     const rf = state.recentAgent || '';
     const qTerms = termsOf(state.recentQuery);
-    const pickerFocused = document.activeElement === $('[data-session-agent]', host);
     const list = visibleRecentSessions(rf)
       .filter((r) => !qTerms.length || qTerms.every((q) => `${sessionLabel(r)} ${r.cwd || ''}`.toLowerCase().includes(q)));
     const bucketOf = (ms) => {
@@ -1010,59 +1240,40 @@ function paintTermsBody() {
       if (d.getTime() >= startToday - 6 * 864e5) return '이번 주';
       return '이전';
     };
-    const counter = $('[data-terms-tab="recent"] .seg-cnt');
-    if (counter) counter.textContent = list.length;
+    setTermsCount(list.length);
     const grouped = [];
+    const openIds = new Set(state.live.map(s => s.sessionId));
+    for (const t of state.terms) if (t.exited === null) openIds.add(resolveTermSessionId(t));
     for (const r of list.slice(0, recentVisibleCount)) {
       const b = bucketOf(r.lastUserAt || r.mtime);
       if (!grouped.length || grouped[grouped.length - 1][0] !== b) grouped.push([b, []]);
-      grouped[grouped.length - 1][1].push(r);
+      grouped[grouped.length - 1][1].push(recentRowData(r, openIds.has(r.sessionId)));
     }
+    const more = list.length > recentVisibleCount;
+    const key = JSON.stringify([grouped, more, state.agyQuota?.account]);
+    if (host._recentView === key) return;
     const groupsHTML = grouped.map(([b, xs]) => `<div><div class="dayhdr">${b}</div><div class="sheet">${xs.map(recentRowHTML).join('')}</div></div>`).join('')
       || '<div class="h-empty-card"><b>일치하는 최근 대화 기록이 없습니다</b></div>';
+    const nextList = `${groupsHTML}${more ? '<button type="button" class="btn-sm recent-more" data-recent-more>이전 대화 더 보기</button>' : ''}`;
     const container = $('#view');
-    const anchor = [...host.querySelectorAll('[data-key]')].find(el => el.getBoundingClientRect().bottom > container.getBoundingClientRect().top);
-    const anchorTop = anchor?.getBoundingClientRect().top;
-    const nextList = `<div class="row recent-controls">
-        ${sessionAgentPicker()}
-        <div class="row" style="gap:6px">
-          <input id="recFilter" class="btn-sm" type="search" value="${esc(state.recentQuery || '')}" aria-label="최근 대화 목록 필터" placeholder="목록 필터…">
-          <button class="ghost icon-btn btn-sm" data-rrefresh="1" aria-label="새로고침" title="세션 기록 새로고침">${ICO.refresh}</button>
-        </div>
-      </div>
-      ${groupsHTML}
-      ${list.length > recentVisibleCount ? '<button type="button" class="btn-sm recent-more" data-recent-more>이전 대화 더 보기</button>' : ''}`;
-    if (host._recentView === nextList && $('#recFilter', host)) return;
-    host.innerHTML = nextList;
-    host._recentView = nextList;
-    if (anchor && container.scrollTop > 0) {
+    const top = container.scrollTop && container.getBoundingClientRect().top;
+    const anchor = container.scrollTop > 0 && [...host.querySelectorAll('[data-key]')].find(el => el.getBoundingClientRect().bottom > top);
+    const anchorTop = anchor && anchor.getBoundingClientRect().top;
+    const controls = host.firstElementChild;
+    while (controls.nextSibling) controls.nextSibling.remove();
+    controls.insertAdjacentHTML('afterend', nextList);
+    host._recentView = key;
+    if (anchor) {
       const next = host.querySelector('[data-key="' + CSS.escape(anchor.dataset.key) + '"]');
-      if (next) container.scrollTop += next.getBoundingClientRect().top - anchorTop;
-      else container.scrollTop = 0;
-    }
-    const picker = $('[data-session-agent]', host);
-    picker.onchange = () => chooseSessionAgent(picker.value);
-    if (pickerFocused) picker.focus({preventScroll:true});
-    const inp = $('#recFilter', host);
-    if (inp) {
-      if (restoreFocus) {
-        inp.focus({ preventScroll: true });
-        inp.setSelectionRange(previousFilter.selectionStart, previousFilter.selectionEnd);
-      }
-      inp.oncompositionstart = () => { inp.dataset.composing = '1'; };
-      inp.oncompositionend = inp.oninput = (e) => {
-        if (e.type === 'compositionend') delete inp.dataset.composing;
-        if (e.isComposing || inp.dataset.composing || state.recentQuery === inp.value) return;
-        state.recentQuery = inp.value;
-        recentVisibleCount = recentPageSize;
-        paintTermsBody();
-      };
+      container.scrollTo({top:next ? container.scrollTop + next.getBoundingClientRect().top - anchorTop : 0, behavior:'instant'});
     }
     return;
   }
 
   // Favorites tab
-  const favRows = resolvedFavs().map((entry) => {
+  const favorites = resolvedFavs();
+  setTermsCount(favorites.length);
+  const favRows = favorites.map((entry) => {
     const f = entry.key;
     if (entry.kind === 'proj') {
       const p = entry.item;
@@ -1072,29 +1283,27 @@ function paintTermsBody() {
     if (entry.kind === 'term') {
       const t = entry.item;
       const meta = termStatusMeta(t);
-      return `<div class="m-row" data-open-term="${esc(t.id)}">${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}<div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${esc(base(t.cwd))}</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" data-fav-keys="${esc((entry.allKeys || [f]).join(','))}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span></div></div>`;
+      return `<div class="m-row" data-open-term="${esc(t.id)}">${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}<div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(termLabel(t))}</button><div class="m-row-s">${calledSessionTag(t)}${esc(base(t.cwd))}</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" data-fav-keys="${esc((entry.allKeys || [f]).join(','))}" role="button" tabindex="0">${ICO.starFill}</span><span class="badge ${meta.badgeClass}" title="${esc(meta.title)}">${esc(meta.label)}</span></div></div>`;
     }
     if (entry.kind === 'sid') {
       const sid = entry.sid;
       const r = entry.item;
-      if (r) return recentRowHTML(r);
+      if (r) return recentRowHTML(recentRowData(r, !!homeSessionTarget(r.sessionId)));
       return `<div class="m-row" data-key="recent:${esc(sid)}"><span class="dot dead"></span><div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sid.slice(0, 8))}</button><div class="m-row-s">세션 기록</div></div><div class="m-row-end"><span class="fav on" data-fav="${esc(f)}" role="button" tabindex="0">${ICO.starFill}</span></div></div>`;
     }
     return '';
   }).filter(Boolean).join('');
+  if (host._favRows === favRows) return;
+  host._favRows = favRows;
   host.innerHTML = favRows
     ? `<div class="sheet">${favRows}</div>`
     : '<div class="h-empty-card"><b>즐겨찾기한 항목이 없습니다</b><div class="empty">프로젝트·터미널·최근 대화에서 ★로 고정하세요.</div><button type="button" data-pick-favorite>★ 최근 대화에서 선택</button></div>';
 }
 
 function viewTerms() {
-  homeKey = homeKeyOf();
   setBar('');
-  const cons = visibleConsoles();
-  const activeN = sessionListTerms().length + cons.length + (state.activeApiChats?.length || 0);
-  const favN = resolvedFavs().length;
   const tab = state.termsTab || 'active';
-  const tbtn = (id, label, cnt = 0) => `<button role="tab" data-terms-tab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label}${tab === id ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
+  const tbtn = (id, label) => `<button role="tab" data-terms-tab="${id}" aria-selected="${tab === id}" tabindex="${tab === id ? 0 : -1}" class="${tab === id ? 'on' : ''}">${label}${tab === id ? ' <span class="seg-cnt"></span>' : ''}</button>`;
 
   $('#view').innerHTML = `<div class="page-wrap terms-page">
     <header class="page-hd">
@@ -1102,9 +1311,9 @@ function viewTerms() {
       <button data-hopen-new="1" class="primary">${ICO.plus} 새 세션</button>
     </header>
     <div class="seg terms-tabs" role="tablist" data-keyboard-tabs aria-label="세션 영역">
-      ${tbtn('active', '터미널', activeN)}
-      ${tbtn('recent', '최근 대화', 0)}
-      ${tbtn('favs', '즐겨찾기', favN)}
+      ${tbtn('active', '터미널')}
+      ${tbtn('recent', '최근 대화')}
+      ${tbtn('favs', '즐겨찾기')}
     </div>
     <div id="termsBody"></div>
   </div>`;
@@ -1158,17 +1367,17 @@ function viewTerms() {
       return $(`[data-tview-mode="${state.termsView}"]`)?.focus({ preventScroll: true });
     }
     if (e.target.closest('#btnCleanExited')) {
-      return openTerminalCleanup(() => { if (state.sel.kind === 'terms') viewTerms(); });
+      return openTerminalCleanup(() => { if (state.sel.kind === 'terms') paintTermsBody(); });
     }
     const apiChat = e.target.closest('[data-open-api-chat]');
     if (apiChat) return select({ kind: 'recent', id: apiChat.dataset.openApiChat });
     const closeBtn = e.target.closest('[data-term-close]');
     if (closeBtn) {
       e.stopPropagation();
-      return confirmAndCloseTerm(closeBtn.dataset.termClose, { triggerBtn: closeBtn, onClosed: () => { if (state.sel.kind === 'terms') viewTerms(); } });
+      return confirmAndCloseTerm(closeBtn.dataset.termClose, { triggerBtn: closeBtn, onClosed: () => { if (state.sel.kind === 'terms') paintTermsBody(); } });
     }
     const rrBtn = e.target.closest('[data-rrefresh]');
-    if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; refreshRecent(true).finally(() => { rrBtn.disabled = false; paintTermsBody(); }); return; }
+    if (rrBtn) { e.stopPropagation(); rrBtn.disabled = true; return sessionRefresh.run(true).finally(() => { rrBtn.disabled = false; }); }
     if (e.target.closest('[data-recent-more]')) {
       const firstNew = recentVisibleCount;
       recentVisibleCount += recentPageSize;

@@ -33,7 +33,7 @@ test('term start, resume and input honor saved folders and current trust', async
       const launch = resolveLaunchFolders({ ...options, cli: options.workspaceCli, plan: options.workspaceLaunch });
       const id = String(this.terms.size + 1);
       this.workspaceExecution.rememberLaunch(id, Number(id), options.workspaceLaunch);
-      const term = { id, cwd: launch.cwd, launch, exited: null, spawnResult: { ok: true },
+      const term = { id, cwd: launch.cwd, launch, exited: null, spawnResult: { ok: true }, startupResult: { ok: true },
         meta: { spawnedAt: Number(id), workspaceFolders: { row: options.workspaceLaunch.row, applied: launch.applied } } };
       this.terms.set(id, term);
       return term;
@@ -84,8 +84,6 @@ test('term start, resume and input honor saved folders and current trust', async
   assert.deepEqual(writes, ['allowed', 'while settings are pending']);
 
   fs.renameSync(ref, ref + '-moved');
-  const now = Date.now;
-  t.mock.method(Date, 'now', () => now() + 2100);
   const rejected = await call('/api/term/send', { id: term.id, text: 'invalid applied path' });
   assert.equal(rejected.code, 'FOLDER_UNTRUSTED');
   assert.equal(rejected.delivery, 'not-sent');

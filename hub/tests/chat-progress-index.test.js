@@ -32,18 +32,31 @@ for(const agent of ['claude','codex','agy']) test(`${agent} · 색인에 원문�
   if (agent==='codex') {
     const usage={input_tokens:120,cached_input_tokens:20,output_tokens:10,total_tokens:130};
     const sample={type:'event_msg',payload:{type:'token_count',info:{total_token_usage:usage}}};
-    await write([{type:'turn_context',payload:{turn_id:'turn',model:'gpt-6.1-sol'}},sample,sample]);
+    await write([{type:'turn_context',payload:{turn_id:'turn',model:'gpt-6.1-sol'}},sample,sample,
+      {type:'response_item',payload:{type:'function_call',name:'update_plan',arguments:JSON.stringify({plan:[{status:'completed'}]})}},
+      {type:'event_msg',payload:{type:'token_count',info:{last_token_usage:{total_tokens:300},model_context_window:1000}}}]);
     assert.deepEqual(p.view(key).recent[0].usage,{tokens:130,usd:302/1e6});
+  } else {
+    const sample=row('assistant','');
+    const usage={input_tokens:100,output_tokens:20};
+    if(agent==='agy')Object.assign(sample,{step_index:2,...usage});
+    else Object.assign(sample.message,{id:'repeat',usage});
+    await write([sample,sample]);
+    const observed=p.view(key).recent[0].usage;
+    assert.equal(observed.tokens,120);
+    assert.ok(observed.usd>0);
   }
-  assert.deepEqual(index.get(id).msgs.map(m=>m.text),['내용']);
+  const expected=agent==='codex'?['내용','⚙ update_plan']:['내용'];
+  assert.deepEqual(index.get(id).msgs.map(m=>m.text),expected);
   await write([{type:'user',message:{content:[{type:'tool_result',tool_use_id:'id',content:s(55)}]}},
     row('assistant','결과',true),
     {type:'event_msg',payload:{type:'task_complete',turn_id:'turn'}},
     {type:'PLANNER_RESPONSE',source:'MODEL',step_index:5,tool_calls:[{name:'finish',args:{}}]},
     {type:'GENERIC',step_index:6,status:'DONE',source:'MODEL'}]);
-  assert.deepEqual(index.get(id).msgs.map(m=>m.text),['내용','결과']);
+  assert.deepEqual(index.get(id).msgs.map(m=>m.text),[...expected,'결과']);
   assert.equal(index.get(id).firstPrompt,'내용');
   assert.deepEqual(p.view(key).recent[0].history.map(r=>r.percent),[35,100]);
+  if(agent==='codex') assert.deepEqual(p.view(key).recent[0].activity,{contextPct:30,plan:{done:1,total:1}});
   const example='후속 예시 [Hub SMART '+req.id+']';
   const next=p.prepare(term,example,agent);
   if (agent==='agy') assert.ok(next.text.includes('[[HUB_PROGRESS|'+next.id+'|N|status]]'));

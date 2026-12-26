@@ -106,6 +106,30 @@ test('subagent routes distinguish malformed, missing, and mismatched identifiers
   assert.equal((await request(`${detail}?termId=1&id=unknown-call`, 'GET')).status, 404);
 });
 
+test('subagent row snapshots are scoped to the current terminal lifetime', async t => {
+  const {request,hub,term}=setup(t);
+  term.startedAt=10;
+  const child={id:'2',title:'run',meta:{parentTermId:'1'},startedAt:11,exited:null};
+  hub.terms.set('2',child);
+  const list='/api/session/subagents?termId=1&expectedStartedAt=10&rows=';
+  const first=await request(list+'new','GET');
+  assert.equal(first.subagents[0].targetTermId,'2');
+  assert.equal(first.subagents[0].targetStartedAt,11);
+  assert.ok(first.rowRevision);
+  const next=await request(list+first.rowRevision,'GET');
+  assert.equal(next.unchanged,true);
+  child.title='update';
+  const changed=await request(list+first.rowRevision,'GET');
+  assert.equal(changed.rowBase,first.rowRevision);
+  assert.equal(changed.subagents[0].name,'update');
+  term.startedAt=12;
+  assert.equal((await request(list+first.rowRevision,'GET')).status,409);
+  const detail='/api/session/subagent-detail?termId=1&id=term:2&expectedStartedAt=10';
+  assert.equal((await request(detail,'GET')).status,409);
+  const fresh=await request(list.replace('At=10','At=12')+changed.rowRevision,'GET');
+  assert.equal(fresh.rowBase,undefined);
+});
+
 test('subagent detail returns only the child log associated with its parent and call', async t => {
   const { request, hub, sessionId, store } = setup(t);
   const root = path.join(path.dirname(store), 'transcripts');

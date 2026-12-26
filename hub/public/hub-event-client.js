@@ -19,17 +19,20 @@ window.startHubEvents = (handlers) => {
   }
 
   const scheduleReconnect = (immediate = false) => {
+    // A closing stream must not replace a pending wake with a slower retry.
+    if (stopped || (!immediate && retryTimer != null)) return;
     clearTimeout(retryTimer);
-    if (stopped) return;
-    if (immediate) {
-      retries = 0;
-      retryTimer = setTimeout(() => { void loop(); }, 50);
-      return;
+    let delay = 50;
+    if (immediate) retries = 0;
+    else {
+      const base = Math.min(8000, 1000 * (2 ** Math.min(retries, 3)));
+      retries++;
+      delay = base + Math.floor(Math.random() * 400);
     }
-    const base = Math.min(8000, 1000 * (2 ** Math.min(retries, 3)));
-    retries++;
-    const jitter = Math.floor(Math.random() * 400);
-    retryTimer = setTimeout(() => { void loop(); }, base + jitter);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void loop();
+    }, delay);
   };
 
   const loop = async () => {

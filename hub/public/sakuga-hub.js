@@ -40,8 +40,12 @@
   function sync() {
     const on = enabled();
     document.documentElement.classList.toggle('sk-live', on);
-    if (on) document.querySelectorAll('.smart-switch, .sw').forEach(button => toggle(button));
-    else {
+    if (on) {
+      // Insert both hosts with the theme, so the first key does not restyle the whole page.
+      caret?.prepare?.(document);
+      prepareTypingCanvas();
+      document.querySelectorAll('.smart-switch, .sw').forEach(button => toggle(button));
+    } else {
       document.querySelectorAll('.smart-switch sakuga-toggle, .sw sakuga-toggle, sakuga-agent-status[compact], .vfx-kana, .sk-ink-hit, .sk-ink-scroll').forEach(el => el.remove());
       document.querySelectorAll('.sk-samples').forEach(el => { el.open = false; });
     }
@@ -97,76 +101,7 @@
       {boxShadow:'inset 0 0 18px 4px color-mix(in srgb,var(--accent) 20%,transparent)',offset:.3},
       {boxShadow:'inset 0 0 32px 8px transparent'}],{duration:330,easing:'ease-out'});
   });
-  // Only user-driven scrolling should leave ink. Ignore automatic follow while streaming.
-  const scrolls = new WeakMap();
-  function trackScroll(e) {
-    const el = e.target.closest?.('.chat-scroll');
-    if (!el || !enabled() || window.hubVfx.level() === 'subtle') return;
-    const state = scrolls.get(el) || {last:-Infinity};
-    state.top = el.scrollTop;
-    state.at = performance.now();
-    scrolls.set(el,state);
-  }
-  for (const name of ['wheel','touchmove']) document.addEventListener(name,trackScroll,{passive:true,capture:true});
-  document.addEventListener('scroll', e => {
-    const state = scrolls.get(e.target);
-    if (!state) return;
-    const now = performance.now();
-    const dy = e.target.scrollTop - state.top;
-    const dt = now - state.at;
-    if (dt > 150 || Math.abs(dy) < 34 || now-state.last < 270 || !enabled()) return;
-    state.last = now;
-    chatInk(e.target, Math.sign(dy), null, Math.min(1,Math.abs(dy)/Math.max(90,dt*5)));
-  },true);
-  // Measure the caret after the composer has resized and scrolled.
-  const caretMirrors = new WeakMap();
-  function caretMirror(doc) {
-    if (caretMirrors.has(doc)) return caretMirrors.get(doc);
-    // Isolate layout. Adding/removing a body child per keystroke invalidates Hub styles.
-    const host = doc.createElement('div');
-    host.style.cssText = 'position:fixed;inset:0 auto auto 0;visibility:hidden;pointer-events:none;contain:strict;width:0;height:0';
-    host.setAttribute('aria-hidden','true');
-    const mirror = doc.createElement('div'), tail = doc.createElement('span');
-    const head = doc.createTextNode('');
-    mirror.style.boxSizing = 'border-box';
-    mirror.append(head,tail);
-    host.attachShadow({mode:'closed'}).append(mirror);
-    doc.body.append(host);
-    const parts = {mirror,head,tail};
-    caretMirrors.set(doc,parts);
-    return parts;
-  }
-  function caret(el) {
-    const doc = el.ownerDocument, box = el.getBoundingClientRect();
-    let x, y;
-    if (el.isContentEditable) {
-      const sel = doc.getSelection();
-      if (!sel?.rangeCount || !el.contains(sel.focusNode)) return;
-      const rect = sel.getRangeAt(0).getClientRects()[0];
-      if (!rect) return;
-      x = rect.left;
-      y = rect.top;
-    } else {
-      const i = el.selectionEnd;
-      if (i == null || el.value.length > 50000) return;
-      const {mirror,head,tail} = caretMirror(doc);
-      const css = doc.defaultView.getComputedStyle(el);
-      for (const key of ['font','lineHeight','letterSpacing','wordSpacing','textIndent','textAlign','textTransform',
-        'direction','tabSize','padding','wordBreak','overflowWrap','whiteSpace']) mirror.style[key] = css[key];
-      mirror.style.width = el.clientWidth + 'px';
-      if (el.tagName === 'INPUT') mirror.style.whiteSpace = 'pre';
-      head.data = el.value.slice(0, i);
-      tail.textContent = el.value.slice(i) || '\u200b';
-      const rect = tail.getClientRects()[0];
-      head.data = tail.textContent = '';
-      if (!rect) return;
-      x = box.left + el.clientLeft + rect.left - el.scrollLeft;
-      y = el.tagName === 'INPUT' ? box.top + (box.height - rect.height)/2
-        : box.top + el.clientTop + rect.top - el.scrollTop;
-    }
-    if (x < box.left || x > box.right || y < box.top || y > box.bottom) return;
-    return {x, y};
-  }
+  const caret = window.hubCaret;
   // Specific actions take precedence over the button's generic role.
   const accents = [
     ['#btnSideNew,#mBtnNew', 'don', (x,y) => { fx.groundSlamSmoke(x,y+6,{halfW:19,height:16,bolts:false,life:.48});fx.burst(x,y,{r:17,spikes:9,life:.24});fx.scatter(x,y,22,vivid); }],
@@ -445,16 +380,18 @@
   // Per-composer rhythm, never retain draft text.
   const rhythm = new WeakMap();
   // Keep the original particles, but repaint only a small area around the caret.
-  let typingLayer;
-  function typing(el, type, {x,y}) {
-    if (!typingLayer) {
-      const canvas = document.createElement('canvas');
-      canvas.className = 'sakuga-typing';
-      canvas.setAttribute('aria-hidden','true');
-      document.body.append(canvas);
-      typingLayer = fx.backLayer(canvas);
+  let typingCanvas, typingLayer;
+  function prepareTypingCanvas() {
+    if (!typingCanvas) {
+      typingCanvas = document.createElement('canvas');
+      typingCanvas.className = 'sakuga-typing';
+      typingCanvas.setAttribute('aria-hidden','true');
     }
-    const layer = typingLayer;
+    if (!typingCanvas.isConnected) document.body.append(typingCanvas);
+    return typingCanvas;
+  }
+  function typing(el, type, {x,y}) {
+    const layer = typingLayer ||= fx.backLayer(prepareTypingCanvas());
     layer.c.style.left = Math.round(x - scrollX) + 'px';
     layer.c.style.top = Math.round(y - scrollY) + 'px';
     const now = performance.now();

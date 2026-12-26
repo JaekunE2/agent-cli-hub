@@ -1,66 +1,70 @@
 'use strict';
 window.HubSessionPush = (() => {
   const path = '/api/plugins/mobile-web/push';
-  const flag = 'ach-session-push';
+  const flag = 'ach-session-push' + hubRelayPrefix;
   const opted = () => { try { return localStorage.getItem(flag)==='1'; } catch { return false; } };
   const remember = on => { try { localStorage.setItem(flag,on?'1':'0'); } catch {} };
   const call = (action,subscription,publicKey) => api(path,{
     method:'POST',body:{action,subscription,publicKey},requireOk:true,signal:AbortSignal.timeout(12000),
   });
-  let active = opted();
+  const locked = fn => navigator.locks ? navigator.locks.request(flag,fn) : fn();
+  let active=false, revision=0;
   const enabled = () => active && window.Notification?.permission==='granted';
   async function load(refresh=false) {
-    const signal = AbortSignal.timeout(9000);
-    const [reg,{publicKey}] = await Promise.all([
-      Promise.race([navigator.serviceWorker.ready,new Promise((_,reject) =>
-        signal.addEventListener('abort',()=>reject(Error('worker')),{once:true}))]),
+    const rev=++revision;
+    const signal=AbortSignal.timeout(9000);
+    const [reg,{publicKey}]=await Promise.all([
+      hubPushWorker(signal),
       api(path,{requireOk:true,signal}),
     ]);
-    if (!reg.pushManager || !publicKey) throw Error('unsupported');
-    const key = Uint8Array.from(atob(publicKey.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-    let sub = await reg.pushManager.getSubscription();
-    const linked = sub?.options?.applicationServerKey;
-    const stale = linked && String(new Uint8Array(linked))!==String(key);
-    active = !!sub && !stale && Notification.permission==='granted' &&
-      (await call(refresh && opted() ? 'subscribe':'status',sub,publicKey)).enabled;
-    if (active) remember(true);
+    const manager=reg.pushManager;
+    if (!manager || !publicKey) throw Error('unsupported');
+    const key=Uint8Array.from(atob(publicKey.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+    const stale=sub=>{
+      const linked=sub?.options?.applicationServerKey;
+      return linked && String(new Uint8Array(linked))!==String(key);
+    };
+    await locked(async()=>{
+      const sub=await manager.getSubscription();
+      if (rev!==revision) return;
+      const on=!!sub && !stale(sub) && Notification.permission==='granted' &&
+        (await call(refresh && opted()?'subscribe':'status',sub,publicKey)).enabled;
+      if (rev===revision) active=on;
+    });
     async function enable() {
-      const permission = Notification.permission==='granted' ? 'granted' : await Notification.requestPermission();
-      if (permission!=='granted') throw Error('permission');
-      if (stale && sub) { await sub.unsubscribe(); sub=null; }
-      const created = !sub;
-      sub ||= await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-      try { await call('subscribe',sub,publicKey); }
-      catch (error) {
-        if (created) { await sub.unsubscribe().catch(()=>{}); sub=null; }
-        throw error;
-      }
-      active=true;
-      remember(true);
-    }
-    async function disable() {
-      if (sub) await call('unsubscribe',sub);
-      remember(false);
-      active=false;
-      if (sub) await sub.unsubscribe().catch(()=>{});
-      sub=null;
-    }
-    async function test() {
-      try { await call('test',sub); }
-      catch (error) {
-        if (error.status===410) {
-          active=false;
-          remember(false);
-          await sub.unsubscribe().catch(()=>{});
-          sub=null;
+      if (Notification.permission!=='granted' && await Notification.requestPermission()!=='granted') throw Error('permission');
+      return locked(async()=>{
+        let sub=await manager.getSubscription();
+        if (stale(sub)) { await sub.unsubscribe(); sub=null; }
+        const created=!sub;
+        sub ||= await manager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+        try { await call('subscribe',sub,publicKey); }
+        catch (error) {
+          if (created) await sub.unsubscribe().catch(()=>{});
+          throw error;
         }
-        throw error;
-      }
+        ++revision;
+        active=true;
+        remember(true);
+      });
     }
-    return {enable,disable,test,repair:!active && opted()};
+    const action=name=>locked(async()=>{
+      const sub=await manager.getSubscription();
+      try {
+        if (sub) await call(name,sub);
+        if (name==='test' && sub) return;
+      } catch (error) {
+        if (error.status!==410) throw error;
+      }
+      ++revision;
+      active=false;
+      remember(false);
+      if (sub) await sub.unsubscribe().catch(()=>{});
+      if (name==='test') throw Object.assign(Error('expired'),{status:410});
+    });
+    return {enable,disable:()=>action('unsubscribe'),test:()=>action('test'),repair:!active && opted()};
   }
-  window.addEventListener('storage',e=>{ if (e.key===flag) active=opted(); });
-  if (active && isSecureContext && navigator.serviceWorker && enabled() && !desktopInvoke)
-    void load(true).catch(()=>{});
-  return {enabled,load};
+  const push={enabled,load};
+  watchHubPush(flag,push,opted,()=>{ ++revision; active=false; });
+  return push;
 })();

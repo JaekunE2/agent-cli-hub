@@ -202,6 +202,7 @@ function projectImprovementHTML(p, task) {
       <textarea id="${id}" name="prompt" rows="2" maxlength="6000" required placeholder="수정할 내용과 확인 기준을 적어주세요"></textarea>
       <div class="row pj-improvement-actions">
         ${!task ? `<label>대상 작업 <select name="taskId"><option value="">새 작업</option>${p.tasks.filter(item => !['review', 'merge'].includes(item.stage)).map(item => `<option value="${esc(item.id)}">${esc(item.title)}</option>`).join('')}</select></label>` : ''}
+        ${p.planFirst ? '<label class="row" hidden data-same-scope><input type="checkbox" name="sameScope"><span></span></label>' : ''}
         <button type="submit" name="action" value="run" class="primary btn-sm">${task ? '이어서 실행' : '작업 만들고 실행'}</button>
         ${task ? '' : '<button type="submit" name="action" value="register" class="btn-sm">등록만</button><button type="button" class="btn-sm" data-improvement-plan>여러 카드로 나누기</button>'}
         <span class="ums" role="status" data-improvement-status></span>
@@ -230,10 +231,17 @@ function mountProjectImprovement(host, p, task) {
   const plan = form.querySelector('[data-improvement-plan]');
   const save = () => { try { localStorage.setItem(key, JSON.stringify(draft)); } catch {} };
   const taskIdOf = () => task?.id || target?.value || '';
+  const scopeLabel = form.querySelector('[data-same-scope]');
   const syncButtons = () => {
-    run.textContent = taskIdOf() ? '이어서 실행' : '작업 만들고 실행';
+    const item=task || p.tasks.find(t=>t.id===taskIdOf());
+    if(scopeLabel) {
+      scopeLabel.hidden=!item?.writePaths;
+      scopeLabel.querySelector('span').textContent='기존 범위에서만 실행 · '+(item?.writePaths?.join(', ') || '읽기 전용');
+    }
+    run.textContent = p.planFirst && (!item?.writePaths || !form.elements.sameScope.checked)
+      ? '계획 검토' : taskIdOf() ? '이어서 실행' : '작업 만들고 실행';
     if (register) register.disabled = !!taskIdOf();
-    if (plan) plan.hidden = !!taskIdOf();
+    if (plan) plan.hidden = !!taskIdOf() || !!p.planFirst;
   };
   input.value = draft.prompt || '';
   if (target && draft.taskId && [...target.options].some(option => option.value === draft.taskId)) target.value = draft.taskId;
@@ -246,24 +254,32 @@ function mountProjectImprovement(host, p, task) {
     syncButtons();
   }
   input.addEventListener('input', updateDraft);
-  target?.addEventListener('change', updateDraft);
-  if (plan) plan.onclick = () => {
+  target?.addEventListener('change', () => {
+    if(scopeLabel)form.elements.sameScope.checked=false;
+    updateDraft();
+  });
+  form.elements.sameScope?.addEventListener('change',syncButtons);
+  const requestPlan = () => {
     if (!form.reportValidity()) return;
     const full = state.projects?.find(project => project.id === p.id);
     const original = input.value;
     if (!full) return;
-    projectFollowupForm(full, false, version, { prompt: original, onApplied: () => {
+    const item = task || p.tasks.find(t=>t.id===taskIdOf());
+    const prompt = item ? '['+item.title+' · 변경 계획]\n'+original : original;
+    projectFollowupForm(full, false, version, { prompt, onApplied: () => {
       if (input.value !== original) return;
       input.value = '';
       updateDraft();
     } });
   };
+  if (plan) plan.onclick=requestPlan;
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const prompt = input.value.trim();
     if (!prompt || input.readOnly) return;
     const action = e.submitter?.value || 'run';
     const taskId = taskIdOf();
+    if (p.planFirst && action==='run' && (!taskId || scopeLabel.hidden || !form.elements.sameScope.checked)) return requestPlan();
     if (draft.action !== action || draft.taskId !== taskId || !draft.id) draft = { prompt: input.value, taskId, action, id: newTaskId() };
     save();
     const buttons = [...form.querySelectorAll('button[type="submit"]')];
@@ -276,9 +292,11 @@ function mountProjectImprovement(host, p, task) {
     try {
       const result = await api('/api/projects/improvement', { method: 'POST', body: {
         projectId: p.id, taskId, requestId: draft.id, version, action, prompt,
+        ...(p.planFirst && taskId && {sameScopeRevision:p.revision}),
       } });
       if (['registered', 'sent', 'queued'].includes(result.state)) {
         input.value = '';
+        if (scopeLabel) form.elements.sameScope.checked=false;
         draft = { taskId };
         save();
       }

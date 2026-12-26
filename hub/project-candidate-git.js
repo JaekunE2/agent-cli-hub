@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { addAll, checkedStaged, stagedNames, assertOutside } = require('./git-internal-paths');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
@@ -17,6 +18,7 @@ async function candidateBaseline(cwd) {
 }
 
 async function candidateWorktree(root, dir, base) {
+  assertOutside(root);
   await git(root, 'worktree', 'add', '--detach', dir, base);
   return dir;
 }
@@ -25,8 +27,8 @@ async function commitCandidate(cwd, base) {
   const ancestor = await git(cwd, 'merge-base', base, 'HEAD');
   if (ancestor !== base) throw new Error('후보 작업의 기준 커밋이 바뀌었습니다.');
   if (await git(cwd, 'status', '--porcelain')) {
-    await git(cwd, 'add', '-A');
-    if (await git(cwd, 'diff', '--cached', '--name-only')) await git(cwd, 'commit', '-m', 'Hub candidate');
+    await git(cwd, ...addAll);
+    if (checkedStaged(await git(cwd, ...stagedNames)).length) await git(cwd, 'commit', '-m', 'Hub candidate');
   }
   const commit = await git(cwd, 'rev-parse', 'HEAD');
   const files = (await git(cwd, 'diff', '--name-only', '-z', base, commit)).split('\0').filter(Boolean);

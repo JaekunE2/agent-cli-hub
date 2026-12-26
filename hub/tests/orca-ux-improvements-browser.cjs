@@ -20,13 +20,10 @@ const path = require('node:path');
     }
     if (url.pathname === '/api/session/subagents') {
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({
-        ok: true,
-        items: [
-          { id: 'sub-1', label: 'Codebase Researcher', status: 'running', summary: '검색 중' },
-          { id: 'sub-2', label: 'UI Verifier', status: 'done', summary: '검증 완료' },
-        ],
-      }));
+      res.end(JSON.stringify([
+        { id: 'sub-1', name: 'Codebase Researcher', status: 'running', description: '검색 중' },
+        { id: 'sub-2', name: 'UI Verifier', status: 'done', description: '검증 완료' },
+      ]));
       return true;
     }
     if (url.pathname === '/api/sessions/term%3A55/folders') {
@@ -169,7 +166,10 @@ const path = require('node:path');
     assert.match(await subBadge.textContent(), /서브 1 실행/);
     await subBadge.click();
     await page.getByText('Codebase Researcher').waitFor();
+    await page.getByText('검색 중', {exact:true}).waitFor();
     await page.keyboard.press('Escape');
+    await page.evaluate(() => { state.terms[0].subagents.running=0; renderSide(); });
+    await subBadge.waitFor({state:'detached'});
 
     // 5. New term drawer isolated worktree toggle
     await page.evaluate(() => openNewTermDrawer('D:/repo-main'));

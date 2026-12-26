@@ -1,0 +1,35 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {exportHubSettings,importHubSettings}=require('../settings-backup');
+const {createTermManager}=require('../term-manager');
+test('group rename keeps wiki files intact and portable without dangling references',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ach-wiki-store-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const baseDir=path.join(dir,'source'),dst=path.join(dir,'target');
+  fs.mkdirSync(baseDir);
+  const file=path.join(baseDir,'session-groups.json');
+  const original={id:'a',name:'test',note:'text',noteAt:1,wiki:[{id:'b',body:'existing'}],
+    wikiVersions:[{id:'b',body:'previous'}],wikiTrash:[{id:'c',body:'deleted'}]};
+  fs.writeFileSync(file,JSON.stringify({groups:[original]}));
+  const source=createTermManager({baseDir});
+  const metadata=source.loadSessionGroups();
+  assert.equal(metadata.groups[0].note,undefined);
+  source.saveSessionGroups(metadata);
+  const current=()=>JSON.parse(fs.readFileSync(file)).groups[0];
+  const key=current().wikiRef;
+  assert.ok(key);
+  assert.equal(current().wiki,undefined);
+  metadata.groups[0].name='renamed';
+  source.saveSessionGroups(metadata);
+  assert.equal(current().wikiRef,key);
+  const data=exportHubSettings({baseDir});
+  assert.ok(!JSON.stringify(data).includes(key));
+  importHubSettings(data,{baseDir:dst,dryRun:false});
+  const restored=createTermManager({baseDir:dst}).loadSessionGroups('a').groups[0];
+  for(const field of ['wiki','wikiTrash','wikiVersions','note'])assert.deepEqual(restored[field],original[field]);
+  assert.equal(restored.name,'renamed');
+  source.saveSessionGroups({groups:[]});
+  assert.ok(!fs.existsSync(path.join(baseDir,'data','group-wiki',key+'.json')));
+});

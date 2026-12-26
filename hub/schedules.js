@@ -292,6 +292,13 @@ function createScheduleEngine({
     let spec;
     try {
       const resolved = await resolveTarget(structuredClone(item.target));
+      if (resolved.paused) {
+        run.reason='PROJECT_PAUSED';
+        run.recheckAt=now+30000;
+        delete run.busyDeadline;
+        commit(data);
+        return;
+      }
       if (resolved.busy) {
         deferBusy(run, 'PROJECT_BUSY', now);
         commit(data);
@@ -338,6 +345,7 @@ function createScheduleEngine({
     }
     run.status = 'starting';
     run.reason = null;
+    delete run.recheckAt;
     commit(data);
     await runner.start(spec);
   }

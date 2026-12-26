@@ -41,6 +41,8 @@ async function applyRange(cwd, input, store) {
   });
   await apply(['--check']);
   if (action === 'revert') await store.createCheckpoint(root, { label:'선택 변경 되돌리기 전', source:'backup' });
+  const latest = await inspectGit(root, { file, staged: action === 'unstage' });
+  if (latest.version !== version) throw Error('변경 내용이 달라졌습니다. 다시 확인하세요.');
   await apply([]);
   return { ok:true };
 }

@@ -13,8 +13,33 @@ const validId = id => typeof id === 'string' && /^gemini-[a-f0-9]{8}(?:-[a-f0-9]
 function createGeminiChat(hub, generate = generateGemini) {
   const dir = path.join(hub.baseDir, 'data', 'gemini-chat');
   const file = id => path.join(dir, id + '.json');
-  const load = id => validId(id) ? readJsonSafe(file(id), null) : null;
-  const save = chat => { writeJsonAtomic(file(chat.id), chat); listings = null; };
+  const versions = new WeakMap();
+  function version(id) {
+    const st = fs.statSync(file(id), { bigint: true, throwIfNoEntry: false });
+    return st && [st.ino, st.mtimeNs, st.size].join(':');
+  }
+  function read(id) {
+    const chat = validId(id) && readJsonSafe(file(id));
+    return chat && chat.id === id ? chat : null;
+  }
+  function load(id) {
+    if (!validId(id)) return null;
+    const stamp = version(id);
+    const chat = stamp && read(id);
+    if (chat) versions.set(chat, stamp);
+    return chat || null;
+  }
+  function checkCurrent(chat) {
+    if (!validId(chat.id) || versions.get(chat) !== version(chat.id))
+      throw new Error('대화가 갱신됐습니다. 다시 열고 시도하세요.');
+  }
+  function save(chat, changes) {
+    checkCurrent(chat);
+    writeJsonAtomic(file(chat.id), changes ? { ...chat, ...changes } : chat);
+    if (changes) Object.assign(chat, changes);
+    versions.set(chat, version(chat.id));
+    listings?.set(chat.id, summary(chat));
+  }
   const busy = new Map();
   const accounts = () => hub.geminiAccounts();
   const images = createGeminiImages(hub.baseDir);
@@ -46,9 +71,14 @@ function createGeminiChat(hub, generate = generateGemini) {
   function list() {
     if (!listings) {
       const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
-      listings = names.filter(name => name.endsWith('.json')).map(name => load(name.slice(0, -5))).filter(Boolean).map(summary);
+      const rows = new Map();
+      for (const name of names) {
+        const chat = name.endsWith('.json') && read(name.slice(0, -5));
+        if (chat) rows.set(chat.id, summary(chat));
+      }
+      listings = rows;
     }
-    return [...listings].sort((a, b) => b.updatedAt - a.updatedAt);
+    return [...listings.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
   function view(chat) {
@@ -74,6 +104,7 @@ function createGeminiChat(hub, generate = generateGemini) {
   async function update(chat, revision, work) {
     if (busy.has(chat.id)) throw new Error('이 대화에서 요청을 처리 중입니다.');
     if (revision !== chat.contents.length) throw new Error('대화가 갱신됐습니다. 다시 열고 시도하세요.');
+    checkCurrent(chat);
     busy.set(chat.id, chat);
     try { return await work(); } finally { busy.delete(chat.id); }
   }
@@ -103,8 +134,7 @@ function createGeminiChat(hub, generate = generateGemini) {
           result.parts = [{text:reply}];
         }
         contents.push(result);
-        Object.assign(chat, { contents, model, updatedAt: Date.now() });
-        save(chat);
+        save(chat, { contents, model, updatedAt: Date.now() });
         job?.state?.('done',{final:true});
         if (!origin) hub.sessionPush?.notify('gemini:'+chat.id,'done','gemini',{title:summary(chat).title});
         return view(chat);
@@ -132,10 +162,9 @@ function createGeminiChat(hub, generate = generateGemini) {
       }, source);
       if (!result.ok) return result;
       if (!result.term) throw new Error('CLI 터미널을 열 수 없습니다.');
-      chat.cli = { termId: result.term.id, startedAt: result.term.startedAt, sessionId: result.convertedSessionId || result.term.sessionId || '',
+      const cli = { termId: result.term.id, startedAt: result.term.startedAt, sessionId: result.convertedSessionId || result.term.sessionId || '',
         agent: result.account.agent, deliveryError: result.deliveryError, handoffFile: result.deliveryError ? result.handoffFile : undefined };
-      chat.updatedAt = Date.now();
-      save(chat);
+      save(chat, { cli, updatedAt: Date.now() });
       return result;
     });
   }

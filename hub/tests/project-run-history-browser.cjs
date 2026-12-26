@@ -7,14 +7,15 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
   const store = require('../projects')(path.join(dir, 'projects.json'));
   const project = store.save({ name: 'History fixture', cwd: dir, goal: '', agent: 'codex', termIds: [],
     tasks: [{ id: 'card', title: 'Repeated title', detail: '', stage: 'doing', after: [], termId: '' }] });
-  const terms = ['10', '11', '12'].map(id => ({ id, title: 'Repeated title', agent: 'codex', cwd: dir,
-    sessionId: 'run-' + id, exited: null, status: 'idle', startedAt: Number(id) * 1000,
+  const terms = ['10', '11', '12'].map(id => ({ id, title: 'Repeated title', agent: id === '11' ? 'claude' : 'codex', cwd: dir,
+    sessionId: 'run-' + id, exited: null, status: 'idle', startedAt: Date.now() - (12 - Number(id)) * 1000,
     account: { id: 'account-' + id, label: 'Account ' + id }, projectTask: { projectId: project.id, taskId: 'card' } }));
   const fixture = await require('./browser-fixture')(store, (url, req, res) => {
     let result;
     if (url.pathname === '/api/overview') result = { terms, consoles: [], live: [], consolesOff: true };
     if (url.pathname === '/api/projects' && req.method === 'GET') result = { projects: [{ ...store.list()[0],
-      tasks: [{ ...store.list()[0].tasks[0], lastRun: { termId: '12', agent: 'codex', source: 'project' } }],
+      tasks: [{ ...store.list()[0].tasks[0], lastRun: { termId: '12', agent: 'codex', source: 'project' },
+        lastOutput:'Previous finished work', reviewNote:'Check mobile header' }],
       attempts:['failed','done'].map((apiState,i)=>({taskId:'card',apiState,sessionId:'chat-prev',
         apiAttemptId:'id'+i,startedAt:1000+i,agent:'local',model:'test-model'})),
       sessionRuns: terms.map(term => ({ ...term, termId: term.id, taskId: 'card' })),
@@ -35,6 +36,10 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     const history = page.getByRole('dialog').locator('.pj-run-history');
     await history.locator('summary').first().focus(); await page.keyboard.press('Enter');
     assert.equal(await history.locator('ul li').count(), 3);
+    assert.equal(await history.locator('ul li small').filter({hasText:'담당자 ·'}).count(),2);
+    await history.getByText('작업 인수인계').click();
+    await history.getByText('Previous finished work').waitFor();
+    await history.getByText('Check mobile header').waitFor();
     await history.getByText('실행 시도 · 2회').click();
     assert.match(await history.locator('ol li').first().innerText(),/test-model.*응답 완료/);
     assert.match(await history.locator('ol li').last().innerText(),/test-model.*실패/);

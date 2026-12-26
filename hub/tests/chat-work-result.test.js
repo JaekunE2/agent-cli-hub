@@ -55,11 +55,33 @@ test('chat reports image checks based on pixel differences without requiring a r
   assert.doesNotMatch(issue, /<details/);
 });
 
+test('a completed image check cannot remove the next request during save', async () => {
+  const source = await fs.readFile(path.join(__dirname, '../public/chat-work-card.js'), 'utf8');
+  const next = { text: 'Next' };
+  const { pendingRegionChecks, settleRegionCheck } = vm.runInNewContext(
+    source + '\n({pendingRegionChecks, settleRegionCheck})', {
+      AbortSignal, fetch: async () => new Response('', { headers: { etag: 'v1' } }),
+      createImageBitmap: async () => { throw Error('no thumbnail'); },
+      api: async () => {
+        pendingRegionChecks.set('term:1', next);
+        return { run: { id: 'first' } };
+      },
+    });
+  const ts = new Date().toISOString();
+  pendingRegionChecks.set('term:1', { text: 'First', sentAt: Date.parse(ts), item: { path: 'a.png' },
+    url: new URL('http://localhost/api/artifact-file'), regions: [] });
+  const result = await settleRegionCheck({ kind: 'term', id: '1' }, 'session',
+    [{ role: 'user', text: 'First', ts }, { role: 'assistant', text: 'Done', ts }], 0, true);
+  assert.equal(result.runId, 'first');
+  assert.equal(pendingRegionChecks.get('term:1'), next);
+});
+
 test('image checks keep the earlier request on send failure and skip pixel attribution when edits overlap', async () => {
   const source = await fs.readFile(path.join(__dirname, '../public/chat-work-card.js'), 'utf8');
+  const history = await fs.readFile(path.join(__dirname, '../public/artifact-review-history.js'), 'utf8');
   const baseline = { width: 2, height: 1 };
   const { sendWithRegionCheck, pendingRegionChecks } = vm.runInNewContext(
-    source + '\n({sendWithRegionCheck, pendingRegionChecks})', {
+    history + '\n' + source + '\n({sendWithRegionCheck, pendingRegionChecks})', {
       URL, location: new URL('http://localhost/'),
       document: { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => baseline }) }) },
     });
@@ -150,7 +172,8 @@ test('Codex reports only completed results and reads exact patches lazily', asyn
   const doc = index.get('rollout-work-fixture');
   const result = doc.msgs.find(message => message.text === 'Done').workResult;
   assert.deepEqual(result.files.map(entry => entry.path), ['app.js']);
-  assert.deepEqual(result.checks, [{ command: 'node --test', failed: false, count: 12, passedNames: ['saves after tapping Save'] }]);
+  assert.match(result.checks[0].checkKey,/^[a-f0-9]{24}$/);
+  assert.deepEqual(result.checks, [{ command: 'node --test', checkKey:result.checks[0].checkKey, failed: false, count: 12, passedNames: ['saves after tapping Save'] }]);
   assert.doesNotMatch(JSON.stringify(result), /private log|\+new/);
   assert.deepEqual(await chatWorkDiff(doc, result.files[0]), { patch, partial: false });
   assert.equal(doc.msgs.at(-1).workResult, undefined);

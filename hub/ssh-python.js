@@ -49,3 +49,11 @@ module.exports = function sshPython(config = {}) {
   }
   return cached.promise;
 };
+
+// Debugging needs Python itself, without importing SSH dependencies.
+module.exports.debugPython = async () => {
+  for (const exe of await candidates(process.env.CCD_PYTHON)) {
+    if (path.isAbsolute(exe) && (await fs.stat(exe).catch(()=>null))?.isFile()) return exe;
+  }
+  return 'python';
+};

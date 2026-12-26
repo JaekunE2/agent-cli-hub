@@ -53,6 +53,18 @@ const fixture = require('./browser-fixture');
     await page.unroute('**/api/overview');
     await page.evaluate(()=>refreshOverview());
     assert.equal(await page.evaluate(()=>state.hubDown),false);
+    let lookups=0;
+    await page.route('**/api/term/new',r=>r.fulfill({status:502,json:{
+      code:'CLI_START_FAILED',delivery:'not-sent',error:'fixture launch failed'
+    }}));
+    await page.route('**/api/term/launch',r=>{lookups++;return r.fulfill({status:409,json:{code:'TERMINAL_CHANGED'}});});
+    const failure=await page.evaluate(async()=>{
+      Object.assign(state.features,{launchReceipts:true,deliveryLookup:true});
+      try { await api('/api/term/new',{method:'POST',body:{kind:'cmd'},requireOk:true}); }
+      catch(e){return [e.message,e.delivery];}
+    });
+    assert.deepEqual(failure,['fixture launch failed','not-sent']);
+    assert.equal(lookups,0);
     assert.deepEqual(errors,[]);
     console.log('PASS isolated concurrent reads, independent writes and terminal reconnect');
   } finally { await b.close(); await app.close(); }

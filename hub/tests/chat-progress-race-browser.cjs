@@ -62,6 +62,17 @@ const fixture=require('./chat-progress-fixture.cjs');
     await page.locator('.smart-meter[aria-valuenow="94"]').waitFor();
     job.state('done',{final:true});
     await page.locator('.smart-meter[aria-valuenow="100"]').waitFor();
+    await page.locator('.chat-progress-host button[aria-expanded=true]').first().click();
+    const prior=app.start();
+    prior.state('running');
+    prior.report(18,'이전 요청 설명');
+    await page.locator('.smart-note').filter({hasText:'이전 요청 설명'}).waitFor();
+    const next=app.start();
+    next.state('running');
+    await page.locator('.smart-note').filter({hasText:'작업 내용을 확인'}).waitFor();
+    assert.doesNotMatch(await page.locator('.smart-note').innerText(),/이전 요청/);
+    next.report(10,'새 요청 시작');
+    await page.locator('.smart-note').filter({hasText:'새 요청 시작'}).waitFor();
     console.log('PASS SMART · late toggle, history selection, narrow timestamps and stale request');
   } finally { await browser.close(); await app.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

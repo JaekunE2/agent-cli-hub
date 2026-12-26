@@ -75,6 +75,14 @@ async function check(browser, width) {
     await page.locator('[data-new-output]').evaluate(el => el.click());
     assert.ok((await screen.innerText()).startsWith('updated terminal history '));
     assert.equal(await screen.evaluate(el => ChatFeed.atEnd(el)), true);
+    await place(112);
+    await poll();
+    await chip.waitFor({state:'visible'});
+    assert.match(await chip.innerText(),/작업 중/);
+    await chip.click();
+    await page.waitForFunction(()=>ChatFeed.atEnd(document.querySelector('.chat-shell .chat-scroll')),null,{timeout:2500});
+    await poll();
+    assert.equal(await feed.evaluate(el=>ChatFeed.atEnd(el)),true,'작업 중 버튼으로 최하단 이동');
     let requests = 0;
     page.on('request', req => { if (/\/api\/(transcript|term\/read)\?/.test(req.url())) requests++; });
     await page.waitForTimeout(2150);

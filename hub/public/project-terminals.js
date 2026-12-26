@@ -5,6 +5,11 @@ function projectAgentField(label, selected, inherited, api = false) {
   return `<label>${label}<select name="agent">${choices.map(([id, name]) => `<option value="${id}" ${selected === id ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
 }
 
+function projectAISelection(choice) {
+  if (!choice?.model || !choice.reason) return '';
+  return `<details class="ums"><summary>AI 선택 · ${esc(choice.model)} · 추론 ${esc(choice.effort)}</summary><p>${esc(choice.reason)}</p></details>`;
+}
+
 function effectiveTaskConfig(p, task) {
   const parent = task?.parentId ? (p.tasks || []).find((x) => x.id === task.parentId) : null;
   const roleId = String(task?.role || task?.kind || (typeof taskKindOf === 'function' ? taskKindOf(task) : 'dev') || 'dev').toLowerCase();
@@ -17,7 +22,12 @@ function effectiveTaskConfig(p, task) {
   const account = task?.account ?? (sameAsParent ? parent.account : null) ?? (sameAsRole && rolePreset?.account ? rolePreset.account : null) ?? (sameAsProject ? p.account : '');
   const model = task?.model || (sameAsParent ? parent.model : '') || (sameAsRole ? rolePreset?.model : '') || (sameAsProject ? p.model : '') || '';
   const effort = task?.effort || (sameAsParent ? parent.effort : '') || (sameAsRole ? rolePreset?.effort : '') || (sameAsProject ? p.effort : '') || '';
-  return { agent, account: account || '', model, effort, parent, roleId, rolePreset };
+  const autoModel = p?.autoModel && sameAsProject && (p.account || '') === (account || '') &&
+    !task?.apiExecution && !task?.model && !task?.effort && !(sameAsParent && (parent.model || parent.effort));
+  const choice = autoModel && (task?.lastRun?.autoModel && !task.lastRun.selectionStale ? task.lastRun : task?.aiChoice);
+  const aiChoice = choice?.agent === agent ? choice : null;
+  return { agent, account: account || '', model: autoModel ? aiChoice?.model || '' : model,
+    effort: autoModel ? aiChoice?.effort || '' : effort, aiChoice, autoModel, parent, roleId, rolePreset };
 }
 
 function projectTaskTerm(p, task) {
@@ -47,8 +57,19 @@ function updateProjectWorkers(p) {
     const event = task.timeline?.at(-1);
     active.push({ task, name, start: event?.phase === 'writing' ? event.at : run.startedAt || term?.startedAt });
   }
-  const label = state.hubDown ? '연결 확인 중' : active.length > 1 ? `병렬 실행 ${active.length}개` : `실행 중 ${active.length}개`;
-  if (count.textContent !== label) count.textContent = label;
+  const needs=p.tasks.filter(projectAttentionReason).length;
+  const pending=p.tasks.filter(t=>t.stage==='doing').length;
+  const label = state.hubDown ? '연결 확인 중' : active.length > 1 ? `병렬 실행 ${active.length}개`
+    : active.length ? '실행 중 1개' : needs ? '확인 필요 '+needs+'개'
+    : pending ? '진행 카드 '+pending+'개 · 실행 확인 중'
+    : p.tasks.some(t=>t.stage==='review'||t.stage==='merge')?'검토·병합 단계'
+    : !p.tasks.length?'작업 없음':p.tasks.every(t=>t.stage==='done')?'작업 완료':'시작 대기';
+  const progress=p.tasks.filter(t=>['doing','review','merge'].includes(t.stage) && !projectAttentionReason(t)).length;
+  const done=p.tasks.filter(t=>t.stage==='done').length;
+  const compact=matchMedia('(max-width:760px)').matches && p.tasks.length && !state.hubDown;
+  const text=compact?`내 확인 ${needs} · ${active.length?label:"진행 "+progress} · 결과 ${done}`:label;
+  if(count.textContent!==text)count.textContent=text;
+  if(count.title!==label)count.title=label;
   if (typeof projectTimeChart === 'function') projectTimeChart(p, new Set(active.map(row => row.task.id)));
   host.hidden = !active.length;
   const key = JSON.stringify(active.map(({ task, name }) => [task.id, task.title, name]));
@@ -81,6 +102,7 @@ function projectLastRunHTML(task) {
   const sources = { task: '작업별 지정', project: '프로젝트 기본값', parent: '상위 작업 지정', role: '역할 프리셋' };
   return [
     run && `<span class="badge">${run.apiChatId ? '실제 실행 ·' : '실제 실행 CLI'} ${esc(projectApiName(run.agent))}</span> <span class="badge">선택 근거 ${esc(sources[run.source])}</span>`,
+    run?.autoModel && `<span class="badge">자동 · ${esc([run.model || 'CLI 기본 모델',run.effort].filter(Boolean).join(' · '))}</span>`,
     native && `<span class="badge">하위 호출 ${native.observed}개 · 완료 ${native.done}개</span>`,
     native?.peak > 1 && `<span class="badge">하위 동시 실행 최대 ${native.peak}개</span>`,
     run?.mcpFallback && `<span class="badge">MCP 대체 CLI · ${esc(providerName(run.mcpFallback.from))} → ${esc(providerName(run.agent))} · ${esc(run.mcpFallback.reason)}</span>`,
@@ -104,8 +126,8 @@ function projectCliBadgeHTML(p, task) {
   const ag = term?.agent || cfg.agent;
   const name = providerName(ag);
   const meTag = [cfg.model, cfg.effort].filter(Boolean).join('/');
-  const label = [name, cfg.model || term?.account?.label].filter(Boolean).join(' · ');
-  const tip = [name, term?.account?.label, meTag ? `설정: ${meTag}` : '', '클릭하여 CLI·모델·추론 성능 변경'].filter(Boolean).join(' · ');
+  const label = [name, cfg.autoModel ? (cfg.model ? 'AI · '+cfg.model : '실행 전 AI 선택') : cfg.model || term?.account?.label].filter(Boolean).join(' · ');
+  const tip = [name, term?.account?.label, meTag ? `설정: ${meTag}` : '', cfg.aiChoice?.reason, '클릭하여 CLI·모델·추론 성능 변경'].filter(Boolean).join(' · ');
   const ico = typeof agentIcon === 'function' ? agentIcon(ag) : '';
   return `<button class="pj-cli-btn" data-assign-task="${esc(task.id)}" title="${esc(tip)}">${ico}<span>${esc(label)}${cfg.effort ? ` <em class="pj-eff-tag">${esc(cfg.effort)}</em>` : ''}</span></button>`;
 }
@@ -121,10 +143,14 @@ function projectReviewBadgeHTML(task, showHandoff = true) {
   const wtBadge = task?.worktreePath ? `<span class="badge" title="${esc(task.worktreePath)}">🌿 격리</span>` : '';
   const versionBadge = (task?.version ? `<span class="badge">v${esc(task.version)}</span>` : '')
     + (showHandoff ? projectHandoffBadgeHTML(task) : '');
+  if (!st && task.stage==='review' && !task.reviewPaused)
+    return versionBadge + wtBadge + '<span class="badge" role="status">검토 대기</span>';
   if (!st && !task?.retryCount && !task?.reviewPaused) return versionBadge + wtBadge;
   const tip = task?.reviewNote ? ` title="${esc(task.reviewNote)}"` : '';
   let rev = '';
-  if (st === 'reviewing') rev = `<span class="badge warn"${tip}>${window.UI_ICO.search} 자동 검토 중</span>`;
+  if (st === 'reviewing' && task.reviewRun && (!task.reviewRun.started || task.reviewRun.retryAt>Date.now()))
+    rev = `<span class="badge warn" role="status"${tip}>${task.reviewRun.retryAt>Date.now()?'검토 재시도 대기':'검토 대기'}</span>`;
+  else if (st === 'reviewing') rev = `<span class="badge warn"${tip}>${window.UI_ICO.search} 자동 검토 중</span>`;
   else if (st === 'awaiting-input') rev = task.timeline?.at(-1)?.phase === 'reply-queued'
     ? '<span class="badge">답장 접수 · 빈자리 대기</span>' : `<span class="badge warn"${tip}>답변 대기</span>`;
   else if (st === 'retry-queued') rev = `<span class="badge"${tip}>재작업 대기</span>`;
@@ -345,14 +371,20 @@ function collapseBtnHTML(collapsed, taskId) {
   return `<button type="button" class="ghost icon-btn btn-sm pj-col-btn" data-toggle-collapse="${esc(taskId)}" title="${collapsed ? '펼치기' : '접기'}" aria-expanded="${!collapsed}">${collapsed ? '▸' : '▾'}</button>`;
 }
 
-async function startProjectTask(p, task, button, { retry = false, openTerminal = false } = {}) {
+async function startProjectTask(p, task, button, { retry = false, openTerminal = false, freshContext = false } = {}) {
   if (p.scope?.version?.snapshotId && !p.scope.version.workspace) return toast('이 버전에서 이어 작업을 먼저 시작하세요.', 5000, 'danger');
   const gen = viewGen;
   if (button?.disabled) return;
-  if (button) button.disabled = true;
+  const previous=button?.innerHTML;
+  if (button) {
+    button.disabled=true;
+    button.setAttribute('aria-busy','true');
+    const cfg=effectiveTaskConfig(p,task);
+    button.textContent=cfg.autoModel && (!cfg.model || retry) ? 'AI 모델 선택 중…' : '실행 준비 중…';
+  }
   try {
     const current = retry ? null : projectTaskTerm(p, task);
-    const t = current || await api('/api/projects/start', { method: 'POST', body: { projectId: p.id, taskId: task.id, ...(retry ? { retry: true } : {}) } });
+    const t = current || await api('/api/projects/start', { method: 'POST', body: { projectId: p.id, taskId: task.id, ...(retry ? { retry: true } : {}), ...(freshContext?{freshContext:true,previousTerm:String(task.lastRun.termId)}:{}) } });
     if (t.error || !t.id) throw new Error(t.error || '터미널을 열 수 없습니다.');
     if (t.apiChatId) {
       if (gen === viewGen) select({ kind: 'structured', id: t.apiChatId });
@@ -380,7 +412,13 @@ async function startProjectTask(p, task, button, { retry = false, openTerminal =
       if (gen === viewGen && state.sel.kind === 'projects') openProject(p.id, projectTab);
     }
   }
-  finally { if (button) button.disabled = false; }
+  finally {
+    if (button) {
+      button.disabled=false;
+      button.removeAttribute('aria-busy');
+      button.innerHTML=previous;
+    }
+  }
 }
 
 function projectTerminals(p, gen) {

@@ -21,7 +21,7 @@ function select(project, ready, slots, base, useWorktrees) {
   for (const t of ready) {
     const same = versionWorkspace(project, t.version) === project.cwd;
     const conflict = owner(project, t, reserved);
-    const problem = same && useWorktrees && startProblem(t, base);
+    const problem = same && useWorktrees && t.writePaths?.length!==0 && startProblem(t, base);
     if (conflict) waits.set(t.id, conflict);
     else if (problem) waits.set(t.id, { type: 'local', message: problem });
     else if (candidates.length < slots) {
@@ -52,7 +52,7 @@ async function prepare(project, ready, slots, base, isolate, checkout) {
     const { candidates, waits } = select(project, ordered.filter(t => !failed.has(t.id)), slots, base, isolate);
     const before = failed.size;
     if (isolate) await Promise.all(candidates.map(async t => {
-      if (folders.has(t.id) || versionWorkspace(project, t.version) !== project.cwd) return;
+      if ((!t.worktreePath && t.writePaths?.length===0) || folders.has(t.id) || versionWorkspace(project, t.version) !== project.cwd) return;
       const dir = await checkout(t);
       if (dir) folders.set(t.id, dir);
       else failed.add(t.id);

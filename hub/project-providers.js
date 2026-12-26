@@ -33,10 +33,11 @@ async function runProjectApiPlan(hub, settings, draft, task, options = {}) {
   const harness = hub.projectHarness?.get();
   const leader = Array.isArray(draft.leaderHistory);
   const heading = leader ? '"intent":"answer|plan|run","reply":"...","versionRequest":"",' : '';
+  const choice=draft.routing?.options.length?',"execution":"model@effort","selectionReason":"..."':'';
   const prompt = task ? buildSubtaskPrompt(draft, task, ws, harness) +
-    '\nReturn only JSON: {"tasks":[{"title":"...","detail":"...","kind":"dev","after":[],"writePaths":["file.js"],"checks":["..."]}]}'
+    `\nReturn only JSON: {"tasks":[{"title":"...","detail":"...","kind":"dev","after":[],"writePaths":["file.js"],"checks":["..."]${choice}}]}`
     : buildPlanPrompt(draft, ws, harness) +
-    `\nReturn only JSON: {${heading}"tasks":[{"title":"...","detail":"...","kind":"dev","after":[],"writePaths":["src/file.js"],"existingTaskId":""${draft.taskSize === 'detailed' ? ',"checks":["..."]' : ''}}]}. No Markdown.`;
+    `\nReturn only JSON: {${heading}"tasks":[{"title":"...","detail":"...","kind":"dev","after":[],"writePaths":["src/file.js"],"existingTaskId":""${choice}${draft.taskSize === 'detailed' ? ',"checks":["..."]' : ''}}]}. No Markdown.`;
   const parse = output => {
     signal.throwIfAborted();
     options.onProgress?.({ stage: '작업과 의존 관계 확인 중…', pct: 90 });

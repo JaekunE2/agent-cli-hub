@@ -260,7 +260,7 @@ function createAiDelegation({ baseDir, publishEvent = () => {} } = {}) {
     }
   };
 
-  const createPipeline = ({ kind = 'before', agent = '', question = '', sessionId = '', termId = '', cwd = '' } = {}) => {
+  const createPipeline = ({ kind = 'before', agent = '', question = '', sessionId = '', termId = '', expectedStartedAt, cwd = '' } = {}) => {
     prunePipelines();
     const id = `pipe-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const rec = {
@@ -270,6 +270,7 @@ function createAiDelegation({ baseDir, publishEvent = () => {} } = {}) {
       question: String(question || '').slice(0, 2000),
       sessionId: String(sessionId || ''),
       termId: String(termId || ''),
+      ...(expectedStartedAt != null && {expectedStartedAt}),
       cwd: String(cwd || ''),
       status: kind === 'after' ? 'waiting-turn' : 'running',
       sawBusy: false,

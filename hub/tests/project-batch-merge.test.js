@@ -28,9 +28,17 @@ for (const count of [2, 3]) test(`a clean batch of ${count} is tested once and i
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const { p, hub, current, confirm, jobs } = require('./project-benchmark-fixture.cjs')(root, count, false, 20, false, count);
   const { runProjectAutopilot } = require('../project-autopilot');
+  // Start with a complete batch, independent of Git process startup times.
+  // project-merge-window.test.js covers the live 750 ms batching deadline.
+  const notices = [];
+  const publish = hub.projectEvents.merge;
+  hub.projectEvents.merge = (...args) => notices.push(args);
   const result = await runProjectAutopilot(hub, p.id);
   assert.equal(result.started.length, count);
   await Promise.all(jobs);
+  hub.projectEvents.merge = publish;
+  assert.equal(new Set(notices.map(([, id]) => id)).size, count);
+  for (const args of notices) hub.projectEvents.merge(...args);
   const deadline = Date.now() + 30000;
   while (current().some(t => t.stage !== 'done' && !t.reviewPaused) && Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 50));

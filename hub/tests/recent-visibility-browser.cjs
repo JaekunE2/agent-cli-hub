@@ -29,13 +29,16 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       page.on('pageerror',e=>{throw e;});
       await page.goto(fixture.url+'/#home');
       await page.waitForFunction(()=>state.projects.length && state.recent.length && state.terms.length);
+      // The recent index arrives before the next visible home widget paint.
+      await page.locator('[data-hrecent="normal"]').waitFor();
       const expected=['api','branch','linked','normal'];
       assert.deepEqual(await page.locator('[data-hrecent]').evaluateAll(els=>els.map(el=>el.dataset.hrecent).sort()),expected);
       await page.evaluate(()=>{state.termsTab='recent';return select({kind:'terms'})});
       const ids=()=>page.locator('#termsBody [data-key]').evaluateAll(els=>els.map(el=>el.dataset.key.split(':')[1]).sort());
       assert.deepEqual(await ids(),expected);
       assert.equal(await page.locator('[data-terms-tab=recent] .seg-cnt').textContent(),'4');
-      await page.evaluate(()=>document.querySelector('[data-toggle-proj-terms]').click());
+      if(width===390)await page.locator('#btnMenu').click();
+      await page.locator('[data-toggle-proj-terms]').click();
       assert.deepEqual(await ids(),[...expected,'current'].sort());
       await page.reload();
       await page.waitForFunction(()=>state.showProjectTerms && state.recent.length && state.terms.length && state.projects.length);

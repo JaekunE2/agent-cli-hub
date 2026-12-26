@@ -7,7 +7,7 @@ document.addEventListener('click', (e) => {
     pre.hidden = !pre.hidden;
     fold.setAttribute('aria-expanded', String(!pre.hidden));
     fold.textContent = pre.hidden ? '펼치기' : '접기';
-    if (!pre.hidden) window.hubSakuga?.rewrite?.(pre,true);
+    if (!pre.hidden) window.hubStyleFx?.rewrite?.(pre,true);
     return;
   }
   const mt = e.target.closest('[data-mermaid-toggle]');
@@ -45,11 +45,15 @@ document.addEventListener('click', (e) => {
 }, true);
 async function runSwitchRequest(payload) {
   let res = await api('/api/switch', { method: 'POST', body: payload });
-  if (res.busy && await confirmHubMessage('세션이 작업 중입니다. 중단(Esc)하고 전환할까요?')) {
+  if (res.busy && await confirmHubMessage('진행 중인 작업을 중단하고 설정을 변경할까요? 취소하면 현재 작업을 계속합니다.')) {
     res = await api('/api/switch', { method: 'POST', body: { ...payload, interrupt: true } });
   }
   if (res.stuck && await confirmHubMessage(res.error)) {
     res = await api('/api/switch', { method: 'POST', body: { ...payload, interrupt: true, force: true } });
+  }
+  if (res.restored && res.term?.id && state.sel?.kind === 'term' && String(state.sel.id) === String(payload.termId)) {
+    await refreshOverview();
+    if (state.sel?.kind === 'term' && String(state.sel.id) === String(payload.termId)) select({kind:'term',id:res.term.id});
   }
   return res;
 }
@@ -90,8 +94,9 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     footerHTML: '<button data-drw-close>취소</button><button class="primary" id="swGo" disabled>이어하기</button>',
     width: 520,
   });
+  const receivePrefs = window.beginAccountPrefsRead?.();
   const r = await api(`/api/switch/candidates?id=${encodeURIComponent(sid)}${termId ? `&term=${encodeURIComponent(termId)}` : ''}`).catch((e) => ({ error: e.message }));
-  if (r?.accountPrefs && typeof syncServerAccountPrefs === 'function') syncServerAccountPrefs(r.accountPrefs);
+  receivePrefs?.(r?.accountPrefs);
   const body = $('#swBody', d);
   if (!d.isConnected) return;
   if (r.error || !r.candidates) { body.innerHTML = `<div class="err">${esc(r.error || '후보를 불러오지 못함')}</div>`; return; }
@@ -272,9 +277,13 @@ function patchWidgetReadings(root, previous, html) {
   return true;
 }
 
+let gpuRequest = 0, gpuApplied = 0;
 async function refreshGpu() {
+  const request = ++gpuRequest;
   let next;
-  try { next = await api('/api/gpu', { requireOk:true }); } catch { return; }
+  try { next = await api('/api/gpu', { requireOk:true }); } catch { return false; }
+  if (request < gpuApplied) return;
+  gpuApplied = request;
   const waitingChanged = (state.gpu?.waiting?.length || 0) !== (next.waiting?.length || 0);
   state.gpu = next;
   for (const el of document.querySelectorAll('[data-gpu-device]')) {
@@ -659,6 +668,7 @@ function paintGpu() {
       </div>
     </div>`;
     content = !active.length && !waiting.length ? `<div class="h-empty-card">
+      ${window.hubAscii?.emblem?.('gpu') || ''}
       <h2>GPU 작업이 없습니다</h2>
       <span>${validGpus.length ? `감지된 GPU ${validGpus.length}개 · 사용 가능 ${validGpus.filter((g) => g.enabled !== false).length}개` : '감지된 GPU가 없습니다'}</span>
       <button type="button" class="btn-sm" data-gtab="devices">GPU · 서버 장치 보기</button>

@@ -206,6 +206,19 @@ function calBindWeek(previous) {
   };
 }
 
+function calConnection(data) {
+  if (CAL.syncing) return '<div class="hub-stale" role="status">외부 캘린더 동기화 중…</div>';
+  if (data.loadFailed) return '<div class="hub-stale" role="status">일정을 불러오지 못했습니다. <button type="button" class="btn-sm" data-cal-retry>다시 불러오기</button></div>';
+  const g=data.google, ms=data.ms;
+  const auth=isGoogleTokenError(g);
+  const failed=[g?.connected && g.error && 'Google',ms?.connected && ms.error && 'Teams'].filter(Boolean);
+  if (!auth && !failed.length) return '';
+  const label=auth?'Google 캘린더 재인증 필요':failed.join(' · ')+' 동기화 실패';
+  const action=auth ? g.configured?'reauth':'integrations' : failed.length>1?'syncall':failed[0]==='Google'?'gsync':'mssync';
+  return `<div class="hub-stale cal-warning" role="status"><span>${label}</span>
+    <button type="button" class="btn-sm" data-cal="${action}">${auth?(g.configured?'다시 인증':'연동 관리'):'다시 시도'}</button></div>`;
+}
+
 function paintCalendar(notice='') {
   if (state.sel.kind !== 'calendar') return;
   const previous = $('.cal-shell')?.dataset;
@@ -216,10 +229,12 @@ function paintCalendar(notice='') {
   const d = CAL.data || { items: [] }, g = d.google || {}, ms = d.ms || {};
   const previousAgenda = $('.cal-upcoming');
   const m = CAL.month, y = m.getFullYear(), mo = m.getMonth();
-  const anyConn = g.connected || ms.connected;
-  const connN = (ms.connected ? 1 : 0) + (g.connected ? 1 : 0);
+  const googleOk = g.connected && !g.error && !isGoogleTokenError(g);
+  const teamsOk = ms.connected && !ms.error;
+  const connN = Number(!!teamsOk) + Number(!!googleOk);
   const ico = window.UI_ICO || window.ICO || {};
-  const monthText = document.documentElement.lang === 'en'
+  const en = document.documentElement.lang === 'en';
+  const monthText = en
     ? new Date(y, mo).toLocaleString('en-US', { month: 'short', year: 'numeric' })
     : `${y}년 ${mo + 1}월`;
   setBar('');
@@ -282,8 +297,8 @@ function paintCalendar(notice='') {
     mini += `<button data-jump="${ds}" aria-label="${esc(calDayLabel(ds))}" aria-pressed="${ds===selected}" class="${day.getMonth()!==mo?'out':''} ${ds===t?'today':''} ${all.length?'marked':''}">${day.getDate()}</button>`;
     const holiday = calHolidayName(ds);
     const weekend = day.getDay() === 6 ? ' cal-sat' : day.getDay() === 0 ? ' cal-sun' : '';
-    const more = list.length > 2 ? `<button type="button" class="cmore" data-cday="${ds}" aria-label="+${list.length - 2} · ${esc(calDayLabel(ds))} · ${list.length}개">+${list.length - 2}</button>` : '';
-    cells += `<div class="cday${day.getMonth() !== mo ? ' out' : ''}${ds === t ? ' today' : ''}${ds === selected ? ' selected' : ''}${weekend}${holiday ? ' cal-holiday' : ''}" data-cday="${ds}" style="grid-area:${2+Math.floor(i/7)}/${1+i%7};--bands:${bands.rows[Math.floor(i/7)]}">
+    const more = list.length > 2 ? `<button type="button" class="cmore" data-cday="${ds}" data-count="${all.length}" aria-label="${esc(calDayLabel(ds))} · 일정 ${all.length}건 모두 보기">+${list.length - 2}</button>` : '';
+    cells += `<div class="cday${day.getMonth() !== mo ? ' out' : ''}${ds === t ? ' today' : ''}${ds === selected ? ' selected' : ''}${weekend}${holiday ? ' cal-holiday' : ''}" data-cday="${ds}"${bands.rows[Math.floor(i/7)]?' data-bands':''} style="grid-area:${2+Math.floor(i/7)}/${1+i%7};--bands:${bands.rows[Math.floor(i/7)]}">
       <div class="cal-date"><button type="button" class="cnum" data-cal-day="${ds}" aria-label="${day.getDate()} · ${esc(holiday ? `${calDayLabel(ds)} · ${holiday}` : calDayLabel(ds))} · ${all.length}" aria-pressed="${ds === selected}">${day.getDate()}</button>${holiday ? `<span class="cal-holiday-name" title="${esc(holiday)}">${esc(holiday)}</span>` : ''}<span class="cw-dots" aria-hidden="true">${list.slice(0,3).map(it=>`<i class="cdot ${esc(CAL_KIND[it.kind].cls)}"></i>`).join('')}</span></div>${list.slice(0, 2).map(chip).join('')}${more}</div>`;
   }
   const head = ['월', '화', '수', '목', '금', '토', '일'].map((x, i) => `<div class="chead${i === 5 ? ' cal-sat' : i === 6 ? ' cal-sun' : ''}">${x}</div>`).join('');
@@ -292,19 +307,20 @@ function paintCalendar(notice='') {
   const open = items.filter((x) => !(x.kind === 'task' && x.done));
   const over = items.filter((x) => x.kind === 'task' && !x.done && x.date < t).sort((a, b) => a.date.localeCompare(b.date));
   const soon = open.filter((x) => x.date >= t && x.date <= ymd(new Date(Date.now() + 14 * 864e5))).sort((a, b) => a.date.localeCompare(b.date) || String(a.time || '').localeCompare(String(b.time || '')));
-  const row = (it, showSource = false, due = '') => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}${it.end ? "–"+esc(it.end) : ""}</b> ` : it.endDate>it.date ? `<b>${esc(it.date.slice(5))} – ${esc(it.endDate.slice(5))}</b> ` : ''}${esc(it.title)}${showSource ? ` <span class="badge">${esc(CAL_KIND[it.kind].label)}</span>` : ''}${it.who ? ` <span class="empty">@${esc(it.who)}</span>` : ''}${due ? ` <span class="muted">${esc(due)}</span>` : ''}</span></button>`;
+  const row = (it, showSource = false, due = '') => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${calEntryWhen(it)}${esc(it.title)}${showSource ? ` <span class="badge">${esc(CAL_KIND[it.kind].label)}</span>` : ''}${it.who ? ` <span class="empty">@${esc(it.who)}</span>` : ''}${due ? ` <span class="muted">${esc(due)}</span>` : ''}</span></button>`;
   const groups = [];
   for (const it of soon) { if (!groups.length || groups[groups.length - 1][0] !== it.date) groups.push([it.date, []]); groups[groups.length - 1][1].push(it); }
   const overBlock = over.length ? `<details class="cag warn"><summary>지난 마감 · 미완료 ${over.length}</summary>${over.map(it => row(it, false, calDayLabel(it.date) + ' · ' + dDay(it.date))).join('')}</details>` : '';
   const agenda = `${groups.map(([ds, xs]) => `<div class="cag"><b>${ds === t ? '오늘 · ' : ''}${esc(calDayLabel(ds))} <span class="empty">${dDay(ds)}</span></b>${xs.map((it) => row(it)).join('')}</div>`).join('') || '<div class="empty">앞으로 2주 동안 일정이 없습니다</div>'}`;
 
-  const gNote = g.connected ? `구글: ${esc(g.account || '연결됨')}${g.error ? ` · <span style="color:var(--danger)">${esc(g.error)}</span>` : ''}` : '';
-  const msNote = ms.connected ? `Teams: ${esc(ms.label || '연결됨')} (${ms.count || 0}건)${ms.error ? ` · <span style="color:var(--danger)">${esc(ms.error)}</span>` : ''}` : '';
+  const gNote = googleOk ? `구글: ${esc(g.account || '연결됨')}` : '';
+  const msNote = teamsOk ? `Teams: ${esc(ms.label || '연결됨')} (${ms.count || 0}건)` : '';
   const srcNotes = (d.sources || []).map((s) => `${esc(s.label || s.id)}: ${s.count || 0}건${s.error ? ` · <span style="color:var(--danger)">${esc(s.error)}</span>` : ''}`);
-  const modes = [['month','월'],['week','주'],['list','목록']];
+  const modes = [['month',en?'Month':'월'],['week','주'],['list','목록']];
   const monthStart=ymd(first), monthEnd=ymd(new Date(y,mo+1,0));
   const visible=items.filter(it=>it.date<=(weekly?days[6]:monthEnd) && (it.endDate||it.date)>=(weekly?days[0]:monthStart));
-  const toolbar = `<div class="cw-bar"><b>${weekly?'주간':'월간'} 일정 · ${visible.length}건</b><div class="btn-grp" role="group" aria-label="캘린더 보기">${modes.map(([id,label])=>`<button data-cal="${id}" aria-pressed="${(CAL.mode||'month')===id}">${label}</button>`).join('')}</div></div>`;
+  const countLabel = en ? visible.length+(visible.length===1?' item':' items') : `${weekly?'주간':'월간'} 일정 · ${visible.length}건`;
+  const toolbar = `<div class="cw-bar"><b>${countLabel}</b><div class="btn-grp" role="group" aria-label="캘린더 보기">${modes.map(([id,label])=>`<button data-cal="${id}" aria-pressed="${(CAL.mode||'month')===id}">${label}</button>`).join('')}</div></div>`;
   const main = weekly ? calWeek(days,byDate,selected,t) : CAL.mode==='list'
     ? dates.filter(ds=>ds>=monthStart && ds<=monthEnd && byDate.has(ds)).map(ds=>{
       const events=byDate.get(ds).filter(it=>it.date===ds || ds===monthStart);
@@ -313,7 +329,7 @@ function paintCalendar(notice='') {
     }).join('') || '<div class="empty">이 달에 등록된 일정이 없습니다.</div>'
     : `<div class="cgrid">${head}${cells}${bands.html}</div>`;
   const extSummary = [...srcNotes, msNote, gNote, d.todoError ? `<span style="color:var(--danger)">${esc(d.todoError)}</span>` : ''].filter(Boolean).join(' · ');
-  $('#view').innerHTML = `<div class="sys-shell cal-shell"><h1 class="sr-only">캘린더</h1>${sysTop}<div class="sys-body"><div class="calwrap"><div class="calmain">${d.loadFailed ? '<div class="hub-stale" role="status">일정 연결을 확인하고 있습니다. <button type="button" class="btn-sm" data-cal-retry>다시 불러오기</button></div>' : ''}${toolbar}${main}
+  $('#view').innerHTML = `<div class="sys-shell cal-shell"><h1 class="sr-only">캘린더</h1>${sysTop}<div class="sys-body"><div class="calwrap"><div class="calmain"><div data-cal-connection>${calConnection(d)}</div>${toolbar}${main}
       <div class="empty" style="padding:6px 2px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
         <span class="ck-legend"><span class="cdot ck-ev"></span>일정 <span class="cdot ck-task"></span>할 일 <span class="cdot ck-ms"></span>마일스톤 <span class="cdot ck-ms365"></span>Teams <span class="cdot ck-g"></span>구글</span>
         <span>${extSummary}</span>
@@ -324,57 +340,99 @@ function paintCalendar(notice='') {
   $('.cal-shell .sys-body').scrollTop = top;
   const shell = $('.cal-shell');
   shell.dataset.day = selected;
+  shell.onkeydown = e => {
+    const ds = e.target.dataset.calDay;
+    if (!ds || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const n = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[e.key];
+    if (!Number.isInteger(n)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    calSelectDay(calShift(ds,n))?.scrollIntoView({block:'nearest'});
+  };
   shell.dataset.mode = CAL.mode || 'month';
   if (previous?.day && (previous.day !== selected || previous.mode !== shell.dataset.mode)) {
     const direction = previous.day === selected ? 0 : previous.day < selected ? 1 : -1;
+    if (direction) shell.dataset.turn = direction > 0 ? 'next' : 'prev';
     const period = previous.day.slice(0,7) !== selected.slice(0,7);
     if (period || weekly || previous.mode !== shell.dataset.mode)
-      window.hubSakuga?.reveal?.(shell,'.cgrid,.cw-scroll,.cw-list',direction);
-    window.hubSakuga?.reveal?.($('.cal-selected',shell), ':scope > *',direction);
+      window.hubStyleFx?.reveal?.(shell,'.cgrid,.cw-scroll,.cw-list',direction);
+    window.hubStyleFx?.reveal?.($('.cal-selected',shell), ':scope > *',direction);
   }
   if (target) $(`[data-cal="${target}"]`)?.focus({preventScroll:true});
 }
 
-const isGoogleTokenError = (r) => Boolean(r?.needsReauth) || /invalid_grant|expired or revoked|토큰 갱신 실패/i.test(String(r?.error || ''));
-async function startGoogleCalendarAuth(reason = '') {
-  const r = await api('/api/calendar/google/auth').catch((er) => ({ error: er.message }));
+const isGoogleTokenError = (r) => r?.needsReauth ?? /invalid_grant|expired or revoked/i.test(String(r?.error || ''));
+async function startGoogleCalendarAuth() {
+  if (CAL.authorizing) return false;
+  CAL.authorizing=true;
+  const gen=viewGen;
+  const r = await api('/api/calendar/google/auth').catch((er) => ({ error: er.message })).finally(()=>{CAL.authorizing=false;});
+  if (gen!==viewGen || state.sel.kind!=='calendar') return false;
   if (r.error) { toast(r.error, 8000, 'danger'); return false; }
-  const opened = window.openExternalUrl
-    ? await window.openExternalUrl(r.url)
-    : Boolean(window.open(r.url, '_blank', 'noopener,noreferrer'));
+  if (!/^https:\/\/accounts\.google\.com\//.test(r.url)) {
+    toast('Google 로그인 주소를 확인할 수 없습니다.',6000,'danger');
+    return false;
+  }
+  const open=()=>window.openExternalUrl(r.url,{privateLink:true}).catch(()=>false);
+  const opened=await open();
   if (!opened) {
-    openDrawer({
+    const d=openDrawer({
       title: 'Google 캘린더 인증',
       width: 440,
       bodyHTML: `<div class="empty" style="padding:0;line-height:1.5">브라우저 팝업이 차단되어 자동으로 열지 못했습니다. 아래 버튼을 눌러 구글 인증을 진행하세요.</div>
-        <div class="row" style="margin-top:10px;gap:8px"><a class="btnlike primary" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">구글 인증 페이지 열기</a></div>`,
+        <div class="row" style="margin-top:10px;gap:8px"><button type="button" class="primary" data-open-google>구글 인증 페이지 열기</button></div>`,
     });
+    const retry=$('[data-open-google]',d);
+    retry.onclick=async()=>{
+      retry.disabled=true;
+      if (await open()) { CAL.awaitingGoogle=true; d.close(); }
+      else { retry.disabled=false; toast('브라우저에서 팝업을 허용한 뒤 다시 시도하세요.'); }
+    };
     return false;
   }
-  if (reason) toast(reason, 6000);
+  CAL.awaitingGoogle=true;
   return true;
 }
 
-async function calSyncAll() {
-  const g = CAL.data?.google || {}, ms = CAL.data?.ms || {};
-  const msgs = [];
-  if (ms.connected) {
-    const r = await api('/api/calendar/ms/sync', { method: 'POST', body: {} }).catch((er) => ({ error: er.message }));
-    msgs.push(r.ok ? `Teams ${r.count}건` : `Teams 실패: ${r.error}`);
-  }
-  if (g.connected) {
-    const r = await api('/api/calendar/google/sync', { method: 'POST', body: {} }).catch((er) => ({ error: er.message }));
-    if (!r.ok && isGoogleTokenError(r)) {
-      await startGoogleCalendarAuth('구글 토큰이 만료되어 재인증 창을 열었습니다. 인증을 완료해 주세요.');
-      await loadCalendar();
-      paintCalendar();
-      return;
-    }
-    msgs.push(r.ok ? `구글 ${r.primary}건` : `구글 실패: ${r.error}`);
-  }
-  toast(msgs.length ? `동기화 완료 · ${msgs.join(' · ')}` : '연결된 캘린더 없음', 6000);
+async function calAuthReturn() {
+  if (!CAL.awaitingGoogle || document.hidden) return;
+  CAL.awaitingGoogle=false;
+  if (state.sel.kind!=='calendar') return;
+  const gen=viewGen;
   await loadCalendar();
-  paintCalendar();
+  if (gen===viewGen) paintCalendar();
+}
+window.addEventListener('focus',calAuthReturn);
+document.addEventListener('visibilitychange',calAuthReturn);
+
+async function calSyncAll(only) {
+  if (CAL.syncing) return;
+  const providers=['ms','google'].filter(id=>(!only || only===id) && CAL.data?.[id]?.connected);
+  if (!providers.length) return toast('연결된 캘린더 없음');
+  CAL.syncing=true;
+  const restoreFocus=document.activeElement?.closest('[data-cal-connection]');
+  const notice=$('[data-cal-connection]');
+  if (notice) notice.innerHTML=calConnection(CAL.data);
+  const results=[];
+  let failed=false;
+  try {
+    for (const id of providers) {
+      const name=id==='ms'?'Teams':'Google';
+      const r=await api('/api/calendar/'+id+'/sync',{method:'POST',body:{}}).catch(()=>null);
+      if (r?.ok) results.push(`${name} ${r.primary ?? r.count ?? 0}건`);
+      else {
+        failed=true;
+        results.push(name+' '+(id==='google' && isGoogleTokenError(r)?'재인증 필요':'동기화 실패'));
+      }
+    }
+    toast((failed?'':'동기화 완료 · ')+results.join(' · '),6000,failed?'danger':undefined);
+    await loadCalendar();
+  } finally {
+    CAL.syncing=false;
+    paintCalendar();
+    if (restoreFocus && document.activeElement===document.body && state.sel.kind==='calendar')
+      ($('[data-cal-connection] button') || $('.cal-top [data-cal=more]'))?.focus({preventScroll:true});
+  }
 }
 
 async function calClick(e) {
@@ -414,31 +472,46 @@ async function calClick(e) {
       const anyConn = g.connected || ms.connected;
       const ico = window.UI_ICO || {};
       return openMoreMenu(b, [
-        anyConn ? { label: '외부 캘린더 지금 동기화', icon: ico.refresh || '', onClick: () => calSyncAll() } : null,
+        anyConn && !CAL.syncing ? { label: '외부 캘린더 지금 동기화', icon: ico.refresh || '', onClick: () => calSyncAll() } : null,
         ...(CAL.data?.sources || []).map((s) => ({ label: `${s.label || s.id} 다시 읽기`, icon: ico.refresh || '', onClick: async () => { CAL.data = await api(`/api/calendar?refresh=${encodeURIComponent(s.id)}`).catch(() => CAL.data); paintCalendar(); } })),
         { label: `외부 캘린더 연동 관리${anyConn ? ` (${(ms.connected ? 1 : 0) + (g.connected ? 1 : 0)})` : ''}`, icon: ico.settings || '', onClick: () => calIntegrationsDrawer() },
       ]);
     }
     if (a === 'integrations') return calIntegrationsDrawer();
-    if (a === 'syncall') { b.disabled = true; return calSyncAll(); }
+    if (a === 'reauth') {
+      b.disabled=true;
+      try { return await startGoogleCalendarAuth(); }
+      finally { b.disabled=false; }
+    }
+    if (a === 'syncall') return calSyncAll();
+    if (a === 'gsync' || a === 'mssync') return calSyncAll(a==='gsync'?'google':'ms');
   }
   const c = e.target.closest('[data-cit]');
   if (c) { const it = (window.__calItems || []).find((x) => x.id === c.dataset.cit); if (it) calDetail(it); return; }
   const more = e.target.closest('.cmore');
   if (more) return calDayList(more.dataset.cday);
   const day = e.target.closest('.cday');
-  if (day) {
-    CAL.day = day.dataset.cday;
-    CAL.month = new Date(CAL.day.slice(0,7) + '-01T00:00:00');
-    paintCalendar();
-    $(`[data-cal-day="${CAL.day}"]`)?.focus({ preventScroll: true });
-  }
+  if (day) calSelectDay(day.dataset.cday);
+}
+
+function calSelectDay(ds) {
+  CAL.day = ds;
+  CAL.month = new Date(ds.slice(0,7) + '-01T00:00:00');
+  paintCalendar();
+  const button = $(`[data-cal-day="${ds}"]`);
+  button?.focus({preventScroll:true});
+  return button;
+}
+
+function calEntryWhen(it) {
+  if (it.time) return `<b>${esc(it.time)}${it.end ? '–'+esc(it.end) : ''}</b> `;
+  return it.endDate > it.date ? `<b>${esc(it.date.slice(5))} – ${esc(it.endDate.slice(5))}</b> ` : '';
 }
 
 function calDayList(ds) {
   const list = (window.__calItems || []).filter((x) => calContains(x,ds));
   const body = list.length
-    ? list.map((it) => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${it.time ? `<b>${esc(it.time)}</b> ` : ''}${esc(it.title)} <span class="badge">${esc(CAL_KIND[it.kind].label)}</span></span></button>`).join('')
+    ? list.map((it) => `<button type="button" class="crow" data-cit="${esc(it.id)}"><span class="cdot ${CAL_KIND[it.kind].cls}" aria-hidden="true"></span><span class="ct">${calEntryWhen(it)}${esc(it.title)} <span class="badge">${esc(CAL_KIND[it.kind].label)}</span></span></button>`).join('')
     : '<div class="empty">등록된 일정이 없습니다</div>';
   const d = openDrawer({ title: calDayLabel(ds), bodyHTML: body, width: 420, focus: true });
   d.addEventListener('click', (e) => {
@@ -480,9 +553,11 @@ function calIntegrationsDrawer() {
   const g = CAL.data?.google || {}, ms = CAL.data?.ms || {};
   const ico = window.UI_ICO || {};
   const calLoc = document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR';
+  const auth=isGoogleTokenError(g);
+  const warn=auth || g.error;
   const body = `
     <div class="rcard">
-      <div class="uh"><b>Microsoft Teams / Outlook (ICS)</b><span class="badge">${ms.connected ? `연결됨 · ${ms.count || 0}건` : '미연결'}</span></div>
+      <div class="uh"><b>Microsoft Teams / Outlook (ICS)</b><span class="badge${ms.error?' warn':''}">${ms.error?'동기화 실패':ms.connected ? `연결됨 · ${ms.count || 0}건` : '미연결'}</span></div>
       <div>읽기 전용 · Outlook의 일정을 Hub에 표시합니다.</div>
       <div class="empty" style="padding:0">${ms.connected ? `${esc(ms.label || 'Teams')} · 마지막 성공 ${ms.lastSync ? new Date(ms.lastSync).toLocaleString(calLoc) : '없음'}` : 'Outlook 웹의 공유 캘린더 ICS 링크를 연결해 Teams 일정을 함께 표시합니다 (읽기 전용).'}</div>
       <div class="row" style="margin-top:4px">
@@ -490,16 +565,16 @@ function calIntegrationsDrawer() {
       </div>
     </div>
     <div class="rcard">
-      <div class="uh"><b>Google 캘린더</b><span class="badge${isGoogleTokenError(g) ? ' warn' : ''}">${isGoogleTokenError(g) ? '재인증 필요' : g.connected ? '연결됨' : g.configured ? '인증 대기' : '미설정'}</span></div>
+      <div class="uh"><b>Google 캘린더</b><span class="badge${warn ? ' warn' : ''}">${auth ? '재인증 필요' : g.error ? '동기화 실패' : g.connected ? '연결됨' : g.configured ? '인증 대기' : '미설정'}</span></div>
       <div>기본 캘린더는 읽기 전용입니다. Hub 일정·마감·마일스톤은 Google의 Agent CLI Hub 캘린더에 추가·수정·삭제됩니다.</div>
-      <div class="empty" style="padding:0">${isGoogleTokenError(g) ? `토큰이 만료되거나 취소되었습니다. 다시 인증해 주세요.${g.lastSync ? ` · 마지막 성공 ${new Date(g.lastSync).toLocaleString(calLoc)}` : ""}${g.error ? ` (${esc(g.error)})` : ''}` : g.connected ? `${esc(g.account || '')} · 마지막 성공 ${g.lastSync ? new Date(g.lastSync).toLocaleString(calLoc) : '없음'}` : 'OAuth 클라이언트 설정 후 허브 일정과 Google 캘린더를 동기화합니다.'}</div>
+      <div class="empty" style="padding:0">${auth ? `Google 계정에 다시 로그인해 주세요.${g.lastSync ? ` · 마지막 성공 ${new Date(g.lastSync).toLocaleString(calLoc)}` : ""}` : g.connected ? `${esc(g.account || '')} · 마지막 성공 ${g.lastSync ? new Date(g.lastSync).toLocaleString(calLoc) : '없음'}` : 'OAuth 클라이언트 설정 후 허브 일정과 Google 캘린더를 동기화합니다.'}</div>
       <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
         ${!g.configured
           ? '<button data-ci="gsetup">연결 안내</button>'
           : !g.connected
             ? '<button class="primary" data-ci="gauth">구글 계정 연결</button>'
-            : isGoogleTokenError(g)
-              ? `<button class="primary" data-ci="gauth">구글 다시 인증</button><button data-ci="gsync">${ico.refresh || ''} 다시 시도</button>`
+            : auth
+              ? `<button class="primary" data-ci="gauth">구글 다시 인증</button>`
               : `<button data-ci="gsync">${ico.refresh || ''} 지금 동기화</button><button class="ghost" data-ci="gauth">다시 인증</button>`}
       </div>
     </div>`;
@@ -508,20 +583,9 @@ function calIntegrationsDrawer() {
     const ci = e.target.closest('[data-ci]')?.dataset.ci; if (!ci) return;
     if (ci === 'mssetup') { d.close(); return calMsSetup(); }
     if (ci === 'gsetup') { d.close(); return calGoogleSetup(); }
-    if (ci === 'mssync') {
-      const r = await api('/api/calendar/ms/sync', { method: 'POST', body: {} }).catch((er) => ({ error: er.message }));
-      toast(r.ok ? `Teams 동기화 완료 (${r.count}건)` : `실패: ${r.error}`, 6000);
-      d.close(); await loadCalendar(); return paintCalendar();
-    }
-    if (ci === 'gsync') {
-      const r = await api('/api/calendar/google/sync', { method: 'POST', body: {} }).catch((er) => ({ error: er.message }));
-      if (!r.ok && isGoogleTokenError(r)) {
-        d.close();
-        await startGoogleCalendarAuth('구글 토큰이 만료되어 재인증 창을 열었습니다. 인증을 완료해 주세요.');
-        await loadCalendar(); return paintCalendar();
-      }
-      toast(r.ok ? `구글 동기화 완료 (${r.primary}건)` : `실패: ${r.error}`, 6000);
-      d.close(); await loadCalendar(); return paintCalendar();
+    if (ci === 'gsync' || ci === 'mssync') {
+      d.close();
+      return calSyncAll(ci==='gsync'?'google':'ms');
     }
     if (ci === 'gauth') {
       d.close(); return void startGoogleCalendarAuth();

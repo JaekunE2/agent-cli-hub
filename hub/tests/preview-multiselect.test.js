@@ -25,6 +25,7 @@ test('preview multi-select and HTML save', { skip: !process.env.HUB_PLAYWRIGHT }
   await ui.evaluate(() => {
     window.$ = (s, host = document) => host.querySelector(s);
     window.esc = String;
+    window.confirmHubMessage = message => window.confirm(message);
     window.openDrawer = ({bodyHTML}) => {
       document.body.innerHTML = bodyHTML;
       return document.body;

@@ -214,7 +214,7 @@ function createSystemRoutes(hub) {
     }
     if (p === '/api/restart-guard') {
       if (hub.getPtyHostPid()) {
-        send(res, 200, { atRisk: [], terms: hub.terms.size, note: 'terminals live in the pty host and survive a server restart' });
+        send(res, 200, { ...require('./restart-guard')(hub), atRisk: [], terms: hub.terms.size, note: 'terminals live in the pty host and survive a server restart' });
         return true;
       }
       const table = await hub.procTable();
@@ -229,7 +229,9 @@ function createSystemRoutes(hub) {
         });
         if (inTerm) atRisk.push({ id: t.id, label: t.label, by: t.requester?.title || null });
       }
-      send(res, 200, { atRisk, terms: termPids.size, tableOk: !!table });
+      const guard = require('./restart-guard')(hub);
+      send(res,200,{...guard,atRisk,terms:termPids.size,tableOk:!!table,
+        safeToRestart:guard.safeToRestart && !atRisk.length && !termPids.size && !!table});
       return true;
     }
     if (p === '/api/admin/reload' && req.method === 'POST') {
@@ -297,6 +299,11 @@ function createSystemRoutes(hub) {
       return true;
     }
     if ((p === '/api/shutdown' || p === '/api/desktop/shutdown') && req.method === 'POST') {
+      const guard = require('./restart-guard')(hub);
+      if (!guard.safeToRestart || hub.stopping) {
+        send(res,409,{ok:false,error:'재시작 처리 중입니다.',...guard});
+        return true;
+      }
       if (p === '/api/desktop/shutdown') {
         const expectedPid = req.headers['x-ccd-desktop-pid'];
         if (!localDesktop(req) || expectedPid !== String(process.pid)) {
@@ -315,16 +322,21 @@ function createSystemRoutes(hub) {
           if (!Number.isSafeInteger(ptyPid) || ptyPid !== current.pid || ptyPid !== hub.getPtyHostPid()) {
             throw new Error('The verified PTY host changed. Retry after it reconnects.');
           }
+          const latest = require('./restart-guard')(hub);
+          if (!latest.safeToRestart) throw Error(latest.error);
+          hub.stopping = true;
           if (stopPty === true) {
             const result = await hub.ptyCall('/shutdown-if-idle', { expectedPid: ptyPid });
             if (!result.ok) throw new Error(result.error || 'The PTY host refused shutdown.');
           }
         } catch (error) {
+          hub.stopping = false;
           desktopStopping = false;
           send(res, 200, { ok: false, error: error.message });
           return true;
         }
       }
+      hub.stopping = true;
       hub.logServerLifecycle?.('shutdown-request', `route=${p}`);
       send(res, 200, { ok: true, terms: hub.terms.size });
       setTimeout(() => process.exit(0), 300);
@@ -1090,17 +1102,18 @@ function createSystemRoutes(hub) {
         const targetEmail = resSwap.account?.email || String(b.account || '').replace(/^agyswap:/i, '').trim();
         if (targetEmail) hub.agyQuota.noteAccount(targetEmail);
         hub.agyQuota.refresh({ force: true }).catch(() => {});
-        const restartedTerms = [];
+        const restartedTerms = [], skippedTerms = [];
         if (b.restartOpen && targetEmail) {
           const openAgy = [...hub.terms.values()].filter((tm) => tm.exited === null && hub.isAgyTerm(tm) && tm.account?.email?.toLowerCase() !== targetEmail.toLowerCase());
           for (const tm of openAgy) {
             const oldId = tm.id;
-            const sw = await hub.switchAccount({ termId: oldId, account: `agyswap:${targetEmail}`, skip: true, interrupt: true });
+            const sw = await hub.switchAccount({ termId: oldId, account: `agyswap:${targetEmail}`, skip: true }).catch(() => null);
             if (sw?.ok && sw.term) restartedTerms.push({ oldId, newId: sw.term.id, label: sw.term.title });
+            else skippedTerms.push({oldId, restoredId:sw?.restored ? sw.term.id : undefined});
           }
         }
         hub.overviewStale();
-        send(res, 200, { ...resSwap, restartedTerms });
+        send(res, 200, { ...resSwap, restartedTerms, skippedTerms });
       } catch (e) { send(res, 400, { error: `Antigravity 계정 전환 실패: ${e.message}` }); }
       return true;
     }

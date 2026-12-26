@@ -4,6 +4,19 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createSessionRoutes } = require('../routes-sessions');
 
+test('only CLI children carry a caller ID, including after their parent is gone', t => {
+  const fs = require('node:fs');
+  const baseDir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'hub-caller-'));
+  t.after(() => fs.rmSync(baseDir, {recursive:true, force:true}));
+  const hub = require('../term-manager').createTermManager({baseDir});
+  const info = meta => hub.termInfo({id:'3', exited:0, meta:{cmd:'claude', ...meta}});
+  assert.equal(info({}).calledByTermId, undefined);
+  const child = info({parentTermId:'2'});
+  assert.equal(child.calledByTermId, '2');
+  assert.equal(child.windowParent.termId, '2');
+  assert.equal(info({parentTermId:'2', windowParent:{termId:'2'}}).calledByTermId, undefined);
+});
+
 test('session windows include owned shells and linked native windows only', async () => {
   const root = { id: '1', pid: 101, exited: null, meta: { sid: 'parent-session' } };
   const other = { id: '2', pid: 102, exited: null, meta: { sid: 'other-session' } };

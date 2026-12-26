@@ -14,7 +14,7 @@ test('tool file buttons resolve repo-relative paths and only open unique name ma
   const notices = [];
   let files = [target];
   const ctx = vm.createContext({
-    viewGen: 1, URLSearchParams,
+    viewGen: 1, hubRelayPrefix: '', URLSearchParams,
     document: { addEventListener() {} },
     window: { addEventListener() {}, HUB_CODE: { open: item => opened.push([item.cwd, item.path]) } },
     toast: message => notices.push(message),

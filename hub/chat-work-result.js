@@ -5,12 +5,13 @@ const MAX_LINE = 512 * 1024;
 const TEST_COMMANDS = /^(?:npm (?:run )?test(?::[\w-]+)?|(?:pnpm|yarn|bun) test|node --test|(?:python(?:3)? -m )?pytest|npx playwright test|cargo test|go test|dotnet test)(?=\s|$)/i;
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
 
-function testCommand(cmd) {
+const {checkCall,checkTimes}=require('./check-metrics');
+function testCommand(cmd, at, cwd) {
   const shell = Array.isArray(cmd) && cmd.findIndex(arg => /^(?:-command|-c|\/c)$/i.test(arg));
   const command = (Array.isArray(cmd) ? cmd.slice(typeof shell === 'number' && shell >= 0 ? shell + 1 : 0).join(' ') : String(cmd || ''))
     .trim().replace(/^["'](.+)["']$/, '$1');
   if (/[;&|<>$`\r\n]/.test(command)) return '';
-  return command.match(TEST_COMMANDS)?.[0] || '';
+  return checkCall(command,command.match(TEST_COMMANDS)?.[0],at,cwd);
 }
 
 function workState() { return { calls: [], files: [], checks: [] }; }
@@ -73,7 +74,8 @@ function namedCheckEvidence(text, failed) {
   return { failureNames: names, ...(differences.length ? { assertions: Object.fromEntries(differences) } : {}) };
 }
 
-function addCheck(state, command, failed, output) {
+function addCheck(state, call, failed, output, end) {
+  const {command,checkKey}=call;
   const raw = Array.isArray(output) ? output.filter(part => part?.type === 'text').map(part => part.text).join('\n') : output;
   const text = typeof raw === 'string' ? raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') : '';
   const node = /^\s*(?:#|ℹ)\s+pass\s+(\d+)\s*$/im.exec(text);
@@ -81,12 +83,20 @@ function addCheck(state, command, failed, output) {
   const pytest = /^=+\s*(\d+) passed\b[^\n]*=+\s*$/im.exec(text);
   const count = failed ? null : Number((node || vitest || pytest)?.[1]) || null;
   const failure = /^\s*(?:#|ℹ)\s+fail\s+(\d+)\s*$/im.exec(text);
-  const duration = /^\s*(?:#|ℹ)\s+duration_ms\s+([\d.]+)\s*$/im.exec(text);
   const metrics = {
     ...(failed && node && failure && { passedCount:Number(node[1]), failedCount:Number(failure[1]) }),
-    ...(duration && Number.isFinite(+duration[1]) && { durationMs:Math.round(+duration[1]) }),
+    ...(checkKey && {checkKey}), ...checkTimes(call,end,text),
   };
-  if (state.checks.length < 12) state.checks.push({ command, failed, count, ...metrics, ...namedCheckEvidence(text, failed) });
+  const checks=state.checks;
+  checks.push({ command, failed, count, ...metrics, ...namedCheckEvidence(text, failed) });
+  if(checks.length>12){
+    // Keep unresolved failures visible, even across a long series of successful commands.
+    state.moreChecks=true;
+    const key=c=>c.checkKey||c.command;
+    const i=checks.findIndex((c,j)=>!c.failed || checks.some((later,k)=>k>j && key(later)===key(c)));
+    if(i<0)state.checkOverflow=true;
+    checks.splice(Math.max(0,i),1);
+  }
 }
 
 function remember(state, id, action) {
@@ -136,17 +146,26 @@ function codexEvidence(state, row, ref) {
   if (p.type === 'function_call' && /(?:^|__)exec_command$/.test(p.name || '')) {
     try {
       const args = JSON.parse(p.arguments);
-      const command = testCommand(args.cmd || args.command);
-      if (command) remember(state, p.call_id, { command });
+      const call = testCommand(args.cmd || args.command,row.timestamp,args.workdir || args.cwd);
+      if (call) remember(state, p.call_id, call);
     } catch {}
+  }
+  if (p.type === 'exec_command_begin' && p.call_id) {
+    const call=state.calls.find(c=>c.id===p.call_id && c.command);
+    const started=Date.parse(row.timestamp);
+    if (call && Number.isFinite(started)) call.started=started;
+    else if (!call) {
+      const began=testCommand(p.command,undefined,p.cwd);
+      if (began) remember(state,p.call_id,{...began,started});
+    }
   }
   if (p.type === 'exec_command_end' || p.type === 'function_call_output') {
     const call = take(state, p.call_id);
-    const command = call?.command || (p.type === 'exec_command_end' ? testCommand(p.command) : '');
+    const command = call?.command ? call : p.type === 'exec_command_end' && testCommand(p.command,undefined,p.cwd);
     if (!command) return;
     const output = p.output || p.aggregated_output || '';
     const status = p.exit_code ?? (/^Process exited with code (-?\d+)/m.exec(String(output))?.[1]);
-    if (status != null && /^\d+$/.test(String(status))) addCheck(state, command, Number(status) !== 0, output);
+    if (status != null && /^\d+$/.test(String(status))) addCheck(state, command, Number(status) !== 0, output, row.timestamp);
   }
 }
 
@@ -155,8 +174,8 @@ function claudeEvidence(state, row, ref) {
     if (block.type === 'tool_use') {
       if (FILE_TOOLS.has(block.name)) remember(state, block.id, { file: block.input?.file_path });
       if (block.name === 'Bash') {
-        const command = testCommand(block.input?.command);
-        if (command) remember(state, block.id, { command });
+        const call = testCommand(block.input?.command,row.timestamp);
+        if (call) remember(state, block.id, call);
       }
     } else if (block.type === 'tool_result') {
       const call = take(state, block.tool_use_id);
@@ -168,7 +187,7 @@ function claudeEvidence(state, row, ref) {
         addFile(state, call.file, { ...ref, id: block.tool_use_id, diff, stats:diff && editCounts(row,'claude',call.file,block.tool_use_id) });
       }
       if (call.command && !result.interrupted && !result.backgroundTaskId && !result.task_id) {
-        addCheck(state, call.command, !!block.is_error, result.stdout || block.content);
+        addCheck(state, call, !!block.is_error, result.stdout || block.content,row.timestamp);
       }
     }
   }
@@ -180,7 +199,7 @@ function agyEvidence(state, row, ref) {
   if (row.type === 'SYSTEM_MESSAGE' && row.source === 'SYSTEM' && task) {
     const call = take(state, task);
     const status = /^Command exited with code (-?\d+)\./m.exec(output);
-    if (call && status) addCheck(state, call.command, Number(status[1]) !== 0, output);
+    if (call && status) addCheck(state, call, Number(status[1]) !== 0, output,row.created_at);
     return false;
   }
   if (!Number.isSafeInteger(row.step_index) || row.source !== 'MODEL') return false;
@@ -193,15 +212,16 @@ function agyEvidence(state, row, ref) {
       if (name === 'edit_file' || name === 'write_file') remember(state, id, { ...context, file: args.Path });
       if (name === 'finish') remember(state, id, context);
       if (name === 'run_command') {
-        const command = testCommand(args.CommandLine);
-        if (command) remember(state, id, { ...context, command });
+        const call = testCommand(args.CommandLine,row.created_at,args.Cwd);
+        if (call) remember(state, id, { ...context, ...call });
       }
     });
   }
   if (row.type !== 'GENERIC') return false;
   if (row.status === 'RUNNING' && task) {
     const call = take(state, row.step_index);
-    if (call?.command) remember(state, task, { command: call.command });
+    if (call?.command) remember(state, task, { command:call.command,checkKey:call.checkKey,
+      requested:call.requested,started:Date.parse(row.created_at) });
     return false;
   }
   if (row.status !== 'DONE') return false;
@@ -210,7 +230,7 @@ function agyEvidence(state, row, ref) {
   if (call.name === 'finish') return true;
   if (call.command) {
     const status = /^Command exited with code (-?\d+)\./m.exec(output);
-    if (status) addCheck(state, call.command, Number(status[1]) !== 0, output);
+    if (status) addCheck(state, call, Number(status[1]) !== 0, output,row.created_at);
   }
   if (call.file) {
     const start = /^Made \d+ replacements? in .* starting at line (\d+) /m.exec(output);
@@ -225,7 +245,7 @@ function agyEvidence(state, row, ref) {
 function finishWork(state, id) {
   if (!state?.files.length && !state?.checks.length) return null;
   return { id: String(id), files: state.files.map(file => ({ ...file, refs: file.refs.slice() })),
-    ...(state.plan && {plan:state.plan}), checks: state.checks.slice(), moreFiles: !!state.moreFiles };
+    ...(state.plan && {plan:state.plan}), checks: state.checks.slice(), ...(state.moreChecks && {moreChecks:true}), moreFiles: !!state.moreFiles };
 }
 
-module.exports = { MAX_LINE, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork };
+module.exports = { MAX_LINE, testCommand, workState, codexEvidence, claudeEvidence, agyEvidence, finishWork };

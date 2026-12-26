@@ -1,9 +1,66 @@
 // Mobile web plugin UI: registers the service worker (HTTPS only), handles things shared to the installed hub
 // (?open=share), and lets the phone pick what to do with them.
 'use strict';
+function watchHubPush(flag,push,opted,invalidate) {
+  let pending,wake=false;
+  function verify(changed=false) {
+    if (pending && !changed) { wake=true; return; }
+    wake=false;
+    pending=null;
+    // Invalidate before checking. An older failed read must not undo a newer opt-in.
+    invalidate();
+    if (!push.refresh && (!opted() || !isSecureContext || !navigator.serviceWorker ||
+        window.Notification?.permission!=='granted' || desktopInvoke)) return;
+    const task=pending=push.refresh ? push.refresh(!changed) : push.load(!changed);
+    task.catch(()=>{}).finally(()=>{
+      if (pending!==task) return;
+      pending=null;
+      // Online may arrive before the offline request fails.
+      if (wake && opted() && !push.enabled()) verify();
+    });
+  }
+  window.addEventListener('storage',e=>{ if (e.key===flag || e.key===null) verify(true); });
+  // A reload can start on the navigation fallback while the push worker installs.
+  const sw=navigator.serviceWorker;
+  let previous=sw?.controller?.scriptURL;
+  sw?.addEventListener('controllerchange',()=>{
+    const current=sw.controller?.scriptURL;
+    if (previous && previous!==current) verify();
+    previous=current;
+  });
+  window.addEventListener('online',()=>verify());
+  window.addEventListener('pageshow',e=>{ if (e.persisted) verify(); });
+  verify();
+}
+
+async function hubPushWorker(signal) {
+  const reg=await hubNotificationWorker(signal);
+  const route=hubRelayPrefix ? hubRelayPrefix+'/sw.js' : '/plugins/mobile-web/sw.js';
+  if (!reg.active || new URL(reg.active.scriptURL).pathname!==route) throw Error('worker');
+  return reg;
+}
+
+let relayNotificationWorker;
+function hubNotificationWorker(signal=AbortSignal.timeout(9000)) {
+  return Promise.race([connectNotificationWorker(),new Promise((_,reject) =>
+    signal.addEventListener('abort',()=>reject(Error('worker')),{once:true}))]);
+}
+async function connectNotificationWorker() {
+  const scope = hubRelayPrefix + '/';
+  if (hubRelayPrefix) {
+    if (!/^\/h\/[a-z0-9-]{4,40}\/$/i.test(scope) || location.pathname !== scope) throw Error('worker');
+    relayNotificationWorker ||= navigator.serviceWorker.register(scope + 'sw.js', {scope, updateViaCache:'none'})
+      .catch(() => { relayNotificationWorker = null; throw Error('worker'); });
+    await relayNotificationWorker;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  if (reg.scope !== location.origin + scope) throw Error('worker');
+  return reg;
+}
+
 (function registerSw() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return; // plain http (e.g. a Tailscale IP): no SW, no share target
-  // app-core registers the shared worker once for the entire Hub.
+  // Direct connections share app-core's worker. Relay registration is on demand.
   navigator.serviceWorker.addEventListener('message', async e => {
     if (e.data?.type !== 'hub-push-open' || e.source !== navigator.serviceWorker.controller) return;
     const match = /^(term|structured|gemini|recent):([\w.-]{1,200})$/.exec(e.data.target);
@@ -19,7 +76,7 @@
   if (typeof N !== 'function') return;
   function HubNotification(title, opts = {}) {
     try { return new N(title, opts); } catch {
-      navigator.serviceWorker.ready.then((r) => r.showNotification(title, { ...opts, data: opts.data || { url: location.pathname + location.search + location.hash } })).catch(() => {});
+      hubNotificationWorker().then((r) => r.showNotification(title, { ...opts, data: opts.data || { url: location.pathname + location.search + location.hash } })).catch(() => {});
       return { close() {}, addEventListener() {}, set onclick(_) {} };
     }
   }

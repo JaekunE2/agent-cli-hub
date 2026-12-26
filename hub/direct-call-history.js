@@ -62,16 +62,34 @@ function createDirectCallHistory(baseDir, jobs) {
     }
     return [...entries.values()].sort((a, b) => a.ts - b.ts);
   }
-  function update(keys, seen) {
+  // Running replies only append. Keep offsets, never message bodies, for recent readers.
+  const cursors = new Map();
+  function update(keys, seen, delta = false) {
     const states = keys.map(key => {
       const st = fs.statSync(file(key), { throwIfNoEntry: false });
       return st ? `${st.ino}:${st.mtimeMs}:${st.size}` : '-';
     });
-    for (const job of jobs().values()) {
-      if (job.status === 'running' && keys.includes(job.historyKey)) states.push(`${job.id}:${job.reply.length}`);
+    const live = [...jobs().values()].filter(job => job.status === 'running' && keys.includes(job.historyKey));
+    const scope = JSON.stringify([keys, states, live.map(job => job.id)]);
+    const sizes = live.map(job => Math.min(job.reply.length, 150000));
+    const directRev = crypto.createHash('sha256').update(scope).update(JSON.stringify(sizes)).digest('base64url').slice(0, 16);
+    if (directRev === seen) return { directRev };
+    if (delta && live.length) {
+      const prior = cursors.get(seen);
+      cursors.delete(directRev);
+      cursors.set(directRev, { scope, sizes });
+      if (cursors.size > 48) cursors.delete(cursors.keys().next().value);
+      // Changed membership, completed jobs and evicted cursors all need a fresh list.
+      if (prior?.scope === scope && sizes.every((size, i) => size >= prior.sizes[i])) {
+        const parts = [];
+        live.forEach((job, i) => {
+          const offset = prior.sizes[i];
+          if (sizes[i] > offset) parts.push({ jobId: job.id, offset, text: job.reply.slice(offset, sizes[i]) });
+        });
+        return { directRev, directDelta: { base: seen, parts } };
+      }
     }
-    const directRev = crypto.createHash('sha256').update(states.join('|')).digest('base64url').slice(0, 16);
-    return directRev === seen ? { directRev } : { directRev, directCalls: list(keys) };
+    return { directRev, directCalls: list(keys) };
   }
   return { save, remove, list, update, importLegacy };
 }

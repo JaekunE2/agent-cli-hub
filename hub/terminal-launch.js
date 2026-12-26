@@ -11,7 +11,7 @@ function signature(input) {
 
 module.exports=function launches(hub) {
   const once=terminalReceipts(hub.baseDir,true);
-  return async function launch(input,start,local) {
+  return async function launch(input,start,local,poll=false) {
     if(input.admin)
       return [400,{error:'이 실행 방식에서는 생성 기록을 사용할 수 없습니다.'}];
     const stamp=signature({local:!!local,input});
@@ -22,7 +22,7 @@ module.exports=function launches(hub) {
       if(code!==200 || !out?.id)return [code,out];
       const context=out.recovered && out.submittedText?.match(/[\\/](branch-[\w-]+\.md)"/)?.[1];
       return [code,{...out,ok:true,...(context && {context})}];
-    }:null);
+    }:null,'',poll && !start);
     if(!data.replayed && !['DELIVERY_UNKNOWN','DELIVERY_MISSING'].includes(data.code))return [status,data];
     // A live PTY alone does not prove that Codex received the recovery prompt.
     if(!data.replayed && (input.recoverMissingSource || input.recoverFollowUp))return [status,data];
@@ -39,6 +39,7 @@ module.exports=function launches(hub) {
           require('node:path').join(hub.baseDir,'data','project-prompts',data.context),input.recoverFollowUp)
       : undefined;
     return [200,{...hub.termInfo(term),ok:true,replayed:true,existing:true,
+      ...(data.isolatedBranch && {isolatedBranch:data.isolatedBranch}),
       ...(data.recovered && {recovered:true,submittedText}),...(folders && {folders})}];
   };
 };

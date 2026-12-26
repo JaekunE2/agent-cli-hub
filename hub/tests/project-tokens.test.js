@@ -101,3 +101,10 @@ test('project token ledger accumulates tokens across switched CLIs without dropp
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('cost excludes unknown rates and reports tokens without a price',()=>{
+  const {projectEstimate}=require('../session-cost');
+  const scope={total:{total:1100},byAgent:{codex:{input:700,output:100},other:{input:200}}};
+  assert.deepEqual(projectEstimate(scope),{estimateUsd:.00275,unpricedTokens:300});
+  assert.deepEqual(projectEstimate({total:{total:50},byAgent:{codex:{total:50}}}),{unpricedTokens:50});
+});

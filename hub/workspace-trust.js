@@ -47,8 +47,9 @@ function changeTrust(state, method, id, input, inspector) {
   return method === 'POST' ? { item: folderRow(item), revision: state.trustRevision } : registry(state);
 }
 
-function trustSummary(state, inspector, primary, refs) {
-  const rules = new Map(state.trustedFolders.map((row) => [row.binding.key, row]));
+const trustRules = (state) => new Map(state.trustedFolders.map((row) => [row.binding.key, row]));
+
+function trustSummary(state, inspector, primary, refs, rules = trustRules(state)) {
   const fold = process.platform === 'win32' ? (dir) => dir.toLowerCase() : (dir) => dir;
   function classify(binding) {
     const actual = inspector.current(binding);
@@ -73,4 +74,4 @@ function trustSummary(state, inspector, primary, refs) {
   return { state: overall, primary: main, refs: references };
 }
 
-module.exports = { registry, changeTrust, checkRevision, trustSummary };
+module.exports = { registry, changeTrust, checkRevision, trustRules, trustSummary };

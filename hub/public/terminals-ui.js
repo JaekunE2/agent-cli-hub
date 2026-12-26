@@ -11,6 +11,27 @@ function applyTerminalFont(term, refit) {
 }
 
 let xtermMeasureCtx = null;
+// Update existing terminals in place without reconnecting to the session.
+const themedTerminals = new Set();
+function terminalTheme() {
+  const data = document.documentElement.dataset;
+  if (data.theme !== 'matrix') return {background:'#0e0e11'};
+  const css = getComputedStyle(document.documentElement);
+  const read = key => css.getPropertyValue(key).trim();
+  return {
+    background: read('--screen'),
+    foreground: read('--screen-text'), cursor: read('--screen-text'),
+    selectionBackground: '#26514f'
+  };
+}
+window.hubRefreshTermTheme = () => {
+  if (!themedTerminals.size) return;
+  const theme = terminalTheme();
+  for (const term of themedTerminals) {
+    if (term.options.theme?.background !== theme.background) term.options.theme = theme;
+  }
+};
+
 // Replace xterm DomRenderer's offsetWidth-based WidthCache._measure with Canvas 2D measureText
 // to prevent per-glyph full-page forced reflows in split/docked layouts.
 function patchXtermWidthCache(term) {
@@ -39,77 +60,133 @@ function patchXtermWidthCache(term) {
   } catch {}
 }
 
-// Read-only mirror: the xterm keeps the pty's exact cols/rows and is scaled down
-// with CSS to fit the card, so full-screen TUIs like claude lay out correctly.
+// Desktop keeps the PTY's exact layout. Mobile prefers text from the Hub's existing
+// terminal emulator and only creates a local renderer when an older Hub sends raw data.
 function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   if (!host) return;
-  const term = new Terminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
-    scrollback: 0, fontFamily: terminalFallbackFont, theme: { background: '#0e0e11' } });
   const inner = $('.mini-in', host);
   inner.setAttribute('translate', 'no');
   inner.classList.add('notranslate');
-  term.open(inner);
-  patchXtermWidthCache(term);
-  const url = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${t.id}&preview=1`);
-  const m = { id:String(t.id), term, host, attempts:0 };
   const output = host.parentElement?.querySelector('.mini-output');
-  const refresh = output ? () => {
-    if (m.paint || !output.isConnected || !output.getClientRects().length) return;
+  const compact = output && hubNarrow.matches;
+  const params = new URLSearchParams({id:t.id, preview:'1'});
+  if (compact) params.set('text', '1');
+  if (t.startedAt) params.set('start', t.startedAt);
+  if (t.pid) params.set('pid', t.pid);
+  const url = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?${params}`);
+  const m = {id:String(t.id), host, attempts:0};
+  const refresh = compact ? () => {
+    if (m.paint || m.disposed || !output.isConnected) return;
     m.paint = requestAnimationFrame(() => {
       m.paint = 0;
-      if (!output.isConnected || !term.element) return;
-      const active = term.buffer.active, lines = [];
+      if (m.disposed || !output.isConnected || !m.term?.element) return;
+      const active = m.term.buffer.active, lines = [];
       for (let i = 0; i < active.length; ++i) lines.push(active.getLine(i)?.translateToString(true) || '');
-      setMiniOutput(output, lines.join('\n').trimEnd());
+      setMiniOutput(output, visibleChatReports(lines.join('\n').trimEnd(), true));
     });
   } : undefined;
-  m.refresh = refresh;
-  const connectMini = () => {
-    if (m.disposed || !inner.isConnected) return;
-    const ws = m.ws = new WebSocket(url);
-    let initial = true;
-    ws.onclose = () => {
-      if (m.disposed || m.exited || !inner.isConnected) return;
-      m.retry = setTimeout(connectMini, Math.min(15000,1000 * 2 ** Math.min(m.attempts++,4)));
+  function renderer() {
+    if (m.term) return m.term;
+    const term = new Terminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
+      scrollback: 0, fontFamily: terminalFallbackFont, theme: terminalTheme() });
+    m.term = term;
+    m.refresh = refresh;
+    term.open(inner);
+    patchXtermWidthCache(term);
+    themedTerminals.add(term);
+    requestAnimationFrame(() => fitMini(m));
+    applyTerminalFont(term, () => fitMini(m));
+    return term;
+  }
+  function retry() {
+    if (m.disposed || m.exited || !inner.isConnected) return;
+    if (compact && !output._screen) {
+      output._screen = null;
+      output.lastElementChild.textContent = '다시 연결 중…';
+    }
+    m.retry = setTimeout(connectMini, Math.min(15000,1000 * 2 ** Math.min(m.attempts++,4)));
+  }
+  function connectMini() {
+    if (m.disposed || !inner.isConnected || document.hidden) return;
+    let ws;
+    try { ws = m.ws = new WebSocket(url); }
+    catch { retry(); return; }
+    let initial = true, last = '';
+    const stalled = () => {
+      if (m.disposed || m.ws !== ws) return;
+      clearTimeout(m.deadline);
+      ws.onclose = ws.onmessage = null;
+      try { ws.close(); } catch {}
+      retry();
     };
-    ws.onmessage = (ev) => {
+    m.deadline = setTimeout(stalled, window.HUB_RELAY ? 8000 : 5000);
+    ws.onclose = event => {
       if (m.disposed || ws !== m.ws) return;
-      const msg = JSON.parse(ev.data);
+      clearTimeout(m.deadline);
+      if (event.code === 4009) {
+        if (compact) setMiniOutput(output, '');
+        else m.term?.reset();
+        if (track) void refreshOverview();
+        else void window.ACH_DOCK?.refreshWindows();
+        return;
+      }
+      retry();
+    };
+    ws.onmessage = ev => {
+      if (m.disposed || ws !== m.ws) return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { stalled(); return; }
+      if (msg?.type === 'preview' && compact) {
+        if (typeof msg.text !== 'string') return stalled();
+        clearTimeout(m.deadline);
+        m.attempts = 0;
+        if (msg.from == null) last = msg.text;
+        else {
+          if (initial || !(msg.from >= 0 && msg.from <= msg.to && msg.to <= last.length)) return stalled();
+          last = last.slice(0, msg.from) + msg.text + last.slice(msg.to);
+        }
+        initial = false;
+        m.exited = msg.exited != null;
+        const exit = m.exited ? `\n[프로세스 종료: ${msg.exited}]` : '';
+        setMiniOutput(output, visibleChatReports(last + exit, true));
+        return;
+      }
+      if (!['data','resize','exit'].includes(msg?.type)) return;
+      const term = renderer();
       if (msg.type === 'data') {
+        clearTimeout(m.deadline);
         if (initial && m.attempts) term.write('\x1bc');
         initial = false;
         m.attempts = 0;
         term.write(msg.data, refresh);
       }
-      if (msg.type === 'exit') m.exited = true;
       if (msg.type === 'resize') { term.resize(msg.cols, msg.rows); requestAnimationFrame(() => fitMini(m)); }
-      if (msg.type === 'exit') term.write(`\r\n\x1b[90m[프로세스 종료: ${msg.code}]\x1b[0m`, refresh);
+      if (msg.type === 'exit') {
+        clearTimeout(m.deadline);
+        m.exited = true;
+        term.write(`\r\n\x1b[90m[프로세스 종료: ${msg.code}]\x1b[0m`, refresh);
+      }
     };
-  };
+  }
+  if (!compact) renderer();
   connectMini();
   if (track) minis.push(m);
-  requestAnimationFrame(() => fitMini(m));
-  applyTerminalFont(term, () => fitMini(m));
   return m;
 }
 function unmountMini(m) {
   m.disposed = true;
   clearTimeout(m.retry);
+  clearTimeout(m.deadline);
   if (m.paint) cancelAnimationFrame(m.paint);
-  try { m.ws.close(); } catch {}
-  try { m.term.dispose(); } catch {}
+  try { m.ws?.close(); } catch {}
+  themedTerminals.delete(m.term);
+  try { m.term?.dispose(); } catch {}
   const inner = $('.mini-in', m.host); if (inner) inner.replaceChildren();
   const index = minis.indexOf(m);
   if (index >= 0) minis.splice(index, 1);
 }
-let miniObserver = null;
-// back to a visible home page: re-mount the cards that are on screen
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !['home', 'terms', 'projects'].includes(state.sel.kind) || !miniObserver) return;
-  for (const h of document.querySelectorAll('.mini')) { miniObserver.unobserve(h); miniObserver.observe(h); }
-});
 function fitMini(m) {
-  if (!m.host.isConnected) return;
+  if (m.disposed || !m.term || !m.host.isConnected) return;
   m.refresh?.();
   const inner = $('.mini-in', m.host);
   const el = $('.xterm-screen', inner) || inner;
@@ -126,32 +203,42 @@ function fitMini(m) {
 }
 
 function paintScreen(el, r, maxLines) {
-  if (!r.ok) { el.textContent = '읽기 실패: ' + (r.error || ''); return; }
   if (selectionIn(el)) return; // repainting would drop the user's selection
-  let lines = r.lines;
-  while (lines.length && !lines[lines.length - 1]) lines = lines.slice(0, -1);
-  if (maxLines) lines = lines.slice(-maxLines);
-  const atBottom = ChatFeed.atEnd(el);
-  const txt = lines.join('\n');
-  const terms = el.id === 'scr' ? termsOf(state.sel.hl) : [];
-  if (el.dataset.txt !== txt) {
-    el.dataset.txt = txt;
-    const line = el.id === 'scr' && state.sel.fromSearch && Number(state.sel.line);
-    const screen = Number.isInteger(line) && state.search.result?.screens?.find(c => String(c.id) === String(state.sel.id));
-    const chosen = screen?.hits?.find(h => h.line === line)?.text;
-    const selected = chosen ? lines.reduce((best, value, i) => value.trim().startsWith(chosen)
-      && (best < 0 || Math.abs(i - line) < Math.abs(best - line)) ? i : best, -1) : -1;
-    if (selected >= 0) {
-      el.innerHTML = lines.map((value,i) => i === selected ? `<span data-console-match>${hl(value, terms)}</span>` : hl(value, terms)).join('\n');
-    } else if (terms.length) el.innerHTML = hl(txt, terms); else el.textContent = txt;
-    const match = selected >= 0 && $('[data-console-match]', el);
-    if (chosen && !match && !el.dataset.painted) toast('검색한 출력이 변경되었거나 화면을 벗어났습니다.');
-    const marks = terms.length && !el.dataset.painted ? el.querySelectorAll('mark') : [];
-    if (match && !el.dataset.painted) el.scrollTop = match.offsetTop - el.clientHeight / 2;
-    else if (marks.length && !chosen) el.scrollTop = marks[marks.length - 1].offsetTop - el.clientHeight / 2;
-    else if (atBottom || !el.dataset.painted) el.scrollTop = el.scrollHeight;
+  if (!r?.ok || !Array.isArray(r.lines)) {
+    const message = '읽기 실패: ' + (r?.error || '');
+    if (el.dataset.txt != null) delete el.dataset.txt;
+    if (el.textContent !== message) el.textContent = message;
+    return;
   }
-  el.dataset.painted = '1';
+  let lines = r.lines;
+  let end = lines.length;
+  while (end && !lines[end - 1]) end--;
+  if (end < lines.length) lines = lines.slice(0, end);
+  let txt = lines.join('\n');
+  if (maxLines) {
+    // Filter before trimming the card so a wrapped report cannot leave its tail behind.
+    txt = visibleChatReports(txt, true);
+    if (end > maxLines) txt = txt.split('\n').slice(-maxLines).join('\n');
+  }
+  if (el.dataset.txt === txt) return;
+  const atBottom = ChatFeed.atEnd(el);
+  const terms = el.id === 'scr' ? termsOf(state.sel.hl) : [];
+  el.dataset.txt = txt;
+  const line = el.id === 'scr' && state.sel.fromSearch && Number(state.sel.line);
+  const screen = Number.isInteger(line) && state.search.result?.screens?.find(c => String(c.id) === String(state.sel.id));
+  const chosen = screen?.hits?.find(h => h.line === line)?.text;
+  const selected = chosen ? lines.reduce((best, value, i) => value.trim().startsWith(chosen)
+    && (best < 0 || Math.abs(i - line) < Math.abs(best - line)) ? i : best, -1) : -1;
+  if (selected >= 0) {
+    el.innerHTML = lines.map((value,i) => i === selected ? `<span data-console-match>${hl(value, terms)}</span>` : hl(value, terms)).join('\n');
+  } else if (terms.length) el.innerHTML = hl(txt, terms); else el.textContent = txt;
+  const match = selected >= 0 && $('[data-console-match]', el);
+  if (chosen && !match && !el.dataset.painted) toast('검색한 출력이 변경되었거나 화면을 벗어났습니다.');
+  const marks = terms.length && !el.dataset.painted ? el.querySelectorAll('mark') : [];
+  if (match && !el.dataset.painted) el.scrollTop = match.offsetTop - el.clientHeight / 2;
+  else if (marks.length && !chosen) el.scrollTop = marks[marks.length - 1].offsetTop - el.clientHeight / 2;
+  else if (atBottom || !el.dataset.painted) el.scrollTop = el.scrollHeight;
+  if (!el.dataset.painted) el.dataset.painted = '1';
 }
 
 
@@ -207,9 +294,43 @@ function bindTerminalBar(root, reveal) {
   label();
 }
 
+// Chat and its split terminal can request the same snapshot. Share only an
+// in-flight read for this view, never the search context or any sends.
+const consoleFrames = new Map();
+async function readConsoleFrame(pid, signal, search = false) {
+  signal.throwIfAborted();
+  const path = '/api/console/read?pid=' + encodeURIComponent(pid) + (search ? '&context=search' : '');
+  const key = viewGen + path;
+  let frame = consoleFrames.get(key);
+  if (!frame) {
+    const controller = new AbortController();
+    const task = api(path, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) });
+    frame = { task, controller, users: 0 };
+    consoleFrames.set(key, frame);
+  }
+  const remove = () => { if (consoleFrames.get(key) === frame) consoleFrames.delete(key); };
+  const release = () => {
+    if (--frame.users) return;
+    remove();
+    frame.controller.abort();
+  };
+  frame.users++;
+  signal.addEventListener('abort', release, { once: true });
+  try {
+    const result = await frame.task;
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', release);
+    remove();
+  }
+}
+
 function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null }) {
   if (!hostEl) return;
-  link ||= { ready:false, canSend:()=>link.ready && gen === viewGen, update:ok=>{ link.ready = !!ok; } };
+  const linked = !!link;
+  const address = link?.address || consoleAddress(pid, s?.sessionId);
+  link ||= { ready:false, canSend:()=>link.ready && gen === viewGen && consoleAddressCurrent(address), update:ok=>{ link.ready = !!ok; } };
   const keysOpen = getTuiKeysOpen();
   hostEl.innerHTML = `<div class="full">
     <div class="scr-wrap"><pre class="screen notranslate" id="scr" translate="no">불러오는 중…</pre><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnConFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
@@ -248,11 +369,14 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
   let unread = 0;
   const syncConBottom = () => {
     if (!conFloatBtn || !scrEl) return;
-    conFloatBtn.hidden = ChatFeed.atEnd(scrEl);
-    if (conFloatBtn.hidden) unread=0;
+    const bottom = ChatFeed.atEnd(scrEl);
+    if (conFloatBtn.hidden !== bottom) conFloatBtn.hidden = bottom;
+    if (bottom) unread=0;
     const label = unread ? `새 출력 ${unread}건` : '최하단';
-    $('span:last-child',conFloatBtn).textContent = label;
-    conFloatBtn.setAttribute('aria-label',label);
+    if (conFloatBtn.getAttribute('aria-label') !== label) {
+      $('span:last-child',conFloatBtn).textContent = label;
+      conFloatBtn.setAttribute('aria-label',label);
+    }
   };
   const scrollConBottom = () => {
     if (!scrEl) return;
@@ -262,41 +386,80 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
   if (scrEl) scrEl.addEventListener('scroll', syncConBottom, { passive: true });
   if ($('#btnConBottom', fullEl)) $('#btnConBottom', fullEl).onclick = scrollConBottom;
   if (conFloatBtn) conFloatBtn.onclick = scrollConBottom;
-  let reading = false, sending = false;
+  const reads = scrEl._consoleReads = new AbortController();
+  let reading, timer, mode = '', sending = false, refreshPending = false;
   const syncInput = () => {
-    const ready = link.canSend();
-    inp.readOnly = !ready;
-    $('#btnSend',fullEl).disabled = sending || !ready;
-    fullEl.querySelectorAll('[data-key]').forEach(key => { key.disabled = !ready; });
+    const locked = !link.canSend();
+    const button = $('#btnSend', fullEl);
+    if (button.disabled !== (sending || locked)) button.disabled = sending || locked;
+    if (inp.readOnly === locked) return;
+    inp.readOnly = locked;
+    fullEl.querySelectorAll('[data-key]').forEach(key => { key.disabled = locked; });
   };
   syncInput();
-  const tick = async () => {
-    if (reading || gen !== viewGen || !hostEl.isConnected) return;
-    reading = true;
-    const r = await api(`/api/console/read?pid=${pid}${state.sel.fromSearch ? '&context=search' : ''}`,
-      { signal: AbortSignal.timeout(5000) }).catch(e => ({ error:e.message }));
-    reading = false;
-    if (gen !== viewGen || !hostEl.isConnected) return;
-    const previous = scrEl.dataset.txt;
-    link.update(r.ok && Array.isArray(r.lines), r.error);
+  const current = () => gen === viewGen && fullEl.isConnected && !reads.signal.aborted;
+  const schedule = delay => {
+    clearTimeout(timer);
+    if (mode) timer = setTimeout(tick, delay);
+  };
+  const refreshAfterSend = () => {
+    if (!current() || mode !== 'screen') return;
+    if (reading) refreshPending = true;
+    else schedule(150);
+  };
+  const applyFrame = r => {
+    link.update(r?.ok && Array.isArray(r.lines), r?.error);
     syncInput();
-    if (link.ready) paintScreen(scrEl,r);
-    else if (previous == null) scrEl.textContent = r.error || '외부 창을 확인할 수 없습니다. 대화 기록은 계속 볼 수 있습니다.';
-    if (previous && link.ready && previous !== scrEl.dataset.txt) unread++;
-    syncConBottom();
-    clearTimeout(viewTimer);
-    viewTimer = setTimeout(tick, link.ready ? 1000 : 3000);
+    if (mode === 'screen') {
+      const previous = scrEl.dataset.txt;
+      if (link.ready) paintScreen(scrEl,r);
+      else if (previous == null) {
+        const error = r?.error || '외부 창을 확인할 수 없습니다. 대화 기록은 계속 볼 수 있습니다.';
+        if (scrEl.textContent !== error) scrEl.textContent = error;
+      }
+      if (previous && link.ready && previous !== scrEl.dataset.txt) unread++;
+      syncConBottom();
+    }
+    // Chat supplies live frames. Keep a fallback only for a stalled transcript or a failed read.
+    schedule(refreshPending ? 150 : !link.ready ? 3000 : mode === 'chat' ? 15000 : 1000);
+    refreshPending = false;
+  };
+  const tick = async () => {
+    if (reading || !mode || !current() || document.hidden) return;
+    const request = reading = new AbortController();
+    const r = await readConsoleFrame(pid, request.signal, mode === 'screen' && state.sel.fromSearch).catch(e => ({ error:e.message }));
+    if (reading !== request) return;
+    reading = null;
+    if (current() && !document.hidden) applyFrame(r);
+  };
+  const stop = () => {
+    clearTimeout(timer);
+    reading?.abort();
+    reading = null;
+    refreshPending = false;
+    mode = '';
+  };
+  const syncViewer = () => {
+    const next = document.hidden || !current() ? '' : fullEl.offsetParent !== null ? 'screen' : linked && chatHost ? 'chat' : '';
+    if (mode === next) return;
+    const resume = !mode;
+    stop();
+    mode = next;
+    if (!mode) return;
+    if (resume && link.ready) { link.update(false); syncInput(); }
+    if (mode === 'chat' && link.ready) schedule(15000);
+    else void tick();
   };
   const sendKey = async (k) => {
     try {
       if (!link.canSend()) return;
-      await sendTerminalAction('/api/console/send', { pid, keys: [k] });
-      if (fullEl.isConnected) setTimeout(tick, 150);
+      await sendTerminalAction('/api/console/send', { ...address, keys: [k] });
+      refreshAfterSend();
     } catch (error) { toast(error.message, 5000, 'danger'); }
   };
   const cAttCtl = createAttachmentStrip($('#cAttStrip', fullEl), s?.cwd);
   const sendText = async () => {
-    if (cAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+    if (!cAttCtl.readyToSend()) return;
     const button = $('#btnSend', fullEl);
     if (button.disabled || !link.canSend()) return;
     sending = true;
@@ -306,11 +469,11 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
     button.disabled = true;
     button.textContent = '전송 중…';
     try {
-      await sendTerminalAction('/api/console/send', text ? { pid, text, submit: true } : { pid, keys: ['enter'] });
+      await sendTerminalAction('/api/console/send', text ? { ...address, text, submit: true } : { ...address, keys: ['enter'] });
       cAttCtl.discard(files);
       if (inp.value === raw) { inp.value = ''; fitInp(); }
       inpHist?.sent(raw, { preserveNewerDraft: true });
-      if (fullEl.isConnected) setTimeout(tick, 150);
+      refreshAfterSend();
     } catch (error) { toast(error.message, 5000, 'danger'); }
     finally { sending = false; syncInput(); button.textContent = '터미널 전송'; }
   };
@@ -332,7 +495,13 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
     const k = e.target.closest('[data-key]')?.dataset.key;
     if (k && (k!=='ctrl+c' || await confirmHubMessage('현재 터미널 작업을 중단할까요?'))) sendKey(k);
   };
-  tick();
+  reads.signal.addEventListener('abort', stop, {once:true});
+  document.addEventListener('visibilitychange', syncViewer, {signal:reads.signal});
+  const useChatFrame = (id, frame) => {
+    if (mode === 'chat' && Number(id) === pid && !reading && current() && !document.hidden) applyFrame(frame);
+  };
+  if (linked && chatHost) chatHost._consoleFrame = useChatFrame;
+  syncViewer();
   const addPath = (txt) => { setConsoleInput(true); inp.value += (inp.value && !inp.value.endsWith(' ') ? ' ' : '') + txt; fitInp(); inp.focus(); };
   bindTerminalBar(fullEl,()=>setConsoleInput(true));
   $('#tArt',fullEl).onclick=()=>pickArtifact(abs=>addPath(quotePath(abs)));
@@ -342,10 +511,13 @@ function mountConsoleScreen(hostEl, { pid, gen, s, link = null, chatHost = null 
     onPaths: (paths, entries) => { setConsoleInput(true); cAttCtl.addPaths(paths, entries); },
   });
   bindFilePick(fullEl, addPath, s?.cwd, { onFiles: addFiles });
-  if (!chatHost) inp.focus();
+  if (!chatHost && mode === 'screen') inp.focus();
   return { syncChatPane(next) {
-    if (!!next === !!chatHost) return;
+    if (chatHost === next) return syncViewer();
+    if (chatHost?._consoleFrame === useChatFrame) delete chatHost._consoleFrame;
     chatHost = next;
+    if (linked && chatHost) chatHost._consoleFrame = useChatFrame;
+    syncViewer();
     setConsoleInput(!chatHost || !!inp.value);
     $('#btnSend', fullEl).classList.toggle('primary', !chatHost);
   } };
@@ -356,16 +528,17 @@ function viewConsole() {
   const pid = Number(state.sel.id);
   const c = state.consoles.find(x => Number(x.id) === pid);
   const bound = state.sel.session || (c && sessionOfConsole(c)?.sessionId);
+  const address = consoleAddress(pid, bound);
   const matches = () => {
     if (gen !== viewGen || state.sel.kind !== 'console' || Number(state.sel.id) !== pid) return false;
     const current = state.consoles.find(x => Number(x.id) === pid);
     const live = current && sessionOfConsole(current)?.sessionId;
-    return !!current && (!bound || !live || live === bound);
+    return consoleAddressCurrent(address) && (!bound || !live || live === bound);
   };
   const s = (bound && state.live.find(item => item.sessionId === bound)) || recentSession(bound) || null;
   const sid = bound;
   if (sid) state.sel.session = sid;
-  const link = { ready:false, canSend:() => link.ready && matches() };
+  const link = { address, ready:false, canSend:() => link.ready && matches() };
   const isContentTab = (state.tab === 'files' && !!sid) || state.tab === 'floorplan';
   let initialPanels = window.ACH_DOCK ? window.ACH_DOCK.getDockOpen('term', isContentTab ? null : state.tab) : ['term'];
   if (!sid) initialPanels = initialPanels.filter((p) => p !== 'chat');
@@ -422,7 +595,7 @@ function viewConsole() {
       onInsertPrompt: async (txt, submit) => {
         if (submit) {
           if (!matches()) throw new Error('연결된 콘솔 창을 확인할 수 없습니다.');
-          await sendTerminalAction('/api/console/send', { pid, text: txt, submit: true });
+          await sendTerminalAction('/api/console/send', { ...address, text: txt, submit: true });
           toast('콘솔 창에 수정 지시를 전달했습니다');
         } else {
           await copyText(txt);
@@ -461,7 +634,7 @@ function viewConsole() {
       term: { title: '터미널', icon: ICO.terminal },
       ...(sid ? { chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted } } : {}),
       code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
-      windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
+      windows: { title: '창', icon: ICO.monitor, onShow: () => winCtl?.resume(), onHide: () => winCtl?.pause() },
     },
     onOpenChange: (openList) => {
       syncBarDockButtons(openList);
@@ -478,13 +651,16 @@ function viewConsole() {
   let last = '';
   link.update = (ok, error) => {
     if (!identity.isConnected) return;
+    const wasReady = link.ready;
     link.ready = !!ok && matches();
     const badge = $('span',identity);
     if (link.ready) last = new Date().toLocaleTimeString(uiLocale(), { hour12:false });
-    badge.textContent = (link.ready ? '연결됨' : '읽기 전용') + (last ? ` · ${last}` : '');
-    identity.dataset.readonly = String(!link.ready);
-    identity.title = [identity.firstElementChild.textContent, last && `마지막 수신 ${last}`, error || (!link.ready && '대상 창 확인 필요'), '보기를 닫아도 외부 창은 유지됩니다.'].filter(Boolean).join(' · ');
-    link.onChange?.();
+    const label = (link.ready ? '연결됨' : '읽기 전용') + (last ? ` · ${last}` : '');
+    if (badge.textContent !== label) badge.textContent = label;
+    if (identity.dataset.readonly !== String(!link.ready)) identity.dataset.readonly = String(!link.ready);
+    const tip = [identity.firstElementChild.textContent, last && `마지막 수신 ${last}`, error || (!link.ready && '대상 창 확인 필요'), '보기를 닫아도 외부 창은 유지됩니다.'].filter(Boolean).join(' · ');
+    if (identity.title !== tip) identity.title = tip;
+    if (wasReady !== link.ready) link.onChange?.();
   };
   if (sid && dock.isOpen('chat')) ensureChatMounted();
   if (dock.isOpen('code')) ensureCodeMounted();
@@ -507,10 +683,45 @@ async function sendTerminalAction(endpoint, body) {
   return result;
 }
 
+// Typing stays pipelined. Only a switch to the HTTP composer waits for the PTY.
+function terminalSocketKeys(checking, stalled) {
+  let sent = 0, through = 0, slow, deadline, resume;
+  function watch() {
+    slow = setTimeout(() => checking(true), 900);
+    deadline = setTimeout(stalled, 10000);
+  }
+  function reset() {
+    clearTimeout(slow);
+    clearTimeout(deadline);
+    checking(false);
+  }
+  function settle(ok) {
+    resume?.(ok);
+    resume = null;
+  }
+  return {
+    get pending() { return through < sent; },
+    get waiting() { return !!resume; },
+    issue() {
+      if (sent === through) watch();
+      return ++sent;
+    },
+    wait() { return new Promise(done => { resume = done; }); },
+    confirm({seq,ok}) {
+      if (!Number.isSafeInteger(seq) || seq <= through || seq > sent) return;
+      through = seq;
+      reset();
+      if (ok !== true || through === sent) settle(ok === true);
+      if (through < sent) watch();
+    },
+    close() { reset(); settle(false); }
+  };
+}
+
 async function copyText(text, button) {
   if (!text) return toast('복사할 내용이 없습니다');
   try {
-    const origin = window.hubSakuga?.copyPoint?.(button);
+    const origin = window.hubStyleFx?.copyPoint?.(button);
     let copied = false;
     if (window.isSecureContext && navigator.clipboard?.writeText) {
       try { await navigator.clipboard.writeText(text); copied = true; } catch {}
@@ -533,7 +744,7 @@ async function copyText(text, button) {
       clearTimeout(button._copyTimer);
       button._copyTimer = setTimeout(() => button.classList.remove('copy-success'), 1400);
     }
-    window.hubSakuga?.copied?.(origin);
+    window.hubStyleFx?.copied?.(origin);
     toast(`복사됨 (${text.length.toLocaleString()}자)`);
   } catch (e) { toast('복사 실패: ' + e.message); }
 }
@@ -583,12 +794,13 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       })
     : null;
   termTsCtl?.setVisible(!chatHost);
-  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: { background: '#0e0e11' } });
-  if (!embedded) xterm = screen;
+  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: terminalTheme() });
+  let screenReads = new AbortController();
   const fit = new FitAddon.FitAddon();
   screen.loadAddon(fit);
   screen.open(wrapEl);
   patchXtermWidthCache(screen);
+  themedTerminals.add(screen);
   const termIdBadge = $('#tTermIdBadge', fullEl);
   termIdBadge.textContent = `t:${termId}`;
   termIdBadge.setAttribute('aria-label', `t:${termId} · 터미널 ID 복사`);
@@ -722,8 +934,13 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     }
     syncChatResumeBanner(info);
   };
+  const checkingLabel = '이전 입력 접수 확인 중';
+  let checkingInput = false, connectionText = '';
   const showConnection = (message) => {
     if (!message && resumeBannerShown) return;
+    if (!message && checkingInput) message = checkingLabel;
+    if (!resumeBannerShown && connectionText === message) return;
+    connectionText = message;
     resumeBannerShown = false;
     connectionNote.style.background = '';
     connectionNote.style.color = '';
@@ -734,64 +951,194 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (chatResumeEl) chatResumeEl.hidden = true;
   };
   let ws, disposed = false, connected = false, exited = t?.exited != null;
-  let polling = false, httpReady = false, cursor = '', inputChain = Promise.resolve();
-  let pendingInput = '', inputTimer, inputInFlight = false, pollTimer, pollInFlight = false, refreshAfterPoll = false;
+  let polling = false, httpReady = false, cursor = '';
+  const pendingInput = [];
+  let lastPlain = false, bufferedChars = 0, inputTimer, inputInFlight = false, pollTimer, pollInFlight = false, refreshAfterPoll = false;
   let lastHttpInputAt = 0;
-  const current = () => !disposed && gen === viewGen && wrapEl.isConnected;
+  let replaced = false;
+  const start = t?.startedAt;
+  const binding = { id:termId, ...(start && {expectedStartedAt:start}) };
+  const current = () => !disposed && !replaced && gen === viewGen && wrapEl.isConnected;
+  function launchChanged() {
+    if (!current()) return;
+    replaced = true;
+    discardSocketInput();
+    clearTimeout(retryWsTimer);
+    clearTimeout(snapshotTimer);
+    clearTimeout(pollTimer);
+    clearInterval(viewerBeat);
+    screenReads.abort();
+    candidate?.close();
+    ws?.close();
+    screen.reset();
+    screen.options.disableStdin = true;
+    $('#tsend', fullEl).disabled = true;
+    for (const key of fullEl.querySelectorAll('[data-key]')) key.disabled = true;
+    showConnection('선택한 터미널이 바뀌었습니다.');
+    const reopen = document.createElement('button');
+    reopen.type = 'button';
+    reopen.className = 'linkbtn';
+    reopen.textContent = '다시 열기';
+    reopen.onclick = async () => {
+      reopen.disabled = true;
+      await refreshOverview();
+      if (disposed || gen !== viewGen || !wrapEl.isConnected) return;
+      reopen.disabled = false;
+      const next = state.terms.find(item => String(item.id) === String(termId));
+      if (!next || next.restoring || state.hubDown) return toast('새 세션을 확인할 수 없습니다.');
+      select({kind:'term', id:termId}, embedded ? 'split' : state.tab);
+    };
+    connectionNote.append(' ', reopen);
+  }
   const visible = () => !document.hidden && wrapEl.offsetParent !== null;
-  let wasVisible;
+  let wasVisible = visible() ? undefined : false;
   const streamPath = '/api/term/stream';
   const refreshOutput = () => {
+    if (!current() || !polling || !visible()) return;
     clearTimeout(pollTimer);
     if (pollInFlight) refreshAfterPoll = true;
     else pollTimer = setTimeout(poll, 0);
   };
-  const sendHttp = (payload) => {
-    inputChain = inputChain.then(async () => {
-      if (!current() || exited) return;
-      if (!httpReady) throw new Error('터미널 연결이 끊겼습니다. 재연결 후 다시 입력하세요.');
-      await api(streamPath, { method: 'POST', body: { id: termId, ...payload }, signal: AbortSignal.timeout(10000), requireOk: true });
-      if (payload.data) {
-        lastHttpInputAt = Date.now();
-        refreshOutput();
-      }
-    }).catch(error => { if (current()) toast(error.message, 5000, 'danger'); });
-    return inputChain;
-  };
-  const flushInput = () => {
+  let socketKeys;
+  function checking(active) {
+    if (active && (!current() || exited || resumeBannerShown)) return;
+    if (checkingInput === active) return;
+    checkingInput = active;
+    if (active && connectionNote.hidden) showConnection(checkingLabel);
+    if (!active && current() && !exited && connectionText === checkingLabel) showConnection('');
+  }
+  function discardSocketInput(warn = false) {
+    const unknown = socketKeys?.pending;
+    const queued = pendingInput.some(item => item.data || item.action);
+    socketKeys?.close();
+    socketKeys = null;
+    clearPending();
+    if (warn && current() && !exited && (unknown || queued)) toast(queued
+      ? '앞선 입력을 확인하지 못해 뒤따른 입력을 중단했습니다. 터미널을 확인하세요.'
+      : '입력 전달을 확인하지 못했습니다.', 5000, 'danger');
+  }
+  function writeSocket(data) {
+    const seq = socketKeys && !isTerminalReport(data) ? socketKeys.issue() : undefined;
+    ws.send(JSON.stringify({ type:'input', data, seq }));
+  }
+  // A resize, a control key and a dock submission are ordering boundaries.
+  // Never continue a partially rejected command with its queued Enter.
+  function clearPending() {
     clearTimeout(inputTimer);
     inputTimer = undefined;
-    if (!current() || exited || inputInFlight || !pendingInput) return;
-    const data = pendingInput;
-    pendingInput = '';
+    for (const item of pendingInput) item.cancel?.();
+    if (current() && !exited && pendingInput.some(item => item.cols)) {
+      lastCols = lastRows = 0;
+      scheduleResize();
+    }
+    pendingInput.length = bufferedChars = 0;
+  }
+  async function drainInput() {
+    while (pendingInput.length) {
+      if (!current() || exited) { clearPending(); return; }
+      const item = pendingInput.shift();
+      bufferedChars -= item.data?.length || 0;
+      let slow;
+      try {
+        if (item.action) {
+          if (socketKeys?.pending && !await socketKeys.wait()) { item.cancel(); clearPending(); return; }
+          if (!await item.action()) { clearPending(); return; }
+          continue;
+        }
+        // A hidden viewer rejects input. Finish previously accepted keys through
+        // the scoped HTTP route without waking the hidden screen or replaying a write.
+        const live = ws?.readyState === WebSocket.OPEN;
+        if (live && item.cols) {
+          if (wasVisible !== false) ws.send(JSON.stringify({type:'resize', ...item}));
+          else lastCols = lastRows = 0;
+          continue;
+        }
+        const scoped = item.expectedSessionId && state.features?.streamReceipts;
+        if (item.data && live && wasVisible !== false && !scoped) {
+          writeSocket(item.data);
+          continue;
+        }
+        if (item.data) slow = setTimeout(() => checking(true), 900);
+        // A failed screen read doesn't invalidate a previously accepted, scoped key.
+        if (!httpReady && (!start || (!polling && !live))) throw new Error('터미널 연결이 끊겼습니다. 재연결 후 다시 입력하세요.');
+        const reply = await api(streamPath, { method:'POST', body:{...binding, ...item},
+          signal:AbortSignal.timeout(10000), requireOk:true });
+        if (reply?.ok !== true) throw new Error('입력 전달을 확인하지 못했습니다.');
+        if (item.data) {
+          lastHttpInputAt = Date.now();
+          refreshOutput();
+        }
+      } catch (error) {
+        if (error.code === 'TERMINAL_CHANGED') return launchChanged();
+        if (item.cols) { lastCols = lastRows = 0; continue; }
+        const skipped = pendingInput.some(next => next.data || next.action);
+        clearPending();
+        if (current() && !item.action) toast(skipped
+          ? '앞선 입력을 확인하지 못해 뒤따른 입력을 중단했습니다. 터미널을 확인하세요.'
+          : error.message, 5000, 'danger');
+        return;
+      } finally {
+        if (slow) { clearTimeout(slow); checking(false); }
+      }
+    }
+  }
+  function flushInput() {
+    clearTimeout(inputTimer);
+    inputTimer = undefined;
+    if (inputInFlight || !pendingInput.length) return;
     inputInFlight = true;
-    sendHttp({ data }).finally(() => {
+    drainInput().finally(() => {
       inputInFlight = false;
+      if (pendingInput.length) flushInput();
+    });
+  }
+  function sendDock(action) {
+    return new Promise((resolve, reject) => {
+      pendingInput.push({
+        cancel: () => resolve(null),
+        async action() {
+          try {
+            const result = await action();
+            const skipped = result?.queued && pendingInput.some(item => item.data);
+            resolve(skipped ? {...result, skippedInput:true} : result);
+            return !!result && !skipped;
+          }
+          catch (error) { reject(error); throw error; }
+        }
+      });
       flushInput();
     });
-  };
+  }
   const send = (data) => {
     if (!current() || !visible()) return false;
     if (data.length > 400_000) {
       toast('터미널 입력이 너무 깁니다. 나누어 입력해 주세요.', 5000, 'danger');
       return false;
     }
-    if (!exited && httpReady) {
-      if (pendingInput.length + data.length > 400_000) flushInput();
-      if (pendingInput.length + data.length > 400_000) {
+    const live = ws?.readyState === WebSocket.OPEN;
+    if (!exited && (httpReady || (live && inputInFlight && !isTerminalReport(data)))) {
+      if (bufferedChars + data.length > 400_000) flushInput();
+      if (bufferedChars + data.length > 400_000 || pendingInput.length >= 512) {
+        clearPending();
         toast('터미널 입력이 너무 깁니다. 나누어 입력해 주세요.', 5000, 'danger');
         return false;
       }
-      pendingInput += data;
-      if (/[\r\n\x03]/.test(data)) flushInput();
+      const last = pendingInput.at(-1);
+      const immediate = /[\x00-\x1f\x7f-\x9f]/.test(data);
+      const expectedSessionId = termSubmitting ? tinTarget?.sessionId : undefined;
+      if (!immediate && lastPlain && last?.data && last.expectedSessionId === expectedSessionId) last.data += data;
+      else pendingInput.push({data, expectedSessionId});
+      lastPlain = !immediate;
+      bufferedChars += data.length;
+      if (immediate) flushInput();
       else inputTimer ??= setTimeout(flushInput, 16);
       return true;
     }
-    if (exited || ws?.readyState !== WebSocket.OPEN) {
+    if (exited || !live) {
       showConnection(exited ? '종료된 터미널입니다.' : '터미널 연결이 끊겼습니다. 재연결 후 다시 입력하세요.');
       return false;
     }
-    ws.send(JSON.stringify({ type: 'input', data }));
+    writeSocket(data);
     return true;
   };
   let lastCols = 0, lastRows = 0, resizeTimer = 0, awaitingSnapshot = false;
@@ -799,8 +1146,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (!current()) return;
     const show = visible();
     if (show !== wasVisible) {
-      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'viewer', visible: show }));
+      const resume = wasVisible === false;
       wasVisible = show;
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type:'viewer', visible:show, deferOutput:true }));
+      if (!show) {
+        clearTimeout(pollTimer);
+        clearTimeout(retryWsTimer);
+        screenReads.abort();
+      } else if (resume) wakeTerminal();
     }
     if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
     try { fit.fit(); } catch {}
@@ -808,10 +1161,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         (ws?.readyState !== WebSocket.OPEN && !httpReady)) return;
     lastCols = screen.cols;
     lastRows = screen.rows;
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
-    else if (httpReady) {
+    if (ws?.readyState === WebSocket.OPEN && !inputInFlight) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
+    else {
+      if (pendingInput.at(-1)?.cols) pendingInput.pop();
+      pendingInput.push({ cols: screen.cols, rows: screen.rows });
       flushInput();
-      sendHttp({ cols: screen.cols, rows: screen.rows });
     }
   };
   const scheduleResize = () => {
@@ -823,19 +1177,27 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   layoutObserver.observe(wrapEl);
   const showExit = (code) => {
     exited = true;
+    discardSocketInput();
     screen?.write(`\r\n\x1b[90m[프로세스 종료: ${code}]\x1b[0m\r\n`);
     const fallbackSid = (typeof resolveTermSessionId === 'function' ? resolveTermSessionId(t) : t?.sessionId) || '';
     const info = detectedResume || (fallbackSid && ['codex', 'claude', 'agy'].includes(t?.agent)
       ? { kind: t.agent, sessionId: fallbackSid } : null);
     if (info && (code !== 0 || detectedResume)) showResumeBanner(info);
   };
+  // Headless mode already answered terminal queries in buffered output.
+  let replaying = 0;
+  const replay = (data, done) => {
+    replaying++;
+    screen.write(data, () => { replaying--; done?.(); });
+  };
   const poll = async () => {
-    if (!current() || exited || !polling || pollInFlight) return;
+    if (!current() || exited || !polling || pollInFlight || !visible()) return;
+    if (screenReads.signal.aborted) screenReads = new AbortController();
     pollInFlight = true;
     try {
-      const qs = new URLSearchParams({ id: termId, cursor, ...(visible() ? {} : { hidden: '1' }) });
-      const reply = await api(`${streamPath}?${qs}`, { requireOk: true, signal: AbortSignal.timeout(5000) });
-      if (!current() || !polling) return;
+      const qs = new URLSearchParams({ ...binding, cursor });
+      const reply = await api(`${streamPath}?${qs}`, { requireOk: true, signal: AbortSignal.any([screenReads.signal, AbortSignal.timeout(5000)]) });
+      if (!current() || !polling || screenReads.signal.aborted || !visible()) return;
       const needsResize = !httpReady;
       httpReady = true;
       cursor = reply.cursor;
@@ -845,25 +1207,26 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         awaitingSnapshot = true;
         if (reply.cols > 0 && reply.rows > 0) screen.resize(reply.cols, reply.rows);
         lastCols = 0; lastRows = 0;
-        screen.write(reply.data || '', () => {
+        replay(reply.data || '', () => {
           if (!current() || !polling) return;
           awaitingSnapshot = false;
           resize();
         });
-      } else if (reply.data) { noteOutput(); screen?.write(reply.data); }
+      } else if (reply.data) { noteOutput(); replay(reply.data); }
       if (reply.data) chatHost?._notifyOutput?.();
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
     } catch (error) {
-      if (!current() || !polling) return;
+      if (!current() || !polling || screenReads.signal.aborted) return;
+      if (error.code === 'TERMINAL_CHANGED') return launchChanged();
       httpReady = false;
       awaitingSnapshot = false;
       if (current() && polling) showConnection(error.message);
     } finally {
       pollInFlight = false;
-      if (current() && !exited && polling) {
+      if (current() && !exited && polling && visible()) {
         // HTTP fallback (no WebSocket, e.g. behind a relay that drops upgrades): poll fast enough that output does not lag visibly
-        const delay = !httpReady ? 2000 : refreshAfterPoll ? 0 : Date.now() - lastHttpInputAt < 1200 ? 80 : document.hidden ? 1500 : 300;
+        const delay = refreshAfterPoll ? 0 : !httpReady ? 2000 : Date.now() - lastHttpInputAt < 1200 ? 80 : 300;
         refreshAfterPoll = false;
         pollTimer = setTimeout(poll, delay);
       }
@@ -880,59 +1243,67 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     screen?.write(data);
     chatHost?._notifyOutput?.();
   };
-  const queueScreenWrite = (data) => {
+  const queueScreenWrite = (data, recovered) => {
     if (!data) return;
     const hit = detectResumeFromText(data);
     if (hit) detectedResume = hit;
+    if (recovered) {
+      if (writeRaf) { cancelAnimationFrame(writeRaf); flushScreenWrite(); }
+      noteOutput();
+      replay(data);
+      chatHost?._notifyOutput?.();
+      return;
+    }
     pendingWriteChunks.push(data);
     if (!writeRaf) writeRaf = requestAnimationFrame(flushScreenWrite);
   };
+  let candidate, snapshotTimer;
+  const fallback = () => {
+    if (!current() || exited || !visible()) return;
+    if (!polling) {
+      cursor = '';
+      polling = true;
+      showConnection('터미널 화면을 다시 불러오는 중…');
+      void poll();
+    }
+    clearTimeout(retryWsTimer);
+    retryWsTimer = setTimeout(() => connect(true), 10_000);
+  };
   const connect = (upgradeFromPoll = false) => {
-    if (!current() || exited || (httpReady && !upgradeFromPoll)) return;
+    if (!current() || exited || candidate || !visible() || (httpReady && !upgradeFromPoll)) return;
     if (!upgradeFromPoll && ws && ws.readyState < WebSocket.CLOSING) return;
     clearTimeout(retryWsTimer);
-    const socket = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?id=${termId}${visible() ? '' : '&hidden=1'}`));
-    if (!upgradeFromPoll) ws = socket;
-    if (!embedded && !upgradeFromPoll) xws = socket;
-    let timeout = setTimeout(() => { if (socket.readyState === WebSocket.CONNECTING) socket.close(); }, window.HUB_RELAY ? 8000 : 3500);
-    let opened = false, receivedSnapshot = false, unanswered = 0;
-    socket.onopen = () => {
-      clearTimeout(timeout);
-      if (!current()) { try { socket.close(); } catch {} return; }
-      // Finish already accepted HTTP keystrokes before switching transports.
-      if (polling && (inputInFlight || pendingInput)) { socket.close(); return; }
-      if (upgradeFromPoll && ws && ws !== socket) { try { ws.close(); } catch {} }
-      ws = socket;
-      if (!embedded) xws = socket;
-      opened = true;
-      timeout = setTimeout(() => {
-        if (socket === ws && !receivedSnapshot && current()) socket.close();
-      }, 10_000);
-      clientIncident('WebSocket', termId, '연결됨');
-      polling = false;
-      httpReady = false;
-      awaitingSnapshot = true;
-      clearTimeout(pollTimer);
-
-      wasVisible = undefined;
-      lastCols = 0; lastRows = 0;
-      if (connected) showConnection('터미널 화면 복구 중…');
+    let socket;
+    try {
+      const qs = new URLSearchParams({id:termId, ...(start && {start})});
+      socket = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?${qs}`));
+    } catch { fallback(); return; }
+    candidate = socket;
+    let receivedSnapshot = false, unanswered = 0, initialSize;
+    const stalled = () => {
+      clearTimeout(snapshotTimer);
+      // A stalled close handshake must not prevent HTTP recovery.
+      socket.onopen = socket.onmessage = socket.onclose = null;
+      if (candidate === socket) candidate = null;
+      if (ws === socket) { clearInterval(viewerBeat); awaitingSnapshot = false; discardSocketInput(true); ws = null; }
+      try { socket.close(); } catch {}
+      fallback();
     };
-    socket.onmessage = (m) => {
-      if (!current() || socket !== ws) return;
-      const msg = JSON.parse(m.data);
+    snapshotTimer = setTimeout(stalled, window.HUB_RELAY ? 5000 : 3000);
+    socket.onopen = () => {
+      if (!current() || exited) { socket.close(); return; }
+      clientIncident('WebSocket', termId, '연결됨');
+      if (!polling) showConnection('터미널 화면을 불러오는 중…');
+    };
+    const receive = (msg) => {
+      if (msg.type === 'input-ack') { socketKeys?.confirm(msg); return; }
       if (msg.type === 'viewer-ack') { unanswered = 0; return; }
       if (msg.type === 'resize' && msg.relayHeartbeat) {
         clearInterval(viewerBeat);
         const probe = () => {
-          if (!current() || exited || socket !== ws || socket.readyState !== WebSocket.OPEN) return;
+          if (!current() || exited || socket !== ws || socket.readyState !== WebSocket.OPEN || !visible()) return;
           if (unanswered >= 2) {
-            // Don't wait for a broken network to complete the close handshake.
-            receivedSnapshot = false;
-            const lost = socket.onclose;
-            socket.onclose = socket.onmessage = null;
-            socket.close();
-            lost({ code: 4000 });
+            stalled();
             return;
           }
           unanswered++;
@@ -943,19 +1314,18 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       }
       if ((!receivedSnapshot || msg.recovered) && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
       if (msg.type === 'data' && !receivedSnapshot) {
-        clearTimeout(timeout);
         if (connected) screen?.write('\x1bc');
         connected = true;
         showConnection('');
         receivedSnapshot = true;
         detectedResume ||= detectResumeFromText(msg.data);
-        screen.write(msg.data || '', () => {
+        replay(msg.data || '', () => {
           if (!current() || socket !== ws) return;
           awaitingSnapshot = false;
           resize();
           chatHost?._notifyOutput?.();
         });
-      } else if (msg.type === 'data') queueScreenWrite(msg.data);
+      } else if (msg.type === 'data') queueScreenWrite(msg.data, msg.replay || msg.recovered);
       if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
       if (msg.type === 'exit') {
         flushScreenWrite();
@@ -964,29 +1334,47 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         chatHost?._notifyOutput?.();
       }
     };
+    socket.onmessage = (event) => {
+      if (!current() || exited || (socket !== candidate && socket !== ws)) return;
+      let msg;
+      try { msg = JSON.parse(event.data); } catch { stalled(); return; }
+      if (candidate === socket) {
+        if (msg?.type === 'resize') { initialSize = msg; return; }
+        if (msg?.type !== 'data') { if (msg?.type === 'exit') stalled(); return; }
+        // Stay on HTTP until a complete screen arrives and accepted input has drained.
+        if (inputInFlight || pendingInput.length) { stalled(); return; }
+        clearTimeout(snapshotTimer);
+        candidate = null;
+        ws = socket;
+        if (initialSize?.inputAck && start) socketKeys = terminalSocketKeys(checking, stalled);
+        polling = httpReady = false;
+        awaitingSnapshot = true;
+        clearTimeout(pollTimer);
+        wasVisible = undefined;
+        lastCols = lastRows = 0;
+        if (initialSize) receive(initialSize);
+      }
+      receive(msg);
+    };
     socket.onclose = event => {
-      if (socket === ws) clearInterval(viewerBeat);
-      clearTimeout(timeout);
-      if (!current() || exited || (!upgradeFromPoll && ws !== socket)) return;
+      if (socket === candidate) { clearTimeout(snapshotTimer); candidate = null; }
+      else if (socket === ws) {
+        clearInterval(viewerBeat);
+        awaitingSnapshot = false;
+        discardSocketInput(event.code !== 4009);
+        ws = null;
+      }
+      else return;
+      if (!current() || exited) return;
+      if (event.code === 4009) return launchChanged();
       clientIncident('WebSocket', termId, '연결 종료 · ' + event.code);
-      if (upgradeFromPoll && socket !== ws) {
-        if (polling) retryWsTimer = setTimeout(() => connect(true), 10_000);
-        return;
-      }
-      awaitingSnapshot = false;
+      if (!receivedSnapshot) return fallback();
       showConnection('터미널 연결이 끊겼습니다. 재연결 중…');
-      if (opened && receivedSnapshot) {
-        retryWsTimer = setTimeout(() => connect(false), 500);
-      } else {
-        if (!polling) cursor = '';
-        polling = true;
-        poll();
-        retryWsTimer = setTimeout(() => connect(true), 10_000);
-      }
+      retryWsTimer = setTimeout(() => connect(false), 500);
     };
   };
   connect();
-  screen.onData(send);
+  screen.onData(data => { if (!replaying || !isTerminalReport(data)) send(data); });
   let pasteWithShift = false;
   screen.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
@@ -1044,7 +1432,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       return;
     }
     tin.value += (tin.value && !tin.value.endsWith(' ') ? ' ' : '') + txt;
-    fitTin();
+    tin.dispatchEvent(new Event('input'));
     tin.focus();
   };
   const onTermFiles = (files, items, entries) => {
@@ -1069,6 +1457,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   let lastTermSentText = '';
   let lastTermSentAt = 0;
   const submit = async () => {
+    if (replaced) return toast('세션 상태가 변경되었습니다. 다시 열어 주세요.', 4000, 'danger');
     const submitBtn = $('#tsend', fullEl);
     if (termSubmitting || submitBtn.disabled) return toast('이전 입력을 전송 중입니다.');
     if (exited) return toast('종료된 터미널입니다. 세션을 재개해 주세요.', 4000, 'danger');
@@ -1076,7 +1465,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     slash?.close();
     const typed = tin.value;
     const nativeCommand = slash?.native(typed.trim());
-    if (!nativeCommand?.tui && !dockCollapsed && tAttCtl.isLoading()) return toast('첨부 파일을 준비하는 중입니다…');
+    if (!nativeCommand?.tui && !dockCollapsed && !tAttCtl.readyToSend()) return;
     const files = !nativeCommand?.tui && !dockCollapsed ? tAttCtl.snapshot() : [];
     const attPaths = files.map(file => quotePath(file.path));
     const v = [...attPaths, typed].filter(Boolean).join(' ');
@@ -1099,25 +1488,37 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     lastTermSentAt = now;
     submitBtn.disabled = true;
     submitBtn.textContent = '전송 중…';
+    const target = tinTarget;
     const cursor = chatSendCursor(chatHost);
     try {
       const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || sendText.trim() !== nativeCommand.command));
-      const r = await sendTerminalAction('/api/term/send', {
-        id: termId, expectedStartedAt: t?.startedAt, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
-        nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
+      const r = await sendDock(() => {
+        if (target !== tinTarget || !current() || exited) return null;
+        return sendTerminalAction('/api/term/send', {
+          id: termId, expectedStartedAt: target.startedAt, expectedSessionId: target.sessionId,
+          text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
+          nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
+        });
       });
+      if (!r) { lastTermSentAt = 0; return; }
+      target.history?.sent(typed, { preserveNewerDraft: true });
+      if (target !== tinTarget || !current()) return;
       tAttCtl.discard(files);
       if (tin.value === typed) { tin.value = ''; fitTin(); }
-      tinHist?.sent(typed, { preserveNewerDraft: true });
-      if (r.queued) { toast('전송 대기열에 추가했습니다.'); void refreshOverview(); }
+      if (r.queued) {
+        toast(r.skippedInput ? '메시지가 대기열에 있어 뒤따른 키 입력은 보내지 않았습니다.' : '전송 대기열에 추가했습니다.');
+        void refreshOverview();
+      }
       else if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
     } catch (err) {
       lastTermSentAt = 0;
+      if (target !== tinTarget || !current()) return;
+      if (err.code === 'TERMINAL_CHANGED') return launchChanged();
       toast(err.message, 5000, 'danger');
       return;
     } finally {
       termSubmitting = false;
-      submitBtn.disabled = false;
+      submitBtn.disabled = replaced;
       submitBtn.textContent = '터미널 전송';
     }
     if (nativeCommand?.tui && !IS_MOBILE) screen?.focus();
@@ -1136,7 +1537,39 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     };
   }, submit) : null;
   // after the slash picker, so an open picker keeps ↑/↓ for its own list
-  const tinHist = window.bindPromptHistory?.(tin, resolveTermSessionId(t) || `term:${termId}`, { onChange: fitTin, draftScope: 'terminal:' });
+  let tinTarget;
+  function bindTerminalDraft(next) {
+    const sessionId = next?.sessionId || undefined;
+    const startedAt = next?.startedAt;
+    const previous = tinTarget;
+    if (previous && (next?.restoring || (previous.startedAt === startedAt && previous.sessionId === sessionId))) return;
+    const key = resolveTermSessionId(next) || termDraftKey(termId);
+    const adopt = previous && !previous.sessionId && sessionId && previous.startedAt === startedAt &&
+      (previous.key === key || previous.key === termDraftKey(termId));
+    previous?.life.abort();
+    if (previous && !adopt) {
+      if (!replaced && pendingInput.some(item => item.data || item.action)) toast('연결된 대화가 바뀌었습니다.');
+      clearPending();
+      tin.value = '';
+      tAttCtl.clear();
+      lastTermSentAt = 0;
+      slash?.close();
+    }
+    const life = new AbortController();
+    const history = window.bindPromptHistory?.(tin, key, {
+      onChange: fitTin, draftScope: 'terminal:', lifetime: life.signal,
+    });
+    if (adopt && history?.saveDraftIfEmpty() && previous.key !== key) previous.history?.clearDraft();
+    tinTarget = Object.assign(adopt ? previous : {}, { key, sessionId, startedAt, history, life });
+    if (previous && !tin.value) fitTin();
+  }
+  tin._syncTerminalDraft = () => {
+    const next = state.terms.find(item => String(item.id) === String(termId));
+    if (next && !next.restoring && start && next.startedAt && next.startedAt !== start) launchChanged();
+    if (next) bindTerminalDraft(next);
+  };
+  tin._syncTerminalDraft();
+  if (!tinTarget) bindTerminalDraft(t);
   $('#tsend', fullEl).onclick = submit;
   $('#tArt', fullEl).onclick = () => pickArtifact((abs) => insert(quotePath(abs)));
   if (typeof window.bindEnterSubmit === 'function') window.bindEnterSubmit(tin, submit);
@@ -1173,12 +1606,18 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   bindFilePick(fullEl, insert, t?.cwd, { onFiles: onTermFiles });
   const onResizeEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
   const onVisEv = () => { if (!fullEl.isConnected) return cleanupTermListeners(); resize(); };
-  const wakeTerminal = () => {
-    if (!current() || exited || document.hidden) return;
-    if (polling) refreshOutput();
-    else if (!ws || ws.readyState === WebSocket.CLOSED) connect();
-  };
+  function wakeTerminal() {
+    if (!current() || exited || !visible()) return;
+    if (polling) {
+      refreshOutput();
+      fallback();
+    } else if (!ws || ws.readyState === WebSocket.CLOSED) connect();
+  }
   const cleanupTermListeners = () => {
+    tinTarget?.life.abort();
+    clearTimeout(snapshotTimer);
+    candidate?.close();
+    candidate = null;
     clearTimeout(retryWsTimer);
     clearInterval(viewerBeat);
     clearTimeout(resizeTimer);
@@ -1212,13 +1651,20 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   }, 60);
   const dispose = () => {
     if (disposed) return;
+    if (!exited && !replaced && (socketKeys?.waiting || pendingInput.some(item => item.data || item.action)))
+      toast('화면 전환으로 대기 중이던 터미널 입력을 취소했습니다.', 5000, 'danger');
     disposed = true;
+    if (disposeTerminalView === dispose) disposeTerminalView = null;
+    screenReads.abort();
+    termTsCtl?.destroy();
     cleanupTermListeners();
-    clearTimeout(inputTimer);
+    discardSocketInput();
     clearTimeout(pollTimer);
     ws?.close();
+    themedTerminals.delete(screen);
     screen.dispose();
   };
+  if (!embedded) disposeTerminalView = dispose;
   return { resize, syncChatPane, dispose, focus: () => screen.focus() };
 }
 
@@ -1374,7 +1820,7 @@ function viewTerm() {
       sessionId: artSid || sid || '',
       onInsertPrompt: async (txt, submit) => {
         if (submit) {
-          await sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, text: txt, submit: true });
+          await sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, expectedSessionId: t.sessionId || undefined, text: txt, submit: true });
           toast('터미널에 수정 지시를 전달했습니다');
           select(state.sel, 'dock', true);
         } else {
@@ -1446,7 +1892,7 @@ function viewTerm() {
       } },
       chat: { title: '채팅 창', icon: ICO.chat, onShow: ensureChatMounted },
       code: { title: '코드', icon: ICO.code || ICO.folder, onShow: ensureCodeMounted },
-      windows: { title: '창', icon: ICO.monitor, onShow: () => { winCtl?.renderWindows(); winCtl?.refreshWindows(true); } },
+      windows: { title: '창', icon: ICO.monitor, onShow: () => winCtl?.resume(), onHide: () => winCtl?.pause() },
     },
     onOpenChange: (openList) => {
       syncBarDockButtons(openList);

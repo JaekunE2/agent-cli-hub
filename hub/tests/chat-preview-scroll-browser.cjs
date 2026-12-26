@@ -27,7 +27,7 @@ const fixture = require('./browser-fixture');
   });
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({args:['--disable-gpu']});
     for (const width of [440, 1200]) {
       artifactResponse = 'visible';
       const page = await browser.newPage({ viewport: { width, height: 640 } });
@@ -35,6 +35,8 @@ const fixture = require('./browser-fixture');
       await page.goto(app.url + '/?t=fixture&open=t:2&tab=chat');
       const card = page.locator('.chat-result-card');
       await card.waitFor();
+      // Measure refreshes after the initial message entrance animation finishes.
+      await page.locator('.msg[data-gi].hub-msg-enter').first().waitFor({state:'detached'});
       // Mark the existing node to verify background updates preserve the card itself.
       await card.evaluate(el => { el.dataset.testOriginal = '1'; el.open = false; });
       for (let round = 0; round < 3; round++) {
@@ -50,7 +52,8 @@ const fixture = require('./browser-fixture');
           const timer = setInterval(() => samples.push(Math.abs(userTop() - top)), 16);
           try {
             if (doPoll) await scroll._triggerPoll();
-            await new Promise(resolve => setTimeout(resolve, doPoll ? 320 : 1250));
+            // The event-free fallback can wait four seconds for the next transcript poll.
+            await new Promise(resolve => setTimeout(resolve, doPoll ? 420 : 4650));
           } finally { clearInterval(timer); }
           return Math.max(...samples);
         }, round < 2);

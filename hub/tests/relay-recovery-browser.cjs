@@ -42,7 +42,7 @@ const {chromium}=require('playwright');
     });
     assert(reply.replayed);
     assert.equal(receipts.length,7);
-    assert.equal(sends.length,2);
+    assert.equal(sends.length,1);
     assert(sends[0]&&[...sends,...receipts].every(id=>id===sends[0]));
     assert.deepEqual(errors,[]);
     console.log('PASS relay wake, restored page, delayed receipt with one delivery id');

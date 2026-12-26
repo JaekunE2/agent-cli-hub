@@ -5,16 +5,32 @@ import {saveWithRetry} from './checkpoint.mjs'
 import {plan,agent,clean} from './integrated-plan.mjs'
 import {connect} from './integrated-agents.mjs'
 import {run} from './integrated-run.mjs'
+import {revision,reviewSettings,settle} from './integrated-review.mjs'
+import {advance} from './discussion.mjs'
 
-export function integrated(root,busy,open=connect){
+export function integrated(root,busy,open=connect,limit=()=>undefined){
+  const options=()=>reviewSettings(limit())
+  function review(v){
+    const settings=reviewSettings(v.limit??options().limit)
+    if(settings.limit>options().limit)throw Error('설정한 최대 검토 횟수를 초과했습니다.')
+    return settings
+  }
   const file=join(root,'integrated.json')
   let job={}
   try{
     job=JSON.parse(readFileSync(file,'utf8'))
     if(job.running||job.status==='외부 답변 대기'){
       job.running=false
-      job.status='확인 필요'
-      for(const r of job.steps)if(r.state&&!r.result)r.state='재시작 · 수신 미확인'
+      const pending=job.steps.filter(r=>!r.result)
+      const unknown=pending.filter(r=>r.state)
+      for(const r of unknown)r.state='재시작 · 수신 미확인'
+      if(job.stop)job.status='중지'
+      else if(unknown.length)job.status='확인 필요'
+      else{
+        advance(job)
+        job.status=(!pending.length&&settle(job))||'일시정지'
+      }
+      save()
     }
   }catch(e){if(e.code!=='ENOENT')throw Error('통합 작업 기록을 확인하세요.')}
   function save(){
@@ -30,14 +46,16 @@ export function integrated(root,busy,open=connect){
     void run(job,open(job,()=>current.stop),save)
   }
   return (v={})=>{
-    if(!v.op)return job
+    if(!v.op)return v.options?{...job,reviewLimit:options().limit}:job
     if(v.id!==job.id)throw Error('작업이 변경되었습니다. 다시 확인하세요.')
     if(v.op==='start'){
-      start({...plan(v),id:randomUUID()})
+      const next=plan(v)
+      if(v.continuous===true&&next.mode!=='discussion')next.review=review(v)
+      start({...next,id:randomUUID()})
     }else if(job.running){
-      if(v.op==='finish'&&job.mode==='discussion'&&!job.stop){
+      if(v.op==='finish'&&(job.mode==='discussion'||job.review)&&!job.stop&&!job.pause){
         job.finish=true
-        job.status='현재 의견 교환 후 정리'
+        job.status=job.review?'이번 최종 검수 후 정리':'현재 의견 교환 후 정리'
         save()
         return job
       }
@@ -75,6 +93,10 @@ export function integrated(root,busy,open=connect){
         throw Error('작성자와 검수자를 분리하세요.')
       for(const r of steps)if(!r.result){delete r.failed;delete r.feedback;delete r.state;delete r.prompt;delete r.reply}
       start({...job,...participants,steps})
+    }else if(v.op==='improve'&&['승인 대기','보완 필요'].includes(job.status)){
+      if(v.after!==job.steps.length)throw Error('작업이 갱신됐습니다. 최신 내용을 확인하세요.')
+      const settings={...review(v),offset:job.steps.length,explore:job.status==='승인 대기'}
+      start({...job,review:settings,finish:false,steps:[...job.steps,...revision(job,settings)]})
     }else if(v.op==='approve'&&job.status==='승인 대기'){
       job.status='완료'
       try{save()}catch(e){job.status='승인 대기';throw e}

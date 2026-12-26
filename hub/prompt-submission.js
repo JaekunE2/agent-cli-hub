@@ -12,7 +12,7 @@ function isImagePath(text) {
 const unwrap = (text) => text.trim().replace(/ *\n[ \t]*/g, ' ');
 
 const FOOTER_LINE_RE = /^\s*(?:[─━╰└]{3,}|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*|← for agents\s*·\s*\? for shortcuts|\? for shortcuts|esc to (?:interrupt|cancel)|alt\s*\+\s*m\s*(?:to\s*)?send|tab to (?:queue|steer)|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)(?:[ \t]+(?:⚠\s+\d+\s+warnings?\s*·\s*f2 to view|\? for shortcuts|[^\n]+ · (?:[A-Z]:[\\/]|~|\/)[^\n]*))*\s*$/i;
-const CODEX_STATUS_ROW = /^\s*(?:← for agents\b.*|Goal (?:achieved|active|paused)(?: \([^)]*\))?(?:\s*·\s*⚠\s+\d+\s+warnings?\s*·\s*f2 to view)?|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)\s*$/i;
+const CODEX_STATUS_ROW = /^\s*(?:tab to (?:queue|steer)(?: (?:a )?message)?(?:\s+Goal (?:achieved|active|paused)(?: \([^)]*\))?)?|← for agents\b.*|Goal (?:achieved|active|paused)(?: \([^)]*\))?(?:\s*·\s*⚠\s+\d+\s+warnings?\s*·\s*f2 to view)?|⚠\s+\d+\s+warnings?\s*·\s*f2 to view)\s*$/i;
 
 const isPromptLine = line => /^\s*[›»❯>](?:\s|$)/.test(line);
 
@@ -184,7 +184,8 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
       view = await current();
       return view.draft !== draft && (renderedMatch(view.draft) || freshPaste(view.draft) || visibleTail(view.draft));
     };
-    let hasConfirmedPaste = await waitFor(hasPaste, recoverInput ? 2500 : 10000, 150);
+    const short = !nativeSlash && text.length <= 4096 && !/[\r\n]/.test(text);
+    let hasConfirmedPaste = await waitFor(hasPaste, recoverInput ? 2500 : 10000, short ? 75 : 150);
     if (!hasConfirmedPaste && recoverInput) {
       // A startup redraw cannot verify text written afterwards. Never paste it twice.
       await recoverInput(true);
@@ -199,7 +200,10 @@ async function submitPrompt({ text, read, write, guard, waitFor, sleep, delay = 
     }
     draft = view.draft;
     onDraft?.(draft);
-    await sleep(paste !== text ? Math.max(delay, 450) : delay);
+    // Only accelerate a full literal match. Badges, wraps and partial echoes
+    // still need the original settling period. Recheck the draft below.
+    const exact = short && draft === text && !PASTE_MARKER.test(draft);
+    await sleep(exact ? Math.min(delay, 75) : paste !== text ? Math.max(delay, 450) : delay);
   }
   const sameDraft = (next) => next === draft || (pasted && (renderedMatch(next) || freshPaste(next) || visibleTail(next)));
   const seesSameDraft = async () => {

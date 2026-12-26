@@ -6,14 +6,17 @@ const { newRequest, settled, transition } = require('./chat-progress-state');
 const { eligible, context, resolve } = require('./chat-progress-context');
 
 // Newest first. Preserve the underlying attempts for transcript reconciliation.
-function requests(rows) {
+function requests(rows,usage=[]) {
+  const byId=new Map(usage.map(({id,tokens,usd})=>[id,{tokens,usd}]));
   const visible=[], latest=new Map();
   for(const {candidate,source,...row} of rows) {
+    if(byId.has(row.requestId))row.usage=byId.get(row.requestId);
     if(row.channel==='terminal' && typeof source==='string' && source) {
       const key=row.agent+'\n'+source;
       const next=latest.get(key);
       if(next && row.status==='failed') {
-        (next.previousAttempts ||= []).unshift({startedAt:row.startedAt,status:row.status,history:row.history});
+        const {requestId,startedAt,endedAt,status,history,reason,usage}=row;
+        (next.previousAttempts ||= []).unshift({requestId,startedAt,endedAt,status,history,reason,usage});
         continue;
       }
       latest.set(key,row);
@@ -56,20 +59,32 @@ function createChatProgress(hub) {
       catch (error) { book.enabled = !enabled; book.rule=rule; rollback?.(); throw error; }
     }
     recoverSkipped(book,term||hub.terms?.get(book?.termId));
-    const recent = book?.enabled ? requests(book.recent) : [];
-    const current = recent.find(r=>r.requestId===book.currentId && !r.endedAt);
-    const doc = recent.length ? hub.index?.get?.(key) : null;
-    for (const usage of doc?._smartUsage || []) {
-      const request = recent.find(r=>r.requestId===usage.id);
-      if (request) request.usage={tokens:usage.tokens,usd:usage.usd};
+    const doc = book?.enabled ? hub.index?.get?.(key) : null;
+    const recent = book?.enabled ? requests(book.recent,doc?._smartUsage) : [];
+    const goal = require('./chat-progress-goal').goalRow(doc,recent[0]);
+    if(goal) recent.unshift(goal);
+    let currentId=goal?.requestId || book?.currentId;
+    const attempt=recent.find(r=>r.requestId===currentId);
+    // Only a fresh progress report can take display priority over a delivery timeout.
+    // Keep the saved request and its ID intact for retries and late acknowledgements.
+    if(attempt?.agent==='codex' && attempt.channel==='terminal' && attempt.status==='failed' &&
+       attempt.reason==='delivery' && !attempt.history.length) {
+      const active=recent.find(r=>r.agent==='codex' && r.channel==='terminal' && !settled(r) &&
+        r.history.at(-1)?.at >= attempt.endedAt);
+      if(active) currentId=active.requestId;
     }
-    if (current && doc?._smart?.id && doc._smart.id===current.requestId && doc._work &&
-        (!doc._smart.turn || doc._smart.turn===doc._codexTurn)) {
+    const current = recent.find(r=>r.requestId===currentId && !r.endedAt);
+    if (current && !goal) require('./chat-progress-activity').attach(doc,current);
+    if (current && doc?._work && (goal || (doc._smart?.id===current.requestId &&
+        (!doc._smart.turn || doc._smart.turn===doc._codexTurn)))) {
       const {plan,contextPct,calls=[],checks=[]}=doc._work;
-      current.activity={plan,contextPct,testing:calls.filter(c=>c.command).length,
-        checks:checks.map(({count,failed,failedCount,passedCount,durationMs})=>({count,failed,failedCount,passedCount,durationMs}))};
+      current.activity={plan,contextPct,...(doc._work.moreChecks&&{moreChecks:true}),testing:calls.filter(c=>c.command).length,
+        checks:require('./check-metrics').checkSummary(checks)};
     }
-    return {available:true, ...(rollback?{replaced:true}:{}), key, enabled:!!book?.enabled, recent, currentId:book?.enabled ? book.currentId : undefined, updatedAt:book?.updatedAt || 0};
+    return {available:true, ...(rollback?{replaced:true}:{}), key, enabled:!!book?.enabled, recent,
+      ...(book?.enabled && book.timings?.length && current ? {timings:book.timings.filter(t=>t.agent===current.agent&&t.channel===(goal?'terminal':current.channel))}:{}),
+      currentId:book?.enabled ? currentId : undefined, storeUpdatedAt:book?.updatedAt || 0,
+      updatedAt:Math.max(book?.updatedAt || 0,goal?.changedAt || goal?.endedAt || goal?.activityAt || goal?.startedAt || 0)};
   }
   function start({sessionId, term, agent, channel, source, continuation = false, chat}) {
     const key = context(hub,store,term,sessionId);

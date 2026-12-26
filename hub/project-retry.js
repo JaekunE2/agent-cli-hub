@@ -9,7 +9,7 @@ async function retryTask(hub, projectId, taskId, send) {
   const project = get();
   const task = project?.tasks.find(t => t.id === taskId);
   const key = projectId + ':' + taskId;
-  if (!task || !queuedRetry(task) || (!project.autopilot && !task.leaderTurnId)
+  if (project?.pausedAt || !task || !queuedRetry(task) || (!project.autopilot && !task.leaderTurnId)
     || sending.has(key) || !freeSlots(hub, project) || hub.isProjectTaskStarting?.(projectId, taskId)
     || (task.prerequisites || task.after)?.some(id => !project.tasks.some(t => t.id === id && (t.stage === 'done'
       || (task.worktreePath && t.worktreePath && t.reviewStatus === 'merge-pending'))))) {

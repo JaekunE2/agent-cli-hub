@@ -60,6 +60,8 @@ function createCiWatch(hub, file, inspect = inspectProjectCi, cleanCommit = clea
     try {
       for (const row of rows.filter(item => item.state === 'watching')) {
         if (get(row.id,row.taskId)!==row) continue;
+        const paused=()=>hub.projects.list().find(p=>p.id===row.id)?.pausedAt;
+        if(paused())continue;
         const currentTask = () => hub.projects.list().find(p => p.id === row.id &&
           (row.projectVersion===undefined || (p.currentVersion||'')===row.projectVersion))?.tasks.find(t => t.id === row.taskId);
         const matches = task => task?.worktreePath === row.cwd && (task.version || '') === row.version;
@@ -73,7 +75,7 @@ function createCiWatch(hub, file, inspect = inspectProjectCi, cleanCommit = clea
         if (result.state !== 'failed') continue;
         try { if (await cleanCommit(row.cwd) !== row.commit) continue; } catch { continue; }
         const task = currentTask();
-        if (get(row.id, row.taskId) !== row || !matches(task) || ['review', 'merge'].includes(task.stage)) continue;
+        if (paused() || get(row.id, row.taskId) !== row || !matches(task) || ['review', 'merge'].includes(task.stage)) continue;
         const claim = { ...row, handled: [...new Set([...(row.handled || []), eventKey(row.url, row.commit)])].slice(-100) };
         save(claim, 'claimed');
         const key = address(row.id, row.taskId);

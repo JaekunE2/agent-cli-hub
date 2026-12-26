@@ -16,6 +16,9 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     const input = p.locator('[data-chat-prompt]:visible').first();
     await input.focus();
     await p.waitForFunction(()=>window.hubSakuga?.enabled());
+    // Isolate input mutations from the splash and navigation animation cleanup.
+    await p.waitForSelector('#hubSplash',{state:'detached'});
+    await p.waitForFunction(()=>!document.getAnimations().some(a=>a.id==='hub-view-enter'));
     const result = await input.evaluate(async el => {
       SakugaFX.paused = true;
       SakugaFX.advance(3);
@@ -27,6 +30,9 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
         return clear.apply(this,args);
       };
       const frame = () => new Promise(requestAnimationFrame);
+      const mutations=[];
+      const changes = new MutationObserver(list=>mutations.push(...list));
+      changes.observe(document.body,{childList:true});
       el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
       for(const text of ['ㅎ','하','한']){
         el.value = text;
@@ -45,11 +51,9 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
       proto.clearRect = clear;
       const canvas = document.querySelector('canvas.sakuga-typing');
       const pixels = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
-      const changes = new MutationObserver(()=>{});
-      changes.observe(document.body,{childList:true});
       for(let i=0;i<5;i++) hubSakuga.caret(el);
       return {text:el.value, during, beforePaint, areas, drawn:pixels.some(Boolean),
-        added:changes.takeRecords().length};
+        added:mutations.length+changes.takeRecords().length};
     });
     console.log(result);
     assert.equal(result.text,'한');

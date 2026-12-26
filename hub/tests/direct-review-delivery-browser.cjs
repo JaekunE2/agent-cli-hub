@@ -1,0 +1,57 @@
+'use strict';
+const assert=require('node:assert/strict');
+require('./sidechat-fixture.cjs')(async({p,feed,change,jobs})=>{
+ const writes=[],acks=[],gate=Promise.withResolvers();
+ const input=p.locator('[data-chat-prompt]:visible').first();
+ await p.route('**/api/term/send',async r=>{
+  writes.push(r.request().postDataJSON());
+  await gate.promise;
+  await r.fulfill({status:503,json:{}}).catch(()=>{});
+ });
+ await p.route('**/api/term/delivery',r=>{
+  acks.push(r.request().postDataJSON());
+  return r.fulfill({json:{ok:true,replayed:true}});
+ });
+ await input.fill('@compare @claude @agy 검토 요청');
+ const review=p.locator('[data-main-review]');
+ await review.uncheck();
+ await input.press('Enter');
+ const group=feed.locator('.direct-comparison');
+ await group.getByText(/시작 side1/).waitFor();
+ jobs[0].finish('첫 답변');
+ jobs[1].finish('두 번째 답변');
+ const send=group.locator('[data-direct-apply-group]');
+ await send.waitFor();
+ await input.fill('다음 초안');
+ const target=await p.evaluate(()=>{
+  const t=state.terms.find(t=>t.id==='2');
+  state.terms.unshift({...t,id:'9',startedAt:99});
+  Object.assign(state.features,{deliveryReceipts:true,deliveryLookup:true});
+  return t.sessionId;
+ });
+ await group.locator('[data-direct-sel]').first().uncheck();
+ const posted=p.waitForRequest('**/api/term/send');
+ await send.click();await posted;
+ const locked=await group.locator('[data-direct-sel]').first().isDisabled();
+ if(!locked)await group.locator('[data-direct-sel]').first().check();
+ assert.ok(await group.locator('[data-direct-apply]').first().isDisabled());
+ const unlocked=await send.isEnabled();
+ if(unlocked)await send.click();
+ const draft=await input.inputValue();
+ await change('1');
+ gate.resolve();
+ await p.waitForFunction(()=>!chatOutboxes.size);
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].id,'2');
+ assert.equal(writes[0].expectedStartedAt,1000);
+ assert.equal(writes[0].expectedSessionId,target);
+ assert.ok(writes[0].deliveryId);
+ assert.equal(writes[0].clearDraft,false);
+ assert.deepEqual(acks,writes);
+ assert.match(writes[0].text,/두 번째 답변/);
+ assert.doesNotMatch(writes[0].text,/첫 답변/);
+ assert.ok(locked&&!unlocked);
+ assert.equal(draft,'다음 초안');
+ assert.doesNotMatch(await feed.innerText(),/두 번째 답변/);
+ console.log('PASS one review, original terminal, receipt and draft');
+},390).catch(e=>{console.error(e);process.exitCode=1});

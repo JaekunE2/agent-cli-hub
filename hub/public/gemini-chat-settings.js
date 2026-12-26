@@ -55,5 +55,8 @@ function mountGeminiSettings(toggle, settings, hasDraft, onSwitch, onError) {
       toggle.focus();
     }
   };
-  return () => { apply.textContent = hasDraft() ? 'CLI로 전환하고 전송' : 'CLI로 이어가기'; };
+  return () => {
+    const label = hasDraft() ? 'CLI로 전환하고 전송' : 'CLI로 이어가기';
+    if (apply.textContent !== label) apply.textContent = label;
+  };
 }

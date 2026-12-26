@@ -10,13 +10,13 @@ const working = new Set(['working', 'waiting', 'stopping']);
 
 function recordAttempt(projects,projectId,taskId,run,apiState) {
   if(!run.apiAttemptId)return;
-  projects.remember([{projectId,taskId,agent:run.agent,sessionId:run.apiChatId,attempt:{
+  projects.remember([{projectId,taskId,usageRole:run.usageRole,agent:run.agent,sessionId:run.apiChatId,attempt:{
     apiAttemptId:run.apiAttemptId,apiState,startedAt:run.startedAt,model:run.model,
     ...(['done','failed','uncertain'].includes(apiState) && {endedAt:Date.now()})
   }}]);
 }
 
-async function startProjectApiTask(hub, project, task, draft, improvement) {
+async function startProjectApiTask(hub, project, task, draft, improvement, recheck) {
   if (hub.deletingProjects?.has(project.id)) throw new Error('프로젝트 기록을 삭제 중입니다.');
   if (['review', 'merge'].includes(task.stage) || (task.stage === 'done' && !improvement)) throw new Error('현재 상태에서 작업을 시작할 수 없습니다.');
   if ((task.prerequisites || task.after).some(id => !project.tasks.some(item => item.id === id && item.stage === 'done'))) throw new Error('선행 작업이 완료되면 시작할 수 있습니다.');
@@ -32,23 +32,27 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
   const workspace = versionWorkspace(project, task.version);
   const cwd = task.worktreePath || workspace;
   if (!workspace || !cwd) throw new Error('이 버전의 작업 폴더를 먼저 여세요.');
+  await require('./project-plan-guard').beforeLaunch(projects,project,task,cwd);
+  const readOnly=task.writePaths?.length===0;
   const target = await projectApiTarget(hub, task.apiExecution);
   const fileRun = await hub.fileRuns?.prepare(project.id, task.id, cwd, !!draft._rawPrompt, { reopen: !!improvement });
   const latest = projects.list().find(item => item.id === project.id);
   const current = latest?.tasks.find(item => item.id === task.id);
-  if (!current || current.stage !== task.stage || latest.cwd !== project.cwd || versionWorkspace(latest, current.version) !== workspace
+  const issue = recheck?.(latest,current);
+  if (issue) throw new Error(issue);
+  if (!current || JSON.stringify(current.writePaths)!==JSON.stringify(task.writePaths) || current.stage !== task.stage || latest.cwd !== project.cwd || versionWorkspace(latest, current.version) !== workspace
     || current.lastRun?.apiAttemptId!==task.lastRun?.apiAttemptId
     || current.lastRun?.startedAt!==task.lastRun?.startedAt
     || current.version !== task.version || current.worktreePath !== task.worktreePath || JSON.stringify(current.apiExecution) !== JSON.stringify(task.apiExecution)) {
     throw new Error('작업 설정이 변경되었습니다. 다시 시작하세요.');
   }
   if ((current.prerequisites || current.after).some(id => !latest.tasks.some(item => item.id === id && item.stage === 'done'))) throw new Error('선행 작업이 완료되면 시작할 수 있습니다.');
-  const same = previous && path.relative(previous.cwd, cwd) === '' && previous.agent === target.agent && previous.account === target.account
+  const same = previous && !!previous.projectReadOnly===readOnly && path.relative(previous.cwd, cwd) === '' && previous.agent === target.agent && previous.account === target.account
     && previous.serverId === target.serverId && (previous.model || '') === (target.model || '') && (previous.effort || '') === (target.effort || '');
-  const created = same ? previous : chats.create({ ...target, cwd }, { title: task.title, projectModel: target.model, projectEffort: target.effort });
+  const created = same ? previous : chats.create({ ...target, cwd }, { title: task.title, projectReadOnly:readOnly, projectModel: target.model, projectEffort: target.effort });
   const chat = chats.load(created.id);
   const autoDispatch = draft._autoDispatch !== false && draft.autoDispatch !== false;
-  const run = { agent: task.apiExecution.agent, source: 'task',apiAttemptId:require('node:crypto').randomUUID(),
+  const run = { usageRole:task.retryCount?'retry':'execution',agent: task.apiExecution.agent, source: 'task',apiAttemptId:require('node:crypto').randomUUID(),
     model:task.apiExecution.model, apiChatId: chat.id, apiRevision: chat.messages.length,
     ...(!autoDispatch ? { apiWaitingForPrompt: true } : {}),
     startedAt: Date.now(), ...(fileRun ? { fileRunId: fileRun.id } : {}) };
@@ -57,6 +61,7 @@ async function startProjectApiTask(hub, project, task, draft, improvement) {
   const prompt = [`[프로젝트] ${latest.name}${task.version ? ` · v${task.version}` : ''}`, `[작업] ${current.title}\n${current.detail}`,
     require('./project-checks').instructions(current), require('./project-ownership').instructions(current, latest), instructions,
     buildTaskHarnessPrompt(latest, current, target.agent, hub.projectHarness?.get()), deps && `[선행 작업 결과]\n${deps}`,
+    require('./project-wiki-context').context(hub,latest,current),
     hub.projectRefs?.promptBlock?.(latest.id, task.version), draft._rawPrompt && `[후속 지시]\n${draft._rawPrompt}`].filter(Boolean).join('\n\n');
   projects.save({ ...latest, tasks: latest.tasks.map(item => item.id === task.id ? { ...item, stage: 'doing',
     reviewPaused: false, reviewStatus: '', reviewNote: '', ...(improvement?.newTask ? { autoExclude: false } : {}),

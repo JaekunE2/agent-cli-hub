@@ -40,6 +40,7 @@ async function workspace(hub, input) {
 
 async function isolate(root) {
   const { root: repo, commit } = await candidateBaseline(root);
+  require('./git-internal-paths').assertOutside(repo);
   const parent = path.join(repo, '.hub-worktrees');
   await fs.mkdir(parent, { recursive: true });
   if (path.relative(parent, await fs.realpath(parent))) throw Error('작업 폴더가 외부에 연결되어 있습니다.');

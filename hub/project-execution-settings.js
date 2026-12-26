@@ -13,7 +13,9 @@ function executionSettings(raw, cleanApi) {
   for (const key of ['plan', 'card', 'merge']) {
     if (!Object.hasOwn(raw, key)) continue;
     try {
-      clean[key] = cleanTarget(raw[key], cleanApi, key !== 'plan');
+      if (key==='plan' && raw[key].agent==='cursor' && (raw[key].account || raw[key].effort))
+        throw Error('Cursor 설계는 로컬 CLI 계정을 사용합니다.');
+      clean[key] = cleanTarget(raw[key], cleanApi, true);
     } catch {
       throw new Error('설계·새 카드·충돌 해결에 사용할 실행기와 모델을 확인하세요.');
     }
@@ -28,9 +30,13 @@ function assign(target) {
     ? { apiExecution: target } : { agent, account, model, effort };
 }
 
-function mergeTarget(project, harness) {
+function mergeTarget(project, harness, hub) {
   if (project.execution?.merge) return project.execution.merge;
   const role = harness?.roles?.merge;
+  if (project.autoModel && !role?.agent && !role?.model && (!role?.effort || role.effort==='medium') && !role?.account) {
+    const {agent,account=''}=project;
+    return {agent,account,model:'',effort:''};
+  }
   const agent = role?.agent || project.agent || 'codex';
   const projectDefaults = agent === project.agent ? project : {};
   return { agent, account: role?.account || projectDefaults.account || '',

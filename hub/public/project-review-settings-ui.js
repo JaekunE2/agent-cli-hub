@@ -1,3 +1,11 @@
+const reviewCliNames = { agy:'AGY', claude:'Claude', codex:'Codex' };
+function paintProjectReviewButton(button, review) {
+  const target = review?.source === 'custom' && review.target;
+  const name = target ? reviewCliNames[target.agent] || projectApiName(target.agent) : review?.source === 'role' ? '교차 리뷰 역할' : '카드 기본값';
+  button.textContent = '검토 · ' + name + (review?.fallbacks?.length ? ' · 대체 ' + review.fallbacks.length : '');
+  button.title = ['프로젝트 검토 설정',name,target?.model,review?.autoFallback && '자동 대체'].filter(Boolean).join(' · ');
+}
+
 function projectReviewSettingsForm(project) {
   const stored = project.reviewSettings || { source: 'task', autoFallback: false, fallbacks: [] };
   const dialog = projectDialog('프로젝트 검토 설정', `
@@ -6,6 +14,10 @@ function projectReviewSettingsForm(project) {
       <option value="custom">검토 실행 방식 지정</option>
       <option value="role">공통 교차 리뷰 역할 사용</option>
     </select></label>
+    <div class="row pj-review-quick" role="group" aria-label="검토 AI 빠른 선택">
+      ${Object.keys(reviewCliNames).map(agent=>`<button type="button" class="ghost btn-sm" data-review-quick="${agent}" aria-pressed="false" title="${esc(projectApiName(agent))}">${reviewCliNames[agent]}</button>`).join('')}
+    </div>
+    <small class="ums">카드 담당은 유지하고 검토할 AI만 변경합니다.</small>
     <div data-review-primary></div>
     <p class="ums" data-review-route role="status"></p>
     <div data-review-fallbacks></div>
@@ -22,10 +34,14 @@ function projectReviewSettingsForm(project) {
     const reviewSettings = { source: source.value, autoFallback: auto.checked,
       ...(source.value === 'custom' ? { target: read(primary.firstElementChild) } : {}),
       fallbacks: [...fallbacks.children].map(read) };
-    const latest = (await api('/api/projects', { requireOk: true })).projects.find(p => p.id === project.id);
+    const latest = (await api(projectBoardUrl(project.id), { requireOk: true })).projects.find(p => p.id === project.id && !p.summaryOnly);
     if (!latest) throw new Error('프로젝트를 찾을 수 없습니다.');
+    if (JSON.stringify(latest.reviewSettings) !== JSON.stringify(project.reviewSettings))
+      throw new Error('다른 곳에서 검토 설정을 변경했습니다. 창을 다시 열어 최신 설정을 확인하세요.');
     await api('/api/projects', { method: 'POST', requireOk: true, body: { ...latest, reviewSettings } });
     await refreshProjects();
+    const button = document.querySelector('[data-leader-review]');
+    if (button?.dataset.leaderReview === project.id) paintProjectReviewButton(button, reviewSettings);
     toast('프로젝트 검토 설정을 저장했습니다.');
   });
   const source = dialog.querySelector('[name=reviewSource]');
@@ -34,7 +50,10 @@ function projectReviewSettingsForm(project) {
   const fallbacks = dialog.querySelector('[data-review-fallbacks]');
   const add = dialog.querySelector('[data-review-add]');
   const route = dialog.querySelector('[data-review-route]');
+  const quick = dialog.querySelectorAll('[data-review-quick]');
   const preview = () => {
+    const selected = source.value === 'custom' && primary.querySelector('[name=agent]')?.value;
+    for (const button of quick) button.setAttribute('aria-pressed', String(selected === button.dataset.reviewQuick));
     const base = source.value === 'custom' ? primary.querySelector('[data-review-summary]')?.textContent : source.selectedOptions[0]?.textContent;
     const next = [...fallbacks.querySelectorAll('[data-review-summary]')].map(el => el.textContent);
     if (auto.checked) next.push('가능하면 여유 모델·계정 자동 시도');
@@ -109,6 +128,16 @@ function projectReviewSettingsForm(project) {
     fallbacks.lastElementChild.querySelector('[name=agent]').focus();
   };
   const sync = () => { primary.hidden = source.value !== 'custom'; primary.firstElementChild.disabled = primary.hidden; preview(); };
+  for (const button of quick) button.onclick = () => {
+    source.value = 'custom';
+    const agent = primary.querySelector('[name=agent]');
+    if (agent.value !== button.dataset.reviewQuick) {
+      agent.value = button.dataset.reviewQuick;
+      agent.dispatchEvent(new Event('change', { bubbles:true }));
+    }
+    primary.querySelector('details').open = true;
+    sync();
+  };
   source.onchange = sync;
   sync();
 }

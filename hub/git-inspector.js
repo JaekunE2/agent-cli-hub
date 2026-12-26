@@ -35,14 +35,30 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false, i
   if (!cwd || !fs.existsSync(cwd)) return { ok: false, error: '작업 폴더를 찾을 수 없습니다.' };
   if (!require('./non-git-turn-snapshot').isGitWorkspace(cwd))
     return { ok: false, notRepo: true, error: 'Git 저장소가 아닙니다.' };
-  let topLevel = '', head = '';
-  try {
-    const args = ['rev-parse','--show-toplevel'];
-    if (changesOnly && !summary) args.push('--revs-only','HEAD');
-    [topLevel,head] = (await runGit(cwd,args)).trimEnd().split(/\r?\n/);
-  } catch {
-    return { ok: false, notRepo: true, error: 'Git 저장소가 아닙니다.' };
+  function readStatus(dir) {
+    return Promise.all([
+      runGit(dir, ['status', '--porcelain=v1', '-b', '-z', '--untracked-files=normal']),
+      summary || changesOnly ? '' : runGit(dir, ['worktree', 'list', '--porcelain']).catch(() => ''),
+      includePushTarget ? runGit(dir, ['for-each-ref','--points-at=HEAD','--format=%(if)%(HEAD)%(then)%(push:short)%(end)','refs/heads']).catch(()=>'') : '',
+      includePushTarget ? runGit(dir, ['config','--get','remote.origin.url'])
+        .then(raw => {
+          const { lab, base } = require('./forge').forge(raw.trim());
+          return { lab, base };
+        }).catch(() => null) : null,
+      summary || changesOnly ? '' : runGit(dir, ['log', '--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s', '-n', '20']).catch(() => ''),
+    ]);
   }
+
+  const args = ['rev-parse','--show-toplevel'];
+  if (changesOnly && !summary) args.push('--revs-only','HEAD');
+  // Porcelain v1 reports root-relative paths even from a nested session directory.
+  const [root, status] = await Promise.all([
+    runGit(cwd,args).catch(()=>null),
+    !file && (changesOnly || summary) ? readStatus(cwd).catch(error=>({error})) : null,
+  ]);
+  if (!root) return { ok: false, notRepo: true, error: 'Git 저장소가 아닙니다.' };
+  if (status?.error) throw status.error;
+  const [topLevel,head] = root.trimEnd().split(/\r?\n/);
 
   if (file) {
     const cleanRel = String(file).replace(/^["']|["']$/g, '');
@@ -63,17 +79,7 @@ async function inspectGit(cwd, { file = '', staged = false, untracked = false, i
     return { ok: true, file: cleanRel, staged: Boolean(staged), version, diff: diff || '(변경 내용 없음)' };
   }
 
-  const [statusRaw, worktreeRaw, pushRaw, origin, logRaw] = await Promise.all([
-    runGit(topLevel, ['status', '--porcelain=v1', '-b', '-z', '--untracked-files=normal']),
-    summary || changesOnly ? '' : runGit(topLevel, ['worktree', 'list', '--porcelain']).catch(() => ''),
-    includePushTarget ? runGit(topLevel, ['for-each-ref','--points-at=HEAD','--format=%(if)%(HEAD)%(then)%(push:short)%(end)','refs/heads']).catch(()=>'') : '',
-    includePushTarget ? runGit(topLevel, ['config','--get','remote.origin.url'])
-      .then(raw => {
-        const { lab, base } = require('./forge').forge(raw.trim());
-        return { lab, base };
-      }).catch(() => null) : null,
-    summary || changesOnly ? '' : runGit(topLevel, ['log', '--format=%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%at%x1f%s', '-n', '20']).catch(() => ''),
-  ]);
+  const [statusRaw, worktreeRaw, pushRaw, origin, logRaw] = status || await readStatus(topLevel);
 
   let branch = '', upstream = '', ahead = 0, behind = 0;
   const stagedFiles = [], unstagedFiles = [], untrackedFiles = [];

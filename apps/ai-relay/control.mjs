@@ -7,6 +7,8 @@ import {checkpoint} from './checkpoint.mjs'
 import {collaboration} from './team.mjs'
 import {password} from './identity.mjs'
 import {integrated} from './integrated.mjs'
+import {request} from './integrated-agents.mjs'
+import {missionService} from './mission-service.mjs'
 
 export async function controller(root,inspect=check,workflowsOnly=false){
   mkdirSync(root,{recursive:true,mode:0o700})
@@ -16,7 +18,7 @@ export async function controller(root,inspect=check,workflowsOnly=false){
   let team
   const start=()=>team??=collaboration(undefined,checkpoint(root),()=>config.continuousReviews)
   let flow
-  const workflow=()=>flow??=integrated(root,()=>start()(null).running)
+  const workflow=()=>flow??=integrated(root,()=>start()(null).running,undefined,()=>config.continuousReviews)
   let live,busy=false,warning=''
   const same=c=>live&&live.config.port===c.port&&live.config.address===c.address
   if(!workflowsOnly&&config.enabled&&secret){
@@ -25,10 +27,16 @@ export async function controller(root,inspect=check,workflowsOnly=false){
   }
   const state=()=>({config,interfaces:interfaces(),protected:!!secret,active:!!live,hub,
     fingerprint:live?.fingerprint,warning})
+  const manager=missionService(root,request)
+  if(workflowsOnly)manager.schedule()
   const api=async({action,settings,value})=>{
-    if(workflowsOnly&&!['team','integrated'].includes(action))throw Error('팀 작업만 지원합니다.')
+    if(workflowsOnly&&!['team','integrated','mission'].includes(action))throw Error('팀 작업만 지원합니다.')
     if(action==='state')return state()
-    if(action==='integrated')return workflow()(value)
+    if(action==='mission')return {job:await (value?.restore&&!value.op?manager.restore():manager.action(value))}
+    if(action==='integrated'){
+      const data=workflow()(value)
+      return value?.options?{...data,missionApi:1}:data
+    }
     if(action==='team'){
       if(value?.start&&flow?.().running)throw Error('통합 작업을 먼저 마쳐 주세요.')
       const {id,running,stopping,status,note,log,direct,account,count}=start()(value)
@@ -63,6 +71,6 @@ export async function controller(root,inspect=check,workflowsOnly=false){
       return state()
     }finally{busy=false}
   }
-  api.start=start
+  api.start=()=>{start();manager.schedule()}
   return api
 }

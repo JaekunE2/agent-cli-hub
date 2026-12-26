@@ -216,7 +216,7 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
     </details>
     ${cwd ? `<label class="row" style="gap:8px;align-items:flex-start;font-size:12.5px;color:var(--muted);cursor:pointer">
       <input type="checkbox" name="isolateFiles" style="margin-top:2px">
-      <span>이 시점의 작업 파일 스냅샷을 별도 Git 워크트리로 복제 <small style="display:block;opacity:.85">(원본 폴더와 파일 충돌 없이 독립 작업)</small></span>
+      <span>현재 커밋과 추적 중인 파일 변경을 별도 작업 폴더로 복제 <small style="display:block;opacity:.85">(Git이 추적하지 않는 파일은 제외됩니다)</small></span>
     </label>` : ''}
     <p role="alert" class="pj-error"></p>
     <div class="dlg-foot">
@@ -301,13 +301,13 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
         },
       });
       if (res.error) throw new Error(res.error);
-      window.hubSakuga?.split?.(btn);
+      window.hubStyleFx?.split?.(btn);
       d.close();
       await refreshOverview();
       const targetAg = String(fd.get('targetAgent') || sourceAg);
       select({ kind: 'term', id: res.term.id, ...(targetAg === 'agy' && res.childSessionId ? { agyResume: res.childSessionId } : {}) }, getSavedTermTab(null) || 'split');
       toast(res.isolatedWorktree
-        ? '이 시점의 파일 스냅샷(워크트리)과 함께 분기 대화를 시작했습니다'
+        ? '현재 작업 파일을 복제한 별도 폴더에서 분기 대화를 시작했습니다'
         : res.native
           ? '이 지점에서 네이티브 분기 대화를 시작했습니다'
           : '분기점 맥락을 전달한 새 대화를 시작했습니다');
@@ -318,7 +318,7 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
     }
   };
   d.showModal();
-  window.hubSakuga?.feedback?.(d, 'branch');
+  window.hubStyleFx?.feedback?.(d, 'branch');
 }
 
 function chatSendCursor(container) {
@@ -331,8 +331,9 @@ function chatPromptKey(text, agy = false) {
 }
 
 function isNewChatRecord(entry, message, row) {
+  if (entry.saving || !(row >= entry.minIndex)) return false;
   const when = Date.parse(message.ts);
-  return row >= entry.minIndex && (!Number.isFinite(when) || when >= entry.sentAt - 999);
+  return !Number.isFinite(when) || when >= entry.sentAt - 999;
 }
 
 function matchesChatRecord(entry, message, row, agy = false) {
@@ -356,38 +357,115 @@ function rememberLongPrompt(entry, container) {
   }).catch(() => {}); // Server receipts also include the digest.
 }
 
-function pendingChatHtml(pending, { stopped, activeWorking, canImmediate } = {}) {
-  if (!pending.length) return '';
+function currentChatHint(item) {
+  return !item.deliveryTarget || offlineChat.matches(item.deliveryTarget);
+}
+
+function chatPromptBody(text) {
+  const reference = window.messageQuote.parse(text);
+  return `<div class="msg-body">${reference ? window.messageQuote.html(reference) : ''}${linkPaths(esc(reference?.rest ?? text))}</div>`;
+}
+
+// The entry object survives status changes and edits. Equal text can belong to different sends.
+function patchPendingLines(bubble, rows, previous) {
+  const kept = new Map(rows.map(row => [row.item, row]));
+  for (const old of previous) {
+    const next = kept.get(old.item);
+    if (next) {
+      next.el = old.el;
+      next.changed = next.text !== old.text;
+      next.statusChanged = next.status !== old.status;
+    } else old.el.remove();
+  }
+  let cursor = bubble.firstElementChild;
+  for (const row of rows) {
+    const fresh = !row.el;
+    const el = row.el ||= document.createElement('div');
+    if (el !== cursor) bubble.insertBefore(el, cursor);
+    cursor = el.nextElementSibling;
+    if (fresh || row.changed) {
+      el.className = 'pending-line';
+      el.innerHTML = chatPromptBody(row.text);
+      hydrateSessionReferenceLinks(el);
+    } else if (!row.statusChanged) continue;
+    const note = el.children[1];
+    if (!row.status) note?.remove();
+    else if (note?.textContent !== row.status) {
+      const span = note || document.createElement('span');
+      span.textContent = row.status;
+      if (!note) { span.className = 'ums'; el.append(span); }
+    }
+  }
+}
+
+function syncChatPending(container, pending, mode) {
+  const live = container?.querySelector('#chatLiveHost');
+  if (!live?.isConnected) return false;
+  let card = live.querySelector('.msg-pending');
+  pending ||= (container._liveChatHints || []).filter(currentChatHint);
+  if (!pending.length && !card) return false;
+  const previous = card?._lines || [];
+  const lead = pending[0];
+  const sameLead = previous[0]?.item === lead;
+  const state = mode || (sameLead && card?._mode) || {};
+  const { stopped, activeWorking } = state;
   const waiting = pending.filter(item => item.waiting || item.queueId).length;
   const paused = pending.some(item => item.held || ['미전송','전달 여부 확인 필요'].includes(item.queueLabel));
   const only = pending.length===1 && pending[0];
-  const label = only?.queueLabel || (only?.queueId && '허브 접수 · CLI 전달 대기') || (only?.waiting && !paused && '앞선 메시지 전송 대기') || (paused ? '전송 보류 · 앞선 메시지를 확인하세요' : waiting ? '자동 전송 대기 · ' + waiting + '건'
+  const label = (only?.held && '전송 보류 · 앞선 메시지를 확인하세요') || only?.queueLabel || (only?.queueId && '허브 접수 · CLI 전달 대기') || (only?.waiting && !paused && '앞선 메시지 전송 대기') || (paused ? '전송 보류 · 앞선 메시지를 확인하세요' : waiting ? '자동 전송 대기 · ' + waiting + '건'
     : stopped ? '작업 중단' : pending.some(item => item.sending) ? '전송 중…'
     : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중');
   const rows = pending.map(item => {
-    const reference = window.messageQuote.parse(item.text);
     const status = item.queueLabel || (item.waiting || item.queueId ? '전송 대기' : item.sending && waiting ? '전송 중' : '');
-    const state = status && !only ? `<span class="ums">${esc(status)}</span>` : '';
-    return `<div class="pending-line"><div class="msg-body">${reference ? window.messageQuote.html(reference) : ''}${linkPaths(esc(reference?.rest ?? item.text))}</div>${state}</div>`;
+    return { item, text:item.text, status:only ? '' : status };
   });
-  const now = canImmediate ? '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>' : '';
-  return `<div class="msg user msg-pending"><div class="msg-bubble">${rows.join('')}</div><div class="msg-meta"><span>${label}</span>${now}</div></div>`;
-}
+  const immediate = !!state.sendNow && !waiting && !pending.some(item => item.sending);
+  if (card) card._mode = state;
+  const sameMessages = rows.length === previous.length &&
+    rows.every(({item,text}, i) => item === previous[i].item && text === previous[i].text);
+  if (sameMessages && card?._label === label && card._immediate === immediate &&
+      rows.every(({status}, i) => status === previous[i].status)) return false;
 
-// Do not wait for a transcript or terminal read to echo a submitted prompt.
-function paintChatPending(container) {
-  const live = container?.querySelector('#chatLiveHost');
-  if (!live?.isConnected) return;
-  const follow = ChatFeed.atEnd(container);
-  live.querySelector('.msg-pending')?.remove();
-  live.insertAdjacentHTML('afterbegin', pendingChatHtml(container._liveChatHints || []));
+  // Status-only updates leave prompt text intact. Reading the selection here would force layout.
+  if (!sameMessages && !mode && card && ChatFeed.defer(card, () => paintChatPending(container))) return false;
+  // The live host observer follows new rows before paint without forcing two layouts.
+  const follow = !container._pendingResize && !sameMessages && !mode &&
+    !container._editingPrompt?.() && ChatFeed.atEnd(container);
+  if (!lead) card.remove();
+  else {
+    if (!card) {
+      live.insertAdjacentHTML('afterbegin','<div class="msg user msg-pending"><div class="msg-bubble"></div><div class="msg-meta"><span></span></div></div>');
+      card = live.firstElementChild;
+      card._mode = state;
+    }
+    patchPendingLines(card.firstElementChild, rows, previous);
+    card._lines = rows;
+    const meta = card.lastElementChild;
+    if (card._label !== label) meta.firstElementChild.textContent = card._label = label;
+    if (card._immediate !== immediate || !sameLead) {
+      meta.querySelector('[data-pending-send-now]')?.remove();
+      card._immediate = immediate;
+      if (immediate) {
+        meta.insertAdjacentHTML('beforeend', '<button type="button" class="msg-send-now-btn" data-pending-send-now title="응답 대기 중이거나 보류된 메시지를 중단(Esc) 후 즉시 전송합니다">즉시 보내기</button>');
+        const button = meta.lastElementChild;
+        button.onclick = () => state.sendNow(lead,button);
+      }
+    }
+  }
   if (follow) container.scrollTop = container.scrollHeight;
+  return !sameMessages;
 }
 
-function recordPendingChatMessage(container, { termId, consolePid, text, submittedText, sending = false, cursor = chatSendCursor(container) }) {
+// Echo local submissions immediately, without waiting for terminal or transcript reads.
+function paintChatPending(container) {
+  return syncChatPending(container);
+}
+
+function recordPendingChatMessage(container, { termId, consolePid, consoleTarget, text, submittedText, sending = false, cursor = chatSendCursor(container) }) {
   if (!container) return null;
-  const entry = { ...cursor, termId, consolePid, text, sending, submittedText: submittedText || text,
+  const entry = { ...cursor, termId, consolePid, consoleTarget, text, sending, submittedText: submittedText || text,
     until: Date.now() + 30000 };
+  container._onChatSubmit?.();
   (container._liveChatHints ||= []).push(entry);
   rememberLongPrompt(entry, container);
   container._triggerPoll?.();
@@ -404,6 +482,95 @@ function removePendingChatMessage(container, entry) {
   }
 }
 
+// Old recordings can contain a report from an already closed request.
+// Filter only standalone assistant lines. Quoted text and fenced examples stay readable.
+function visibleChatReports(text, terminal = false) {
+  if (!text.includes('[[HUB_PROGRESS|') && !(terminal && (text.includes('[[') || text.includes('HUB_PROGRESS')))) return text;
+  const rows = text.split('\n'), out = [];
+  const prefix = '[[HUB_PROGRESS|';
+  let fence = '';
+  for (let i = 0; i < rows.length; i++) {
+    const line = rows[i].trim();
+    const block = /^(`{3,}|~{3,})/.exec(line);
+    if (block) {
+      if (!fence) fence = block[0];
+      else if (line.startsWith(fence) && !line.slice(fence.length).trim()) fence = '';
+    }
+    let value = terminal ? line.replace(/^[•●]\s*/, '') : line;
+    if (!fence && value.startsWith('[')) {
+      let end = i, wrapped = i;
+      // The terminal may wrap the prefix, ID or the closing brackets across lines.
+      if (terminal) {
+        while (value.length < 480 && end + 1 < rows.length &&
+            (prefix.startsWith(value) || value.startsWith(prefix))) {
+          const next = rows[end + 1];
+          if (value.endsWith(']]') && next.trim() !== ']') break;
+          if (/^\s*(?:[•●◦›❯]\s|\[\[HUB_PROGRESS\|)/.test(next)) break;
+          value += next.trim();
+          if (wrapped === end && /^\s/.test(next)) wrapped++;
+          end++;
+        }
+      }
+      const row = /^\[\[HUB_PROGRESS\|[a-f0-9]{24}\|(?:\?|0|[1-9]\d?|100)\|([^\r\n]{1,300})\]\]$/.exec(value);
+      if (row && row[1].trim() && !/[\x00-\x1f\x7f]/.test(row[1])) {
+        i = end;
+        continue;
+      }
+      if (terminal && value.startsWith('[[HUB_') && !value.includes(']]') &&
+          (prefix.startsWith(value) || value.startsWith(prefix))) {
+        // Until the closing brackets arrive, omit only indented continuations.
+        i = wrapped;
+        continue;
+      }
+    }
+    out.push(rows[i]);
+  }
+  return out.join('\n');
+}
+
+// Preserve global indices for jumping, pinning and copying, and the original network snapshot.
+function chatDisplayPage(page) {
+  let clean;
+  page.messages?.forEach((m, i) => {
+    if (m.role !== 'assistant' || !m.text?.includes('[[HUB_PROGRESS|') || m.text.startsWith('⚙')) return;
+    const text = visibleChatReports(m.text);
+    if (text === m.text) return;
+    clean ??= page.messages.slice();
+    clean[i] = { ...m, text };
+  });
+  return clean ? { ...page, messages: clean } : page;
+}
+
+// Keep the disclosure, keyboard focus and inner scroll position as tools arrive.
+function syncToolGroups(host, groups, terms) {
+  if (!groups.size) return;
+  for (const detail of host.querySelectorAll(':scope > details.toolgrp')) {
+    const { summary, rows } = groups.get(detail.dataset.tgKey);
+    if (detail._toolSummary !== summary) {
+      detail.firstElementChild.innerHTML = summary;
+      detail._toolSummary = summary;
+    }
+    const body = detail.lastElementChild;
+    const previous = detail._toolRows || [];
+    let start = 0, added = 0, same = 0;
+    while (previous[start]?.gi < rows[0].gi) start++;
+    while (rows[added]?.gi < previous[0]?.gi) added++;
+    while (added + same < rows.length && rows[added + same].gi === previous[start + same]?.gi &&
+      rows[added + same].m.text === previous[start + same].m.text) same++;
+    // Keep the first shared tool at its visual offset as either end of the window moves.
+    const kept = (start || added) && same && detail.open && body.children[start];
+    const offset = () => kept.offsetTop - body.firstElementChild.offsetTop;
+    const top = kept && body.scrollTop - offset();
+    for (let i = 0; i < start; i++) body.firstElementChild.remove();
+    while (body.childElementCount > same) body.lastElementChild.remove();
+    const html = list => list.map(x => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('');
+    if (added) body.insertAdjacentHTML('afterbegin', html(rows.slice(0, added)));
+    if (added + same < rows.length) body.insertAdjacentHTML('beforeend', html(rows.slice(added + same)));
+    if (kept) body.scrollTop = Math.max(0, top + offset());
+    detail._toolRows = rows;
+  }
+}
+
 function formatLiveTermPreview(lines, maxLines = 14) {
   if (!Array.isArray(lines) || !lines.length) return '';
   const cleaned = lines
@@ -416,37 +583,53 @@ function formatLiveTermPreview(lines, maxLines = 14) {
       return true;
     });
   while (cleaned.length && /^\s*[>›❯$#]\s*$/.test(cleaned[cleaned.length - 1])) cleaned.pop();
-  return cleaned.join('\n')
-    .replace(/ ?\[Hub\s+SMART\s+(?:[0-9a-f]\s*){24}\](?:\s+For\s+(?:THIS\s+request\s+only:|this\s+and\s+later\s+requests\s+ONLY)[\s\S]{0,800}?(?:separate\s+normal\s+final\s+reply\.|or\s+with\s+100\s+and\s+your\s+final\s+reply\.|$))?/g,'')
-    .replace(/\[\[HUB_PROGRESS\|[0-9a-f\s]{24,36}\|[^\]]{1,430}\]\]/g,'')
-    .split('\n').slice(-maxLines).join('\n').trimEnd();
+  const text = cleaned.join('\n')
+    .replace(/ ?\[Hub\s+SMART\s+(?:[0-9a-f]\s*){24}\](?:\s+For\s+(?:THIS\s+request\s+only:|this\s+and\s+later\s+requests\s+ONLY)[\s\S]{0,800}?(?:separate\s+normal\s+final\s+reply\.|or\s+with\s+100\s+and\s+your\s+final\s+reply\.|$))?/g,'');
+  return visibleChatReports(text, true).split('\n').slice(-maxLines).join('\n').trimEnd();
 }
 
 function parseInteractivePrompt(lines) {
   if (!Array.isArray(lines) || !lines.length) return null;
   const cleaned = lines
-    .map((l) => String(l ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\s+$/, ''))
-    .slice(-48);
+    .slice(-48)
+    .map(l => String(l ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd()
+      .replace(/^\s*[│┃]/,'').replace(/[│┃]$/,'').trimEnd());
   while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
   if (cleaned.length < 3) return null;
 
   const tailText = cleaned.slice(-4).join('\n');
-  const hasNavFooter = /(?:navigate[^\n]*(?:select|enter)|enter\s+(?:to\s+)?(?:confirm|select)|arrow keys to select)/i.test(tailText);
-  if (!hasNavFooter) return null;
+  const nav = /(?:navigate[^\n]*(?:select|enter)|enter\s+(?:to\s+)?(?:confirm|select|submit)|arrow keys to select|(?:enter|엔터)(?:키)?(?:로|를 눌러|\s*[:·])\s*(?:확인|선택))/i;
+  const goalTitle = /^(?:(?:replace|clear|delete|remove|resume)(?: (?:the|current|paused|this))? goal|(?:현재 )?목표.{0,24}(?:삭제|지우|교체|재개).{0,15})[?？]$/i;
+  const last = cleaned.at(-1).trim();
+  const numberedEnd = /^(?:[›❯>●]\s*)?\d+[.)]\s+\S/.test(last);
+  if (!nav.test(tailText) && !numberedEnd) return null;
 
   // Strip footer hint lines from bottom
   let end = cleaned.length;
-  while (end > 0 && /(?:navigate|enter\s+(?:to\s+)?(?:confirm|select)|esc\s+(?:to\s+)?(?:skip|cancel|deny|reject)|arrow keys|^[\s─━═·]+$)/i.test(cleaned[end - 1].trim())) {
+  while (end > 0) {
+    const line = cleaned[end - 1].trim();
+    if (line && !nav.test(line) && !/^(?:esc\s+(?:to\s+)?(?:back|skip|cancel|deny|reject)|[─━═·╰╯└┘]+$)/i.test(line)) break;
     end--;
   }
+  if (end === cleaned.length && !numberedEnd) return null;
   const body = cleaned.slice(0, end);
+  // Some CLI confirmations show a cursor and two choices without numbers.
+  if (nav.test(tailText) && body.length >= 3 && /[?？]$/.test(body.at(-3).trim())) {
+    const pair = body.slice(-2).map(line => /^(?:([›❯>●])\s*)?(.+)$/.exec(line.trim()));
+    const labels = pair.map(m => m?.[2] || '');
+    if (pair.filter(m => m?.[1]).length === 1 &&
+        labels.some(t => /^(?:yes|clear|delete|remove|예|삭제|확인)(?:$|[ ,(])/i.test(t)) &&
+        labels.some(t => /^(?:no|cancel|keep|아니요|취소|유지)(?:$|[ ,(])/i.test(t))) {
+      pair.forEach((m,i) => { body[body.length-2+i] = (m[1] || '') + (i+1) + '. ' + m[2]; });
+    }
+  }
   // Walk backward from the bottom to isolate ONLY the active choice menu (ignoring earlier numbered lists in scrollback)
   const choicesReversed = [];
   let firstChoiceIdx = -1;
   let pendingWrap = [];
   for (let i = body.length - 1; i >= 0; i--) {
     const raw = body[i];
-    const mNum = /^\s*([›❯>])?\s*(\d+)[.)]\s+(.+)$/.exec(raw);
+    const mNum = /^(?:([›❯>●])\s*)?(\d+)[.)]\s+(.+)$/.exec(raw.trimStart());
     if (mNum) {
       const label = [mNum[3].trim(), ...pendingWrap].join(' ').trim();
       pendingWrap = [];
@@ -469,21 +652,31 @@ function parseInteractivePrompt(lines) {
     if (choicesReversed.length > 0) break;
   }
   const choices = choicesReversed.reverse();
-  if (choices.length < 2 || !choices.some((c) => c.selected) || !choices.every((c, i) => c.num === i + 1)) return null;
+  if (choices.length < 2 || choices.filter(c => c.selected).length !== 1 || !choices.every((c, i) => c.num === i + 1)) return null;
   const selectedIndex = choices.findIndex((c) => c.selected);
   const qStart = (() => {
     for (let i = firstChoiceIdx - 1; i >= Math.max(0, firstChoiceIdx - 8); i--) {
-      if (/^\s*(?:Question\s+\d+\/\d+:|Do you want to|Allow Codex to|Trust (?:this|the))/i.test(body[i])) return i;
+      if (goalTitle.test(body[i].trim()) || /^\s*(?:Question\s+\d+\/\d+:|Do you want to|Allow Codex to|Trust (?:this|the))/i.test(body[i])) return i;
     }
     return Math.max(0, firstChoiceIdx - 4);
   })();
   const qLines = body.slice(qStart, firstChoiceIdx).map((l) => l.trim()).filter(Boolean);
+  if (numberedEnd && !qLines.some(line => goalTitle.test(line))) return null;
+  if (goalTitle.test(qLines[0])) {
+    // Codex popups can leave parts of the composer visible beside the menu.
+    for (let i = qLines.length - 1; i > 0; i--) {
+      qLines[i] = qLines[i].replace(/^.*?\s{2,}((?:New objective|Goal):)/i,'$1');
+      if (/^(?:GP(?:T[\w.-]*)?|›\s*)$/.test(qLines[i])) qLines.splice(i,1);
+    }
+  }
   const question = qLines.join('\n') || '선택이 필요합니다';
-  const key = `${question}|${selectedIndex}|${choices.map((c) => `${c.num}:${c.label}`).join('|')}`;
   const multi = /space\s+toggle.*enter\s+submit/i.test(tailText);
+  const key = JSON.stringify([question, selectedIndex, choices.map(c => c.label), multi]);
   return { question, choices, selectedIndex, key, multi };
 }
 
+// Keep the latest turns mounted. The observer expands the window for short rows.
+const chatEagerRows = 6, chatAnchorRadius = 8;
 // Keep live DOM (opened details, code scroll and previews) for identical rows.
 globalThis.ChatFeed = (() => {
   const snapshots = new WeakMap();
@@ -495,13 +688,15 @@ globalThis.ChatFeed = (() => {
     if (positions.size > 100) positions.delete(positions.keys().next().value);
   }
   function locked(host) {
+    if (!host.firstChild) return false;
     const sel = getSelection();
     return !!host.querySelector('.msg-edit-box') ||
-      (!!sel?.rangeCount && !sel.isCollapsed && sel.getRangeAt(0).intersectsNode(host));
+      (sel?.type === 'Range' && sel.rangeCount > 0 && sel.getRangeAt(0).intersectsNode(host));
   }
   // Keep the real composer free for the next draft. Animate only the visible text.
   function chatSendWave(input) {
     if (document.documentElement.dataset.navEffect === 'plain') return;
+    if (document.documentElement.dataset.theme === 'matrix') return window.hubAscii?.send(input);
     const fx = window.hubVfx?.level();
     const text = input.value;
     if (!fx || fx === 'off' || window.hubMotion?.reduced() ||
@@ -522,9 +717,10 @@ globalThis.ChatFeed = (() => {
     });
     const node = document.createTextNode(text);
     wave.append(node);
+    const top = input.scrollTop, left = input.scrollLeft;
     document.body.append(wave);
-    wave.scrollTop = input.scrollTop;
-    wave.scrollLeft = input.scrollLeft;
+    if (top) wave.scrollTop = top;
+    if (left) wave.scrollLeft = left;
     const range = document.createRange();
     const glyphs = [];
     for (const {segment,index} of new Intl.Segmenter().segment(text)) {
@@ -537,15 +733,16 @@ globalThis.ChatFeed = (() => {
       glyphs.push([segment,r]);
       if (glyphs.length >= 360) break;
     }
-    wave.replaceChildren();
     if (!glyphs.length) return wave.remove();
+    // The overlay has a fixed border box. Finish measuring before changing its contents.
+    const bounds = wave.getBoundingClientRect();
+    wave.replaceChildren();
     input.classList.add('chat-waving');
     wave.style.padding = '0';
     wave.style.textIndent = '0';
-    const spray = fx === 'vivid' && window.hubSakuga?.enabled();
+    const spray = fx === 'vivid' && window.hubStyleFx?.enabled();
     const strength = spray ? Math.min(1,glyphs.length / 48) : 1;
     const lift = fx === 'subtle' ? 3 : 5 + strength*2;
-    const bounds = wave.getBoundingClientRect();
     const height = Math.min(bounds.height, 58);
     const width = Math.min(bounds.width * .85, height * 6);
     const travel = bounds.width + width;
@@ -610,11 +807,12 @@ globalThis.ChatFeed = (() => {
       else {
         // A multiline composer can shrink as soon as its draft clears.
         const now = input.getBoundingClientRect();
-        const inset = Math.max(0, bounds.height - input.clientHeight);
-        wave.style.left = now.left + input.clientLeft + 'px';
-        wave.style.top = now.top + input.clientTop - inset + 'px';
+        const { clientHeight, clientLeft, clientTop } = input;
+        const inset = Math.max(0, bounds.height - clientHeight);
+        wave.style.left = now.left + clientLeft + 'px';
+        wave.style.top = now.top + clientTop - inset + 'px';
         wave.style.clipPath = `inset(${inset}px 0 0)`;
-        surf.style.height = Math.min(height, input.clientHeight) + 'px';
+        surf.style.height = Math.min(height, clientHeight) + 'px';
         requestAnimationFrame(check);
       }
     }
@@ -630,12 +828,23 @@ globalThis.ChatFeed = (() => {
     const top = scroll.getBoundingClientRect().top;
     const attrs = ['data-gi', 'data-structured-row', 'data-feed-row', 'data-direct-id', 'data-tg-key'];
     const rows = host.querySelectorAll(attrs.map(name => '[' + name + ']').join(','));
-    for (const row of rows) {
+    let start=0;
+    if (host.id==='chatMsgsHost') {
+      let end=rows.length;
+      while(start<end) {
+        const mid=(start+end)>>>1;
+        if (rows[mid].getBoundingClientRect().bottom<top+4) start=mid+1;
+        else end=mid;
+      }
+    }
+    for (let i=start;i<rows.length;i++) {
+      const row=rows[i];
       const rect = row.getBoundingClientRect();
       if (rect.bottom < top + 4) continue;
       const attr = attrs.find(name => row.hasAttribute(name));
       const id = row.getAttribute(attr);
-      return { sel: `[${attr}="${CSS.escape(id)}"]`, offset: rect.top - top, id };
+      const prefix = row.classList.contains('msg-direct-a') ? '.msg-direct-a' : '';
+      return { sel: `${prefix}[${attr}="${CSS.escape(id)}"]`, offset: rect.top - top, id };
     }
   }
   function restore(scroll, host, anchor, fallback) {
@@ -643,7 +852,84 @@ globalThis.ChatFeed = (() => {
     if (row) scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
     else scroll.scrollTop = fallback;
   }
-  function patch(host, parts) {
+  // Retain row anchors, actions and listeners. Park older answer bodies outside the live DOM.
+  const parked = new WeakMap();
+  // Keep user text, keyboard targets and accessible button names in the document.
+  const pendingIcons = new WeakMap();
+  function showIcons(row) {
+    const icons=pendingIcons.get(row);
+    pendingIcons.delete(row);
+    const buttons=row.querySelectorAll(':scope > .msg-meta > .msg-acts > button');
+    buttons.forEach((button,i)=>{ if (icons[i] && !button.hasChildNodes()) button.innerHTML=icons[i]; });
+  }
+  function syncRowIndex(el,index) {
+    el.dataset.mi=index;
+    for (const action of ['quote','edit','copy','fork','memory']) {
+      const attr='data-'+action+'-mi';
+      el.querySelector('['+attr+']')?.setAttribute(attr,index);
+    }
+  }
+  function reveal(row) {
+    const saved = parked.get(row);
+    if (!saved) return;
+    parked.delete(row);
+    row.style.removeProperty('height');
+    if (typeof saved==='string') {
+      row.innerHTML=saved;
+      syncRowIndex(row,row.dataset.mi);
+    } else for (const [el,content] of saved) el.replaceChildren(content);
+    row.removeAttribute('data-parked');
+  }
+  function windowAnswers(host, rows) {
+    const scroll=host.closest('.chat-scroll');
+    if (!window.IntersectionObserver || !scroll) return;
+    const observer = host._answerWindow ||= new IntersectionObserver(entries=>{
+      const batch=[], icons=[];
+      for (const {target:row,isIntersecting,boundingClientRect:rect} of entries) {
+        if (!row.isConnected || row.parentNode!==host) continue;
+        if (pendingIcons.has(row)) {
+          if (isIntersecting) { observer.unobserve(row); icons.push(row); }
+          continue;
+        }
+        if (isIntersecting) {if (parked.has(row)) batch.push([row,0]);continue;}
+        if (!rect.height || !rect.width || parked.has(row) || row.matches(':focus-within,.target') ||
+            locked(row) || row.querySelector('input,textarea,details,video,iframe,[contenteditable],.chat-result-previews')) continue;
+        batch.push([row,rect.height]);
+      }
+      // Restore once per batch when estimated heights above the reader become real.
+      const keep=batch.some(([row,h])=>!h && typeof parked.get(row)==='string') && anchor(scroll,host);
+      const top = keep && scroll.scrollTop;
+      // Do not invalidate layout with icon writes before reading the anchor.
+      icons.forEach(showIcons);
+      for (const [row,height] of batch) {
+        if (!height) {reveal(row);continue;}
+        const saved=[];
+        for (const el of row.querySelectorAll(':scope > .msg-col > .msg-bubble,:scope > .msg-av')) {
+          const content=document.createDocumentFragment();
+          while(el.firstChild) content.append(el.firstChild);
+          saved.push([el,content]);
+        }
+        if (!saved.length) continue;
+        parked.set(row,saved);
+        row.style.height=height+'px';
+        row.dataset.parked='1';
+      }
+      if (keep) restore(scroll,host,keep,top);
+    },{root:scroll,rootMargin:'500px 0px'});
+    const cutoff=rows.length>=60 ? rows.length-chatEagerRows : 0;
+    for (let i=0;i<rows.length;i++) {
+      const row=rows[i].nodes[0];
+      if (pendingIcons.has(row)) {
+        if (i<cutoff) observer.observe(row);
+        else { observer.unobserve(row); showIcons(row); }
+        continue;
+      }
+      if (!row?.matches?.('.msg.assistant[data-gi]')) continue;
+      if (i<cutoff) observer.observe(row);
+      else {observer.unobserve(row);reveal(row);}
+    }
+  }
+  function patch(host, parts, lazyAnswers) {
     const prev = snapshots.get(host);
     const pool = new Map();
     for (const row of prev || []) {
@@ -661,13 +947,36 @@ globalThis.ChatFeed = (() => {
       if (row) {
         const el = row.nodes[0];
         if (index != null && el.dataset.mi !== index) {
-          el.dataset.mi = index;
-          for (const action of ['quote', 'edit', 'copy', 'fork', 'memory']) {
-            const attr = 'data-' + action + '-mi';
-            el.querySelector('[' + attr + ']')?.setAttribute(attr, index);
-          }
+          syncRowIndex(el,index);
         }
         return row;
+      }
+      // Defer parsing offscreen markdown and icons until the row enters the overscan area.
+      if (lazyAnswers?.has(html) && window.IntersectionObserver) {
+        if (html.startsWith('<div class="msg user"')) {
+          const icons=[];
+          const at=html.indexOf('<span class="msg-acts">');
+          const end=html.indexOf('</button></span>',at);
+          if (at>=0 && end>at) {
+            const stop=end+'</button>'.length;
+            const actions=html.slice(at,stop).replace(/(<button\b[^>]*>)([\s\S]*?)<\/button>/g,(_,tag,icon)=>{
+              icons.push(icon);
+              return tag+'</button>';
+            });
+            html=html.slice(0,at)+actions+html.slice(stop);
+          }
+          template.innerHTML=html;
+          const row=template.content.firstElementChild;
+          pendingIcons.set(row,icons);
+          return {key,nodes:[row]};
+        }
+        const start=html.indexOf('>')+1;
+        template.innerHTML=html.slice(0,start)+'</div>';
+        const row=template.content.firstElementChild;
+        row.style.height='120px';
+        row.dataset.parked='1';
+        parked.set(row,html.slice(start,-6));
+        return {key,nodes:[row]};
       }
       template.innerHTML = html;
       return { key, nodes: [...template.content.childNodes] };
@@ -693,7 +1002,10 @@ globalThis.ChatFeed = (() => {
       if (height) node.style.containIntrinsicHeight = 'auto ' + height + 'px';
     }
     for (const rows of pool.values()) {
-      for (const row of rows) for (const node of row.nodes) node.remove();
+      for (const row of rows) for (const node of row.nodes) {
+        if (node.nodeType===1) host._answerWindow?.unobserve(node);
+        node.remove();
+      }
     }
     const added = [];
     let cursor = target.firstChild;
@@ -716,6 +1028,7 @@ globalThis.ChatFeed = (() => {
       node.classList.add('feed-measured');
     });
     snapshots.set(host, next);
+    if (lazyAnswers?.size || next.length>=60 || host._answerWindow) windowAnswers(host,next);
   }
   // A selection can span multiple bubbles. Resume only the newest pending render.
   function defer(host, resume) {
@@ -738,7 +1051,78 @@ globalThis.ChatFeed = (() => {
       }
     }
   });
-  return { patch, locked, defer, remember, anchor, restore, clearSent, position: key => positions.get(key),
+  // Finish visible calls even if a reader or a new draft is holding back the transcript.
+  function finishDirect(scroll, host, calls, resume) {
+    const rows = snapshots.get(host);
+    if (!rows) return false;
+    const live = new Set(Array.from(host.querySelectorAll('[data-direct-body]'), el => el.dataset.directBody));
+    const ready = new Set(calls.filter(c => live.has(c.id) && c.status !== 'running').map(c => c.compareId || c.id));
+    if (!ready.size) return false;
+    const changes = [];
+    let paused = false;
+    for (const row of rows) {
+      const node = row.nodes[0];
+      const id = node?.dataset?.compareGroup || node?.dataset?.directId;
+      if (!ready.has(id) || node.parentNode !== host) continue;
+      const group = calls.filter(c => (c.compareId || c.id) === id);
+      if (row.nodes.some(n => n.nodeType === 1 && defer(n, resume))) { paused = true; continue; }
+      changes.push([row, window.HUB_DIRECT_CLI.renderGroup(group)]);
+    }
+    if (!changes.length) return paused;
+    const follow = ChatFeed.atEnd(scroll) && !scroll._editingPrompt?.();
+    const top = scroll.scrollTop, keep = !follow && anchor(scroll, host);
+    const template = document.createElement('template');
+    for (const [row, html] of changes) {
+      template.innerHTML = html;
+      const nodes = [...template.content.childNodes];
+      host.insertBefore(template.content, row.nodes[0]);
+      for (const n of row.nodes) n.remove();
+      row.nodes = nodes;
+      row.key = html;
+    }
+    if (follow) scroll.scrollTop = scroll.scrollHeight;
+    else restore(scroll, host, keep, top);
+    return true;
+  }
+  async function openSession(view, endpoint, id) {
+    const gen=viewGen;
+    const lifetime=new AbortController();
+    const stop=view._stopChatReads=()=>{
+      lifetime.abort();
+      if (view._stopChatReads===stop) delete view._stopChatReads;
+    };
+    const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(20000)]);
+    try {
+      const chat=await api(endpoint+'?id='+encodeURIComponent(id),{requireOk:true,signal});
+      if (lifetime.signal.aborted || gen!==viewGen) return;
+      if (chat?.id!==id || !Array.isArray(chat.messages)) throw Error('대화 기록을 표시하지 못했습니다.');
+      stop();
+      return chat;
+    } catch (error) {
+      if (lifetime.signal.aborted || gen!==viewGen) return;
+      view.innerHTML='<div class="empty" role="status"><span></span> <button type="button" class="btn-sm" data-retry-session>다시 시도</button></div>';
+      $('span',view).textContent=signal.aborted ? '대화 기록을 표시하지 못했습니다.' : error.message;
+      const retry=()=>{
+        if (gen!==viewGen || lifetime.signal.aborted || state.sel.id!==id) return;
+        stop();
+        select(state.sel);
+      };
+      $('[data-retry-session]',view).onclick=retry;
+      if (!error.status || error.status>=500) {
+        window.addEventListener('online',retry,{signal:lifetime.signal});
+        window.addEventListener('hub-reconnected',retry,{signal:lifetime.signal});
+      }
+    }
+  }
+  function focusReply(scroll,row) {
+    // A deferred page can add this row in the same click, before its entrance observer runs.
+    row._feedUpdate = true;
+    row.getAnimations().find(a => ['hub-msg-ai-in','hub-msg-mobile-in','sakuga-message'].includes(a.animationName))?.finish();
+    scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+  }
+  return { patch, finishDirect, locked, defer, remember, anchor, restore, clearSent, openSession, focusReply, position: key => positions.get(key),
     atEnd: el => el.scrollHeight - el.clientHeight - el.scrollTop <= 2 };
 })();
 
@@ -773,12 +1157,8 @@ globalThis.ChatFeed.follow = function (scroll, input, buttonHost) {
     const row = replies && replies[Math.max(0, replies.length - unread)];
     unread = 0;
     if (row) {
-      // Measure the destination after its entrance transform settles.
-      row.getAnimations().find(a => ['hub-msg-ai-in','sakuga-message'].includes(a.animationName))?.finish();
-      window.hubSakuga?.chatInk?.(scroll,1);
-      scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
-      row.tabIndex = -1;
-      row.focus({ preventScroll: true });
+      window.hubStyleFx?.chatInk?.(scroll,1);
+      ChatFeed.focusReply(scroll,row);
     } else scroll.scrollTop = scroll.scrollHeight;
     sync();
   };
@@ -808,28 +1188,256 @@ globalThis.ChatFeed.follow = function (scroll, input, buttonHost) {
   };
 };
 
+// A direct history link can resolve its CLI from the first transcript page.
+// The request belongs to that navigation only, never to a later visit or local storage.
+const openingTranscripts = new WeakMap();
+function readTranscriptPage(path,signal,opening=false) {
+  const pending = opening ? trackHubAction(path,{signal},()=>readOpeningPage(path,{signal})) : api(path,{signal});
+  return pending.catch(e => ({error:e.message,hidden:e.hidden}));
+}
+async function prepareOpeningTranscript(sel, index, controller) {
+  const id = sel.id;
+  const qs = new URLSearchParams({id, limit:120, directMode:'delta'});
+  if (remoteHubReads) qs.set('rows', 'new');
+  const path = '/api/transcript?' + qs;
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
+  const page = readTranscriptPage(path,signal,true);
+  let data = await Promise.race([page, index.then(() => null)]);
+  if (!data && !recentSession(id)) data = await page;
+  const record = data?.agent && !data.error && !data.hidden && Array.isArray(data.messages)
+    ? {sessionId:id, agent:data.agent, title:data.title, cwd:data.cwd, ideOnly:data.ideOnly} : null;
+  if (!controller.signal.aborted && !record && !recentSession(id)) await index;
+  if (!controller.signal.aborted) openingTranscripts.set(sel, {path, page, controller, record});
+}
+
+function takeOpeningTranscript(path, signal) {
+  const opening = openingTranscripts.get(state.sel);
+  if (!opening) return;
+  openingTranscripts.delete(state.sel);
+  const abort = () => opening.controller.abort();
+  if (opening.path !== path || signal.aborted) return abort();
+  signal.addEventListener('abort', abort, {once:true});
+  return opening.page.finally(() => signal.removeEventListener('abort', abort));
+}
+
+// Keep the current view intact. Inactive entries share a 4 Mi character budget
+// per cache and retain at most the previous eleven views. A null cost pins a live job.
+function trimChatCache(cache, current, cost, drop) {
+  let slots = 11, remaining = 4 * 1024 * 1024;
+  for (const [key, item] of [...cache].reverse()) {
+    if (key === current) continue;
+    const chars = cost(item, key);
+    if (chars == null) continue;
+    if (!slots || chars > remaining) drop(key);
+    else { slots--; remaining -= chars; }
+  }
+}
 const chatTranscriptCache = new Map();
+let latestTranscriptKey;
+const transcriptOwner = key => key.slice(0, key.lastIndexOf(':'));
+function forgetTranscript(id) {
+  if (!id) return;
+  for (const key of chatTranscriptCache.keys()) {
+    if (transcriptOwner(key) === id) chatTranscriptCache.delete(key);
+  }
+  window.HUB_DIRECT_CLI?.forgetRemote?.(id);
+  ChatFeed.remember('cli:' + id,null);
+  window.HUB_UX?.forgetQuestions?.(id);
+}
+function transcriptOnly(data) {
+  if (!data?.directCalls && !data?.directDelta) return data;
+  const {directCalls, directDelta, ...page} = data;
+  return page;
+}
+function readingSlice(page, index) {
+  const base = page?.base || 0, i = index - base;
+  if (!page?.messages?.[i]) return;
+  const from = Math.max(0, i - 40);
+  return {base:base+from,total:page.total,cwd:page.cwd,agent:page.agent,messages:page.messages.slice(from,i+40)};
+}
+function cachedTranscript(id, limit, index) {
+  const exact = chatTranscriptCache.get(`${id}:${limit}`);
+  if (exact) return exact;
+  for (const [key, entry] of chatTranscriptCache) {
+    if (transcriptOwner(key) !== id || Number(key.slice(id.length + 1)) <= limit) continue;
+    // Returning to the latest messages after reading history needs only a tail.
+    // Conditional tags belong to the original window and must never identify this slice.
+    const {etag, rowRevision, messages, ...page} = entry.data;
+    if (page.total !== (page.base || 0) + messages.length) continue;
+    const tail = messages.slice(-limit);
+    const reading = index < page.total - tail.length && (readingSlice(entry.data,index) || entry.reading);
+    return {live:entry.live, reading, data:{...page, base:page.total - tail.length, messages:tail}};
+  }
+}
+// Charge nested tool results and usage data only when a page becomes inactive.
+function transcriptCost(messages) {
+  let chars = 0;
+  function measure(value, depth = 0) {
+    if (typeof value === 'string') chars += value.length;
+    else if (value && typeof value === 'object') {
+      if (depth > 16) { chars = Infinity; return; }
+      for (const key in value) {
+        if (chars > 4 * 1024 * 1024) break;
+        measure(value[key], depth + 1);
+      }
+    }
+  }
+  for (const m of messages || []) {
+    chars += m?.text?.length || 0;
+    if (m?.workResult) measure(m.workResult);
+    if (m?.codexUsage) measure(m.codexUsage);
+    if (chars > 4 * 1024 * 1024) break;
+  }
+  return chars;
+}
 function cacheTranscript(key, data) {
   if (!key || !data || data.error || !Array.isArray(data.messages)) return;
   const entry = chatTranscriptCache.get(key) || {};
-  entry.data = data;
+  if (entry.data !== data) {
+    entry.data = data;
+    entry.chars = null;
+  }
+  // Repeated polls only change the current page, which is outside the inactive budget.
+  if (latestTranscriptKey === key && chatTranscriptCache.has(key)) return;
+  latestTranscriptKey = key;
   chatTranscriptCache.delete(key);
+  if (data.total === (data.base || 0) + data.messages.length) {
+    const owner = transcriptOwner(key);
+    for (const other of chatTranscriptCache.keys()) {
+      if (transcriptOwner(other) === owner) chatTranscriptCache.delete(other);
+    }
+  }
   chatTranscriptCache.set(key, entry);
-  if (chatTranscriptCache.size > 12) chatTranscriptCache.delete(chatTranscriptCache.keys().next().value);
+  trimChatCache(chatTranscriptCache, key, page =>
+    page.chars ??= transcriptCost(page.data.messages) + transcriptCost(page.reading?.messages),
+    older => chatTranscriptCache.delete(older));
+}
+
+// A side question belongs to its session. The panel may be replaced while it streams.
+const pendingSideChats = new Map();
+const sideChatStoreKey = key => 'ach.sidechat.session.v2:' + key;
+function saveSideChat(chat) {
+  const key = chat.key;
+  const { open, selectedText, agent, jobId } = chat;
+  try {
+    const draft = ChatFeed.position('side-draft:' + key);
+    sessionStorage.setItem(sideChatStoreKey(key),
+      JSON.stringify({ open, selectedText, agent, jobId, draft, history: chat.history.slice(-30) }));
+    chat.draftDirty = false;
+  } catch {}
+}
+function sideChatFor(key) {
+  if (pendingSideChats.has(key)) return pendingSideChats.get(key);
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(sideChatStoreKey(key)));
+    if (typeof saved?.draft === 'string' && !ChatFeed.position('side-draft:' + key))
+      ChatFeed.remember('side-draft:' + key, saved.draft);
+    if (Array.isArray(saved?.history)) return {
+      key, open: !!saved.open, selectedText: saved.selectedText || '', agent: saved.agent,
+      history: saved.history, jobId: saved.jobId,
+    };
+  } catch {}
+  return { key, open:false, selectedText:'', history:null };
+}
+// A fresh terminal can receive its first session ID after a question starts.
+function bindFirstSideChat(chat, next) {
+  if (!chat.history || pendingSideChats.has(next)) return;
+  const previous = chat.key;
+  try {
+    // Never merge with a resumed conversation's own history or draft.
+    if (sessionStorage.getItem(sideChatStoreKey(next)) ||
+        JSON.parse(sessionStorage.getItem('ach.sidechat.sessions.v1'))?.[next]) return;
+    const raw = sessionStorage.getItem(sideChatStoreKey(previous));
+    if (!raw) return;
+    sessionStorage.setItem(sideChatStoreKey(next), raw);
+    sessionStorage.removeItem(sideChatStoreKey(previous));
+  } catch { return; }
+  chat.key = next;
+  if (chat.ac) {
+    pendingSideChats.delete(previous);
+    pendingSideChats.set(next, chat);
+  }
+  for (const prefix of ['side:', 'side-draft:']) {
+    ChatFeed.remember(prefix + next, ChatFeed.position(prefix + previous));
+    ChatFeed.remember(prefix + previous, null);
+  }
+}
+async function requestSideChat(chat, payload) {
+  if (chat.ac || (!payload && !chat.jobId)) return;
+  const ac = chat.ac = new AbortController();
+  pendingSideChats.set(chat.key, chat);
+  chat.streamText = '';
+  if (payload) {
+    chat.history.push({ role:'user', text:payload.question });
+    saveSideChat(chat);
+  }
+  try {
+    chat.view?.render();
+    let res;
+    if (window.HUB_DIRECT_CLI) {
+      res = await window.HUB_DIRECT_CLI.streamSidechat(payload, {
+        signal: ac.signal, resumeJobId: chat.jobId,
+        onMeta: meta => {
+          if (!meta.jobId || ac.signal.aborted) return;
+          chat.jobId = meta.jobId;
+          saveSideChat(chat);
+        },
+        onDelta: text => {
+          if (!text || chat.ac !== ac || ac.signal.aborted) return;
+          chat.streamText += text;
+          if (chat.open) chat.view?.paint();
+        },
+      });
+    } else if (payload) {
+      res = await api('/api/transcript/sidechat', { method:'POST', body:payload, signal:ac.signal });
+    }
+    if (!res?.ok) throw new Error(res?.error || '응답 생성 실패');
+    const metaTag = res.accountLabel ? `\n\n_${res.accountLabel} · ${((res.ms || 0) / 1000).toFixed(1)}초_` : '';
+    chat.history.push({ role:'assistant', text:(res.reply || chat.streamText) + metaTag });
+  } catch (err) {
+    chat.history.push({ role:'assistant', text:err.name === 'AbortError' ? '요청이 중단되었습니다.' : `⚠ ${err.message}` });
+  } finally {
+    pendingSideChats.delete(chat.key);
+    chat.ac = chat.jobId = null;
+    chat.streamText = '';
+    saveSideChat(chat);
+    if (chat.open) chat.view?.render();
+  }
 }
 
 let chatPollTimer = null;
-async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
+// Local diagnostics only. Separate waiting for the page from gaps while displaying it.
+function measureChatEntry(gen, renderAt, cached) {
+  const entry = select.chatSwitch;
+  if (!entry || entry.gen !== gen || document.hidden) return;
+  select.chatSwitch = null;
+  let last = renderAt, ready = 0, peak = 0, gaps = 0;
+  requestAnimationFrame(function sample() {
+    if (gen !== viewGen || document.hidden) return;
+    const now = performance.now();
+    ready ||= now;
+    peak = Math.max(entry.peak, peak, now - last);
+    if (now - last >= 32) gaps++;
+    last = now;
+    if (now - ready < 250) return requestAnimationFrame(sample);
+    clientIncident('세션 전환', entry.id, [
+      window.HUB_RELAY ? '릴레이' : '직접', cached ? '캐시' : '새로 불러옴',
+      '본문 준비 ' + Math.round(ready - entry.at) + ' ms', '최대 프레임 간격 ' + Math.round(peak) + ' ms', '≥32 ms × ' + gaps
+    ].join(' · '));
+  });
+}
+
+const directReviewPending = new Map();
+async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialPage = null) {
   clearTimeout(chatPollTimer);
   const container = hostEl || $('#view');
   if (!container) return;
-  let curSid = sid;
-  if (!curSid && state.sel.kind === 'term') {
-    const t = state.terms.find((x) => x.id === state.sel.id);
-    curSid = resolveTermSessionId(t);
-  }
+  container.removeAttribute('data-reading-history');
   const currentTerm = () => state.sel.kind === 'term' ? state.terms.find(x => String(x.id) === String(state.sel.id)) : null;
   const tCur = currentTerm();
+  const curSid = resolveTermSessionId(tCur) || sid;
+  const cardTargetFor = term => ({id:String(term.id),startedAt:term.startedAt,sessionId:curSid || term.sessionId || undefined});
+  const viewTarget = tCur && cardTargetFor(tCur);
   const chatAgent = () => displayAgent(currentTerm(), curSid) ||
     (state.sel.id === curSid && (state.sel.sessionAgent || state.sel.agent)) || '';
   const authorName = id => id === 'claude' ? 'Claude' : id === 'agy' ? 'Antigravity' :
@@ -837,7 +1445,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let ag = chatAgent(), who = authorName(ag);
   container.innerHTML = `<div class="chat">
     <h2 class="sr-only">대화 내용</h2>
-    <div id="chatMsgsHost">불러오는 중…</div>
+    <div id="chatMsgsHost">대화 기록 불러오는 중…</div>
     <div id="chatLiveHost"></div>
     <div class="chat-bottom-float" hidden><button type="button" class="scroll-bottom-btn" title="대화 최하단으로 이동" aria-label="대화 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
   </div>
@@ -855,33 +1463,25 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let quoteRow;
   const liveHost = $('#chatLiveHost', box);
   const floatWrap = $('.chat-bottom-float', box);
+  // The composer outlives this feed when jumping or rebinding a terminal.
+  container.closest('.chat-shell')?.querySelector('.chat-conn-bar > .chat-bottom-float')?.replaceWith(floatWrap);
   const reconnecting = $('[data-chat-recovering]', container);
   const failedReads = new Set();
   function connection(source, ok) {
     if (ok) failedReads.delete(source);
     else failedReads.add(source);
     if (reconnecting.hidden !== !failedReads.size) reconnecting.hidden = !failedReads.size;
+    const label = navigator.onLine===false ? '오프라인 · 마지막 기록 표시 중' : '연결 복구 중…';
+    if (reconnecting.firstChild.textContent!==label) reconnecting.firstChild.textContent=label;
   }
 
   // Ephemeral Side Chat (per-session state, pinnable to right, resizable, wheel-safe)
-  const scKey = String(curSid || `${state.sel.kind}:${state.sel.id}` || 'default');
-  const SC_STORE_KEY = 'ach.sidechat.sessions.v1';
+  const launchKey = tCur?.startedAt ? ':' + tCur.startedAt : '';
+  const scKey = String(curSid || `${state.sel.kind}:${state.sel.id}${launchKey}`);
   const SC_PIN_KEY = 'ach.sidechat.pinned.v1';
   const SC_WIDTH_KEY = 'ach.sidechat.width.v1';
-  const loadScStore = () => {
-    try { return JSON.parse(sessionStorage.getItem(SC_STORE_KEY) || '{}') || {}; } catch { return {}; }
-  };
-  const saveScStore = (st) => {
-    try {
-      const all = loadScStore();
-      all[scKey] = { open: !!st.open, selectedText: st.selectedText || '', history: Array.isArray(st.history) ? st.history.slice(-30) : [] };
-      sessionStorage.setItem(SC_STORE_KEY, JSON.stringify(all));
-    } catch {}
-  };
-  const savedSc = loadScStore()[scKey];
-  let sideChatState = savedSc
-    ? { open: false, selectedText: savedSc.selectedText || '', history: Array.isArray(savedSc.history) ? savedSc.history : [], busy: false }
-    : { open: false, selectedText: '', history: [], busy: false };
+  const sideChatState = sideChatFor(scKey);
+  let sideReady = !curSid;
   let sideChatPinned = true;
   try { sideChatPinned = localStorage.getItem(SC_PIN_KEY) !== '0'; } catch {}
   let sideChatWidth = 380;
@@ -893,20 +1493,24 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   sidePop.setAttribute('aria-label', '사이드 채팅');
   box.appendChild(sidePop);
 
-  const syncSideChatLayout = () => {
+  const sideDock = container.closest('.dock-pane');
+  const syncSideChatLayout = bounds => {
     const pinnedOpen = sideChatState.open && sideChatPinned;
     sidePop.classList.toggle('is-pinned', pinnedOpen);
-    box.classList.toggle('has-pinned-sc', pinnedOpen);
+    const height = bounds?.height ?? container.clientHeight;
+    const width = bounds?.width ?? container.clientWidth;
+    sidePop.classList.toggle('is-compact', !!sideDock && height < 360);
+    box.classList.toggle('has-pinned-sc', pinnedOpen && width >= sideChatWidth + 300);
     box.style.setProperty('--sc-w', `${sideChatWidth}px`);
     sidePop.style.setProperty('--sc-w', `${sideChatWidth}px`);
-    if (pinnedOpen) {
+    if (pinnedOpen && !sideDock) {
       const top = Math.max(12, Math.round(container.getBoundingClientRect().top || 56));
       sidePop.style.setProperty('--sc-top', `${top}px`);
     }
   };
 
-  const renderSideChat = () => {
-    saveScStore(sideChatState);
+  const renderSideChat = (focus = false) => {
+    if (!sideReady || !sidePop.isConnected) return;
     if (!sideChatState.open) {
       sidePop.hidden = true;
       sidePop.replaceChildren();
@@ -920,6 +1524,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       : sideChatState.selectedText;
     if (ChatFeed.defer(sidePop, renderSideChat)) return;
     const previousBody = $('.sidechat-msgs', sidePop);
+    const previousChip = previousBody?.nextElementSibling;
+    const replyCount = sideChatState.history.filter(m => m.role === 'assistant').length;
+    // Detaching a scroller resets its offset. Capture the reader's position first.
+    const restoreSide = previousBody?._follow('side:' + scKey, replyCount);
     const msgsHtml = sideChatState.history.length
       ? sideChatState.history.map((m, i) => `<div class="sidechat-msg ${m.role === 'user' ? 'u' : 'a'}" data-feed-row="${i}"${m.role === 'assistant' ? ' data-feed-reply' : ''}>${m.role === 'user' ? esc(m.text) : md(m.text)}</div>`)
       : ['<div class="ums" style="margin:6px 0">선택한 부분을 기준으로 단발성 질문을 입력하세요. (세션별 유지 · 대화 기록에는 미저장)</div>'];
@@ -930,6 +1538,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       <div class="sidechat-hd">
         <span class="sidechat-ttl">${ICO.chat} 사이드 채팅 <span class="badge">세션별</span></span>
         <div class="row" style="gap:4px">
+          <button type="button" class="ghost icon-btn btn-sm" data-sc-options aria-expanded="${sidePop.classList.contains('show-options')}" title="실행 설정 (AI / 계정 / 모델)" aria-label="실행 설정 (AI / 계정 / 모델)">${ICO.settings}</button>
           <button type="button" class="icon-btn btn-sm${sideChatPinned ? ' primary' : ' ghost'}" data-sc-pin aria-pressed="${sideChatPinned}" title="${sideChatPinned ? '핀 해제' : '우측 고정'}" aria-label="${sideChatPinned ? '핀 해제' : '우측 고정'}">${sideChatPinned ? ICO.unpin : ICO.pin}</button>
           <button type="button" class="ghost icon-btn btn-sm" data-sc-close aria-label="사이드 채팅 닫기">${ICO.close}</button>
         </div>
@@ -940,11 +1549,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           <option value="codex"${scAgent === 'codex' ? ' selected' : ''}>Codex</option>
           <option value="agy"${scAgent === 'agy' ? ' selected' : ''}>AGY</option>
         </select>
-        <select class="btn-sm" data-sc-acc aria-label="사이드 채팅 계정" style="flex:1;min-width:110px">
+        <select class="btn-sm" data-sc-acc aria-label="사이드 채팅 계정">
           <option value="auto">자동 추천 (여유 최대)</option>
           <option value="default">기본 로그인</option>
         </select>
-        <select class="btn-sm" data-sc-model aria-label="사이드 채팅 모델" style="flex:1;min-width:110px">
+        <select class="btn-sm" data-sc-model aria-label="사이드 채팅 모델">
           <option value="">자동 기본 모델</option>
         </select>
         <select class="btn-sm" data-sc-effort aria-label="사이드 채팅 추론 속도">
@@ -954,8 +1563,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       <blockquote class="sidechat-quote" ${quote ? '' : 'hidden'}>${esc(quote)}</blockquote>
       <div class="sidechat-msgs"></div>
       <div class="sidechat-bar">
-        <input type="text" data-sc-in placeholder="선택한 내용에 대해 질문…" ${sideChatState.busy ? 'disabled' : ''}>
-        ${sideChatState.busy
+        <input type="text" data-sc-in aria-label="선택한 내용에 대해 질문…" placeholder="선택한 내용에 대해 질문…" ${sideChatState.ac ? 'disabled' : ''}>
+        ${sideChatState.ac
           ? '<button type="button" class="danger btn-sm" data-sc-cancel>중단</button>'
           : '<button type="button" class="primary btn-sm" data-sc-send>질문</button>'}
       </div>`;
@@ -978,6 +1587,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     }
     scAgentSel?.addEventListener('change', () => {
       sideChatState.agent = scAgentSel.value;
+      saveSideChat(sideChatState);
       renderSideChat();
     });
     scAccSel?.addEventListener('change', () => {
@@ -990,10 +1600,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       window.HUB_DIRECT_CLI?.setPref(scAgentSel?.value || scAgent, { effort: scEffSel.value });
     });
     const bodyEl = previousBody || $('.sidechat-msgs', sidePop);
-    if (previousBody) $('.sidechat-msgs', sidePop).replaceWith(previousBody);
+    if (previousBody) {
+      $('.sidechat-msgs', sidePop).replaceWith(previousBody);
+      if (previousChip?.matches('.chat-bottom-float')) previousBody.after(previousChip);
+    }
     bodyEl._follow ||= ChatFeed.follow(bodyEl);
-    const finishSide = bodyEl._follow('side:' + scKey, sideChatState.history.filter(m => m.role === 'assistant').length);
-    if (sideChatState.busy) msgsHtml.push('<div class="sidechat-msg a" data-sc-stream>' + esc(sideChatState.streamText || '응답 중…') + '</div>');
+    const finishSide = restoreSide || bodyEl._follow('side:' + scKey, replyCount);
+    if (sideChatState.ac) msgsHtml.push('<div class="sidechat-msg a" data-sc-stream>' + esc(sideChatState.streamText || '응답 중…') + '</div>');
     ChatFeed.patch(bodyEl, msgsHtml);
     finishSide();
     const quoteEl = $('.sidechat-quote', sidePop);
@@ -1024,103 +1637,110 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         window.addEventListener('pointerup', onUp);
       };
     }
+    const options = $('[data-sc-options]', sidePop);
+    const showOptions = open => {
+      sidePop.classList.toggle('show-options', open);
+      options.setAttribute('aria-expanded', String(open));
+    };
+    options.onclick = () => showOptions(!sidePop.classList.contains('show-options'));
+    sidePop.onkeydown = ev => {
+      if (ev.key !== 'Escape' || !sidePop.matches('.is-compact.show-options')) return;
+      ev.stopPropagation();
+      showOptions(false);
+      options.focus({preventScroll:true});
+    };
     $('[data-sc-pin]', sidePop).onclick = () => {
       sideChatPinned = !sideChatPinned;
       try { localStorage.setItem(SC_PIN_KEY, sideChatPinned ? '1' : '0'); } catch {}
       renderSideChat();
     };
     $('[data-sc-close]', sidePop).onclick = () => {
-      sideChatState = { open: false, selectedText: '', history: sideChatState.history, busy: false };
+      showOptions(false);
+      sideChatState.open = false;
+      sideChatState.selectedText = '';
+      saveSideChat(sideChatState);
       renderSideChat();
     };
     const scIn = $('[data-sc-in]', sidePop);
+    scIn.onfocus = () => showOptions(false);
     scIn.value = ChatFeed.position('side-draft:' + scKey) || '';
-    scIn.oninput = () => ChatFeed.remember('side-draft:' + scKey, scIn.value);
+    scIn.oninput = () => {
+      ChatFeed.remember('side-draft:' + scKey, scIn.value);
+      sideChatState.draftDirty = true;
+    };
     $('[data-sc-cancel]', sidePop)?.addEventListener('click', () => { sideChatState.ac?.abort(); });
-    const sendSide = async () => {
-      const q = (scIn?.value || '').trim();
-      if (!q || sideChatState.busy) return;
+    const sendSide = () => {
+      const q = scIn.value.trim();
+      if (!q || !scIn.isConnected || sideChatState.ac) return;
       const targetAgent = scAgentSel?.value || sideChatState.agent || ag || 'claude';
       const p = window.HUB_DIRECT_CLI ? window.HUB_DIRECT_CLI.getPref(targetAgent) : { account: 'auto', effort: 'low' };
       const chosenAcc = scAccSel?.value || p.account;
       const chosenModel = scModelSel ? scModelSel.value : (p.model || '');
       const chosenEff = scEffSel ? scEffSel.value : p.effort;
-      const prevHist = sideChatState.history.slice();
-      const ac = new AbortController();
       ChatFeed.remember('side-draft:' + scKey, null);
-      sideChatState.history.push({ role: 'user', text: q });
-      sideChatState.busy = true;
-      sideChatState.streamText = '';
-      sideChatState.ac = ac;
-      renderSideChat();
-      try {
-        const res = window.HUB_DIRECT_CLI
-          ? await window.HUB_DIRECT_CLI.streamSidechat({
-              sessionId: curSid || '',
-              selectedText: sideChatState.selectedText,
-              question: q,
-              history: prevHist,
-              agent: targetAgent,
-              account: chosenAcc,
-              model: chosenModel,
-              effort: chosenEff,
-              fast: chosenEff === 'low',
-            }, {
-              signal: ac.signal,
-              onDelta: (txt) => {
-                sideChatState.streamText = (sideChatState.streamText || '') + txt;
-                const el = $('[data-sc-stream]', sidePop);
-                const scBody = $('.sidechat-msgs', sidePop);
-                if (el && !ChatFeed.defer(scBody, renderSideChat)) {
-                  const follow = ChatFeed.atEnd(scBody);
-                  el.textContent = sideChatState.streamText;
-                  if (follow) scBody.scrollTop = scBody.scrollHeight;
-                }
-              },
-            })
-          : await api('/api/transcript/sidechat', {
-              method: 'POST',
-              body: { sessionId: curSid || '', selectedText: sideChatState.selectedText, question: q, history: prevHist, agent: targetAgent, account: chosenAcc, effort: chosenEff },
-            });
-        if (!res?.ok) throw new Error(res?.error || '응답 생성 실패');
-        const metaTag = res.accountLabel ? `\n\n_${res.accountLabel} · ${((res.ms || 0) / 1000).toFixed(1)}초_` : '';
-        sideChatState.history.push({ role: 'assistant', text: `${res.reply || ''}${metaTag}` });
-      } catch (err) {
-        sideChatState.history.push({ role: 'assistant', text: err.name === 'AbortError' ? '요청이 중단되었습니다.' : `⚠ ${err.message}` });
-      } finally {
-        sideChatState.busy = false;
-        sideChatState.streamText = '';
-        sideChatState.ac = null;
-        if (sideChatState.open) {
-          renderSideChat();
-        }
-      }
+      void requestSideChat(sideChatState, {
+        sessionId: curSid || '', selectedText: sideChatState.selectedText, question: q,
+        // Match the history consumed by /api/transcript/sidechat without sending full past answers.
+        history: sideChatState.history.slice(-4).map(m => ({ role:m.role, text:m.text.slice(0,600) })),
+        agent: targetAgent, account: chosenAcc,
+        model: chosenModel, effort: chosenEff, fast: chosenEff === 'low',
+      });
     };
     $('[data-sc-send]', sidePop)?.addEventListener('click', sendSide);
     scIn?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); sendSide(); }
     });
-    if (!sideChatState.busy && (!previousBody || sidePop.contains(document.activeElement))) scIn.focus({ preventScroll: true });
+    if (focus && !sideChatState.ac) scIn.focus({ preventScroll: true });
   };
 
-  window.messageQuote.bind(msgsHost, '[data-gi]', (row, selected) => quoteRow?.(Number(row.dataset.mi), selected), selected => {
-    sideChatState = { open: true, selectedText: selected.slice(0, 3000), history: sideChatState.history || [], busy: false };
-    renderSideChat();
-  });
-  container._openSideChat = (question = '') => {
-    sideChatState.open = true;
-    renderSideChat();
-    const field = $('[data-sc-in]', sidePop);
-    if (question && field && !field.disabled) field.value = question;
+  let sideFrame;
+  const sideView = sideChatState.view = {
+    render: renderSideChat,
+    paint() {
+      if (sideFrame || !sidePop.isConnected) return;
+      sideFrame = requestAnimationFrame(() => {
+        sideFrame = 0;
+        if (!sidePop.isConnected || !sideChatState.open || !sideChatState.ac) return;
+        const el = $('[data-sc-stream]', sidePop);
+        const body = el?.parentElement;
+        if (!body || ChatFeed.defer(body, renderSideChat)) return;
+        const follow = ChatFeed.atEnd(body);
+        el.textContent = sideChatState.streamText;
+        if (follow) body.scrollTop = body.scrollHeight;
+      });
+    },
   };
-  if (sideChatState.open) renderSideChat();
+  const showSideChat = (focus = false) => {
+    if (!sideReady || !sideChatState.open) return;
+    if (sideChatState.jobId && !sideChatState.ac) void requestSideChat(sideChatState);
+    else renderSideChat(focus);
+  };
+  const openSideChat = (question, selected) => {
+    if (!sidePop.isConnected) return;
+    if (!sideChatState.history) {
+      // Read the old shared store only when this conversation first opens its panel.
+      let saved;
+      try { saved = JSON.parse(sessionStorage.getItem('ach.sidechat.sessions.v1'))?.[scKey]; } catch {}
+      sideChatState.history = Array.isArray(saved?.history) ? saved.history : [];
+      sideChatState.selectedText = saved?.selectedText || '';
+    }
+    if (selected) sideChatState.selectedText = selected.slice(0, 3000);
+    if (question) ChatFeed.remember('side-draft:' + scKey, question);
+    sideChatState.open = true;
+    saveSideChat(sideChatState);
+    showSideChat(true);
+  };
+  window.messageQuote.bind(msgsHost, '[data-gi]', (row, selected) => quoteRow?.(Number(row.dataset.mi), selected),
+    selected => openSideChat('', selected));
+  container._openSideChat = openSideChat;
+  showSideChat();
 
   let lastSig = '';
   let renderedTurns = new Map();
   let lastRevision;
   let refreshPreviews;
-  let lastOutputAt = 0;
-  let deferredRender = false;
+  let lastOutputAt = -Infinity;
+  let deferredRender = null;
   let editingFinished = false;
   let renderedThrough = -1;
   let newReplies = [];
@@ -1135,17 +1755,45 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   let lastLiveMode = '';
   let lastMessages = [];
   let lastMessageBase = 0;
+  function updateSmartPage(messages, base) {
+    if (jump || !curSid || !Array.isArray(messages)) return;
+    container._smartPage = {key:curSid,messages,base};
+    container._onSmartPage?.();
+  }
   const confirmedPendingRows = new Set();
   const positionKey = () => at < 0 && curSid ? 'cli:' + curSid : '';
   const saved = ChatFeed.position(positionKey());
   const openDetails = () => ({
-    tools: [...msgsHost.querySelectorAll('details.toolgrp[open]')].map(el => el.dataset.tgKey),
+    tools: [...msgsHost.querySelectorAll('details.toolgrp[open]')].map(el => [el._toolRows.at(-1).gi, el.dataset.tgKey]),
     tokens: [...msgsHost.querySelectorAll('.msg-token-usage[open]')].map(el => el.dataset.tokenTurn),
     work: [...msgsHost.querySelectorAll('.chat-work-card[open]')].map(el => el.dataset.workResult),
   });
-  let msgLimit = saved?.limit || 120;
+  // A saved reading position can be thousands of messages behind the current tail.
+  const resumeLimit = 320;
+  let msgLimit = saved?.anchor && saved.limit > resumeLimit ? 120 : saved?.limit || 120;
+  let readingWindow = false, visiblePage, resuming = !!saved?.anchor;
+  const detached = () => readingWindow || deferredRender?.gap;
   let pendingJumpGi = null;
-  let loadingOlder = false;
+  let loadingOlder = false, olderLimit = 0, jumpLimit = 0;
+  async function loadOlder() {
+    if (jump || loadingOlder || msgLimit>=2000 || gen!==viewGen || !container.isConnected) return;
+    if (detached() && visiblePage?.base > 0) return container._jumpToIndex(visiblePage.base-1);
+    const button = $('[data-load-older]',msgsHost);
+    if (!button) return;
+    loadingOlder = button.disabled = true;
+    button.setAttribute('aria-busy','true');
+    button.textContent = '불러오는 중…';
+    olderLimit ||= Math.min(2000,msgLimit+160);
+    try { await tick(true); }
+    finally {
+      loadingOlder = false;
+      if (button.isConnected && gen===viewGen) {
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+        button.textContent = olderLimit ? '다시 시도' : '이전 메시지 더 보기';
+      }
+    }
+  }
   let wasWorking = false;
   let workingStartTailTs = 0;
   let workingStartedAt = 0;
@@ -1159,17 +1807,30 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
   const screenKey = 'terminal-preview:' + scKey;
   showLiveScreen = ChatFeed.position(screenKey) ?? showLiveScreen;
   ChatFeed.remember(screenKey, showLiveScreen);
+  // Keep the Matrix preview opt-in for this turn, independent of the standard terminal preference.
+  let matrixLog = false;
+  const matrix = () => document.documentElement.dataset.theme === 'matrix';
+  const logVisible = () => matrix() ? matrixLog : showLiveScreen;
   const jump = at >= 0;
   let stickyBottom = !jump && (!saved || saved.follow);
+  let revealDirect = false;
   let lastScrollTop = 0;
   const editing = () => !!(box.dataset.painted && container._editingPrompt?.());
   container._saveChatPosition = () => {
     if (box.dataset.painted && container.clientHeight && !jump) {
-      const follow = ChatFeed.atEnd(container);
+      const follow = !detached() && ChatFeed.atEnd(container);
       const open = openDetails();
       const keep = !follow || open.tools.length || open.tokens.length || open.work.length;
-      ChatFeed.remember(positionKey(), keep ? { follow, open, top: container.scrollTop,
-        anchor: !follow && ChatFeed.anchor(container, msgsHost), limit: msgLimit, renderedThrough } : null);
+      const anchor = !follow && ChatFeed.anchor(container, msgsHost);
+      ChatFeed.remember(positionKey(), keep ? {follow,open,top:container.scrollTop,anchor,limit:msgLimit,renderedThrough} : null);
+      // The live cache may have advanced past the page still on screen. Keep one small
+      // reading window under the same eviction budget, never in persistent storage.
+      const entry = curSid && chatTranscriptCache.get(`${curSid}:${msgLimit}`);
+      if (entry) {
+        const index = Number(anchor?.id);
+        entry.reading = index < entry.data.base ? readingSlice(visiblePage,index) : undefined;
+        entry.chars = null;
+      }
     }
   };
   const mobileFeed = matchMedia('(max-width: 760px)');
@@ -1177,30 +1838,113 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     // Do not follow each partial answer. Keep explicit navigation and the final reply.
     if (!showControls && mobileFeed.matches && container.hasAttribute('data-streaming')) return;
     if (!container.isConnected || jump || !stickyBottom || ChatFeed.locked(box) || (editing() && resized !== true)) return;
-    if (!ChatFeed.atEnd(container)) container.scrollTop = container.scrollHeight;
+    if (showControls || !ChatFeed.atEnd(container)) container.scrollTop = container.scrollHeight;
     lastScrollTop = container.scrollTop;
   };
   let panelVisible = true;
+  let restoreOnce;
+  // Only view-owned GETs share this lifetime. Sends and the terminal outlive the panel.
+  const viewReads = new AbortController();
+  // Keep keystrokes in memory. Persist only on a panel change or tab exit.
+  const flushSideDraft = () => {
+    if (sideChatState.draftDirty) saveSideChat(sideChatState);
+  };
+  window.addEventListener('pagehide', flushSideDraft, {signal:viewReads.signal});
+  const readSignal = ms => AbortSignal.any([viewReads.signal, AbortSignal.timeout(ms)]);
+  // Reuse the in-flight listing only in this view. If the transcript advanced,
+  // refresh once after the current cards have been attached to the latest rows.
+  let previewRead, previewDirty;
+  const readPreviewItems = () => {
+    if (previewRead) {
+      previewDirty = true;
+      return previewRead;
+    }
+    previewRead = loadChatArtifactItems(curSid, tCur?.id, readSignal(remoteHubReads ? 8000 : 1800)).finally(() => {
+      previewRead = null;
+      if (!previewDirty || viewReads.signal.aborted) return;
+      previewDirty = false;
+      setTimeout(() => {
+        if (!previewRead && gen === viewGen && panelVisible && container.isConnected) refreshPreviews?.();
+      }, 0);
+    });
+    return previewRead;
+  };
+  let ro;
+  const stopReads = container._stopChatReads = () => {
+    if (viewReads.signal.aborted) return;
+    gen = -1; // Invalidate only this feed's callbacks, even when the surrounding view stays open.
+    clearTimeout(outputTimer);
+    ro?.disconnect();
+    if (container._chatScrollFn) container.removeEventListener('scroll', container._chatScrollFn);
+    flushSideDraft();
+    if (sideFrame) cancelAnimationFrame(sideFrame);
+    if (sideChatState.view === sideView) sideChatState.view = null;
+    viewReads.abort();
+    answerFeed.close();
+    msgsHost._answerWindow?.disconnect();
+  };
+  const answerFeed=chatAnswerFeed(container,liveHost,(id,start)=>{
+    if (gen!==viewGen || !container.isConnected || !panelVisible) return false;
+    if (id==null) return true;
+    const {lt}=resolveLiveTarget();
+    return lt?.id===id && lt.startedAt===start && (!curSid || !lt.sessionId || lt.sessionId===curSid);
+  });
   if (typeof ResizeObserver === 'function') {
-    let viewportHeight;
-    const ro = new ResizeObserver(entries => {
-      if (gen !== viewGen || !container.isConnected) { ro.disconnect(); return; }
+    let viewportHeight, noticeHeight;
+    ro = new ResizeObserver(entries => {
+      if (gen !== viewGen || !container.isConnected) return stopReads();
       const bounds = entries.find(entry => entry.target === container)?.contentRect;
       const wasVisible = panelVisible;
       if (bounds) panelVisible = bounds.height > 0 && bounds.width > 0;
-      if (!panelVisible) return;
+      if (!panelVisible) return answerFeed.close();
       if (!wasVisible) container._triggerPoll?.();
+      if (bounds && sideChatState.open) {
+        syncSideChatLayout(bounds);
+        const body = $('.sidechat-msgs', sidePop);
+        if (body && !ChatFeed.position('side:' + scKey)) body.scrollTop = body.scrollHeight;
+      }
+      // Offscreen estimates can change as the restored rows first become visible.
+      // Correct once before paint, but never override a subsequent user scroll.
+      if (restoreOnce && entries.some(entry => entry.target === msgsHost)) {
+        if (restoreOnce.follow && stickyBottom && container.scrollTop === lastScrollTop) {
+          snapToBottom(true,true);
+        } else if (restoreOnce.anchor && !stickyBottom && container.scrollTop === restoreOnce.top) {
+          ChatFeed.restore(container, msgsHost, restoreOnce.anchor, restoreOnce.top);
+          lastScrollTop = container.scrollTop;
+        }
+        restoreOnce = null;
+      }
       // The observer already has the new size. Keep the bottom anchored before paint.
       const resized = bounds && viewportHeight !== bounds.height;
-      if (bounds) viewportHeight = bounds.height;
-      if (stickyBottom && !jump) snapToBottom(resized && !deferredRender);
+      if (bounds) {
+        viewportHeight = bounds.height;
+        // Notices shrink the feed from above. Preserve the line being read, not its scroll offset.
+        const height = mobileFeed.matches ? ['hubDoneBanner','hubNetBar','diskBanner']
+          .reduce((sum,id) => sum + (document.getElementById(id)?.offsetHeight || 0), 0) : 0;
+        if (mobileFeed.matches && wasVisible && noticeHeight != null && height !== noticeHeight &&
+            (!stickyBottom || container.hasAttribute('data-streaming'))) {
+          container.scrollTop += height - noticeHeight;
+          lastScrollTop = container.scrollTop;
+        }
+        noticeHeight = height;
+      }
+      // A font/layout change clamps scrollTop before the mobile toolbar takes its space.
+      // Don't confuse that clamp with the user scrolling up.
+      if (stickyBottom && !jump) {
+        // A new card can resize the transcript before the reader's upward scroll event runs.
+        if (!resized && container.scrollTop < lastScrollTop - 2 && !ChatFeed.atEnd(container)) return;
+        const compact = matrix() && mobileFeed.matches && !liveHost.querySelector('.chat-live-pre');
+        if (compact && ChatFeed.atEnd(container)) lastScrollTop = container.scrollTop;
+        snapToBottom(resized && !deferredRender, compact && !!resized && !deferredRender);
+      }
     });
     ro.observe(msgsHost);
     ro.observe(liveHost);
+    container._pendingResize = true;
     ro.observe(container);
   }
 
-  const resolveLiveTarget = (hint = container._liveChatHints?.[0]) => {
+  const resolveLiveTarget = (hint = container._liveChatHints?.find(currentChatHint)) => {
     let lt = null;
     if (hint?.termId) {
       lt = state.terms.find(x => String(x.id) === String(hint.termId) && x.exited === null) || null;
@@ -1222,15 +1966,149 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     return { lt, liveProc, conPid };
   };
 
+  let pendingPreview, entryFrame;
+  function nextChatPaint() {
+    // A tab hidden just after scheduling may not receive another frame.
+    return new Promise(resolve => {
+      const timeout = setTimeout(resolve, 80);
+      requestAnimationFrame(() => { clearTimeout(timeout); setTimeout(resolve, 0); });
+    });
+  }
+  const termPreviewKey = lt => [curSid, lt.id, lt.sessionId, lt.startedAt, lt.lastInputAt, lt.turnEndedAt].join(':');
+  function readChatTerm(lt,reads) {
+    return readChatPreview(termPreviewKey(lt), reads, () => api(
+      `/api/term/read?id=${encodeURIComponent(lt.id)}&lines=30&input=1`+
+      termScopeQuery(lt.startedAt,curSid || lt.sessionId), { signal: readSignal(5000) }));
+  }
+  function readChatPreview(key, reads, start) {
+    if (!reads.has(key)) {
+      if (pendingPreview?.key !== key) {
+        const task = start().catch(() => null).finally(() => {
+          if (pendingPreview?.task === task) pendingPreview = null;
+        });
+        pendingPreview = { key, task };
+      }
+      reads.set(key,pendingPreview.task);
+    }
+    return reads.get(key);
+  }
+  let liveRead = 0;
+  function clearLivePreview() {
+    ++liveRead;
+    answerFeed.close();
+    liveHost.replaceChildren();
+    wasWorking = false;
+    workingStartedAt = workingStartTailTs = idleSince = 0;
+    lastLiveMode = lastPreviewText = '';
+    container.removeAttribute('data-streaming');
+    container.closest('.chat-shell')?.querySelector('.chat-conn-bar [data-live-stop]')?.remove();
+  }
+  const matchesPreview = (lt, info) =>
+    (info.id == null || String(info.id) === String(lt.id)) &&
+    (!info.startedAt || !lt.startedAt || info.startedAt === lt.startedAt) &&
+    (!curSid || ((!lt.sessionId || lt.sessionId === curSid) && (!info.sessionId || info.sessionId === curSid)));
+  // Keep sent text visible while typing defers the authoritative transcript.
+  let typingEcho;
+  function clearTypingEcho() {
+    typingEcho?.remove();
+    typingEcho = null;
+  }
+  // Claim each fresh transcript row once, before any slower terminal reads.
+  function reconcilePending(messages, base) {
+    const hints = container._liveChatHints;
+    if (!hints?.length) return;
+    const pending = hints.filter(currentChatHint);
+    const count = pending.length;
+    const agy = (currentTerm()?.agent || ag) === 'agy';
+    messages.forEach((message, i) => {
+      const row = base + i;
+      if (!pending.length || message.role !== 'user' || confirmedPendingRows.has(row)) return;
+      const eligible = hint => !hint.waiting && isNewChatRecord(hint, message, row);
+      const exact = pending.findIndex(hint => !hint.waiting && matchesChatRecord(hint, message, row, agy));
+      let matched;
+      if (exact >= 0) matched = pending.splice(exact, 1);
+      else if (agy && !message.promptDigest) {
+        // Antigravity can store several queued prompts as a single user message.
+        const content = chatPromptKey(message.text, true);
+        const key = hint => chatPromptKey(hint.text || hint.submittedText, true);
+        const start = pending.findIndex(hint => eligible(hint) && content.startsWith(key(hint) + ' '));
+        if (start < 0) return;
+        let combined = '';
+        let end = start;
+        for (; end < pending.length && eligible(pending[end]); end++) {
+          combined = [combined, key(pending[end])].filter(Boolean).join(' ');
+          if (combined === content || !content.startsWith(combined + ' ')) break;
+        }
+        if (combined !== content) return;
+        matched = pending.splice(start, end - start + 1);
+      } else return;
+      for (const hint of matched) hint.confirmed = true;
+      // Keep a later identical send from claiming this row after a view change.
+      for (const hint of pending) {
+        if (hint.sending && !hint.waiting && matchesChatRecord(hint, message, row, agy)) hint.minIndex = row + 1;
+      }
+      confirmedPendingRows.add(row);
+    });
+    if (pending.length !== count) {
+      container._liveChatHints = hints.filter(hint => !hint.confirmed);
+      if (ChatFeed.locked(liveHost)) return;
+      if (editing() && !ChatFeed.locked(msgsHost)) {
+        if (!typingEcho) {
+          msgsHost.insertAdjacentHTML('beforeend', '<div class="msg user" data-typing-echo><div class="msg-bubble"></div></div>');
+          typingEcho = msgsHost.lastElementChild;
+        }
+        for (const hint of hints) {
+          if (hint.confirmed) typingEcho.firstElementChild.insertAdjacentHTML('beforeend', chatPromptBody(hint.text));
+        }
+      }
+      paintChatPending(container);
+    }
+  }
+  async function sendPendingNow(hint, immBtn) {
+    const curHint = container._liveChatHints?.find(currentChatHint);
+    if (gen !== viewGen || !immBtn.isConnected || immBtn.disabled || !curHint || curHint !== hint ||
+        curHint.sending || curHint.waiting || curHint.queueId) return;
+    const target = resolveLiveTarget(curHint);
+    if (curHint.consoleTarget && (!consoleAddressCurrent(curHint.consoleTarget) ||
+        curHint.consoleTarget.pid !== target.conPid || target.lt)) {
+      return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+    }
+    if ((!target.lt && !target.conPid) || (curHint.termId && String(target.lt?.id) !== String(curHint.termId))) {
+      return toast('연결된 실행 중 터미널을 찾을 수 없습니다', 4000, 'danger');
+    }
+    immBtn.disabled = true;
+    immBtn.textContent = '전송 중…';
+    try {
+      const r = target.lt
+        ? await api('/api/term/send', { method: 'POST', body: { id: target.lt.id, expectedStartedAt: curHint.deliveryTarget?.startedAt ?? target.lt.startedAt, expectedSessionId: curHint.deliveryTarget?.sessionId || target.lt.sessionId, text: curHint.text, submit: true, immediate: true, resendIfMissing: true, clearDraft: false } })
+        : await api('/api/console/send', { method: 'POST', body: { ...(curHint.consoleTarget || consoleAddress(target.conPid, curSid)), text: curHint.text, submit: true, immediate: true, resendIfMissing: true } });
+      if (!r?.ok || r.error) throw new Error(r?.error || '입력 전달을 확인하지 못했습니다.');
+      curHint.until = Date.now() + 30000;
+      toast(r?.alreadyRecognized ? 'CLI가 이미 해당 메시지를 처리 중입니다' : '보류 중인 메시지를 즉시 전송했습니다');
+      container._triggerPoll?.();
+    } catch (er) {
+      toast(er.message, 5000, 'danger');
+    } finally {
+      if (immBtn.isConnected) { immBtn.disabled = false; immBtn.textContent = '즉시 보내기'; }
+    }
+  }
   const updateLiveBubble = async (messages, base = lastMessageBase, reads = new Map()) => {
+    const version=++liveRead;
     if (jump || gen !== viewGen || !container.isConnected) return false;
     const { lt, liveProc, conPid } = resolveLiveTarget();
+    const liveTarget = lt && cardTargetFor(lt);
     let termRead = null;
     if (lt) {
-      if (!reads.has(lt.id)) reads.set(lt.id, api(`/api/term/read?id=${encodeURIComponent(lt.id)}&lines=30&input=1`,
-        { signal: AbortSignal.timeout(5000) }).catch(() => null));
-      termRead = await reads.get(lt.id);
-      if (gen !== viewGen || !container.isConnected) return false;
+      termRead = await readChatTerm(lt,reads);
+      if (entryFrame) await entryFrame;
+      if (version!==liveRead || gen !== viewGen || !container.isConnected) return false;
+      if (termRead?.code==='SESSION_CHANGED' || termRead?.code==='TERMINAL_CHANGED' ||
+          (termRead?.ok && !matchesPreview(lt,termRead))) {
+        clearLivePreview();
+        if (container._liveChatHints?.length) paintChatPending(container);
+        connection('term',false);
+        return false;
+      }
     }
     connection('term', !lt || termRead?.ok);
     const hasNarrowCodexSpinner = (lines) => {
@@ -1251,37 +2129,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const rawBusy = termRead?.turnActive === true || termBusy || (!hasFreshTermStatus && procBusy);
     const completedScreen = codexView && hasFreshTermStatus && termRead.status === 'idle' &&
       /^\s*Worked for\b[\s\S]*?^\s*[›»❯][ \t]+(?:Ask Codex to do anything|Ask anything)\b/im.test((termRead.lines || []).slice(-12).join('\n'));
-    const nonTool = (messages || []).filter((m) => !(m.role === 'assistant' && String(m.text || '').startsWith('⚙')));
+    const nonTool = (messages || []).filter(m => m.role !== 'assistant' || (m.text && !m.text.startsWith('⚙') && m.text.trim()));
     const tail = nonTool[nonTool.length - 1];
     const tailTs = tail?.ts ? new Date(tail.ts).getTime() : 0;
 
-    const pending = [...(container._liveChatHints || [])];
-    (messages || []).forEach((message, i) => {
-      const row = base + i;
-      if (!pending.length || message.role !== 'user' || confirmedPendingRows.has(row)) return;
-      const eligible = hint => !hint.waiting && isNewChatRecord(hint, message, row);
-      const agy = (lt?.agent || ag) === 'agy';
-      const content = chatPromptKey(message.text, agy);
-      const exact = pending.findIndex(hint => !hint.waiting && matchesChatRecord(hint, message, row, agy));
-      if (exact >= 0) pending.splice(exact, 1);
-      else if (agy && !message.promptDigest) {
-        // Antigravity can store several queued prompts as a single user message.
-        const key = hint => chatPromptKey(hint.text || hint.submittedText, true);
-        const start = pending.findIndex(hint => eligible(hint) && content.startsWith(key(hint) + ' '));
-        if (start < 0) return;
-        let combined = '';
-        let end = start;
-        for (; end < pending.length && eligible(pending[end]); end++) {
-          combined = [combined, key(pending[end])].filter(Boolean).join(' ');
-          if (combined === content || !content.startsWith(combined + ' ')) break;
-        }
-        if (combined !== content) return;
-        pending.splice(start, end - start + 1);
-      } else return;
-      confirmedPendingRows.add(row);
-    });
-    container._liveChatHints = pending;
-
+    const hints = container._liveChatHints || [];
+    const pending = hints.filter(currentChatHint);
+    const visibleCount = pending.length;
     const lastUser = nonTool.findLastIndex(m => m.role === 'user');
     const finalReply = nonTool.slice(lastUser + 1).findLast(m =>
       m.role === 'assistant' && (m.codexTurnId || (m.workResult && !m.workResult.pending)));
@@ -1297,6 +2151,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         pending.splice(pending.indexOf(candidates[0]), 1);
         confirmedPendingRows.add(base + userRow);
       }
+    }
+    // A terminal can be rebound while an older delivery is still awaiting a receipt.
+    if (pending.length !== visibleCount) {
+      container._liveChatHints = visibleCount === hints.length ? pending
+        : hints.filter(item => !currentChatHint(item) || pending.includes(item));
     }
     const hint = pending[0];
     const recent = pending.some(item => item.until > Date.now());
@@ -1335,8 +2194,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     let conLines = null;
     let conPreview = '';
     if (!lt && conPid) {
-      const cr = await api(`/api/console/read?pid=${encodeURIComponent(conPid)}`).catch(() => null);
-      if (gen !== viewGen || !container.isConnected) return false;
+      const cr = await readChatPreview(`console:${curSid}:${conPid}`, reads,
+        () => readConsoleFrame(conPid, viewReads.signal));
+      if (version!==liveRead || gen !== viewGen || !container.isConnected) return false;
+      container._consoleFrame?.(conPid, cr);
       connection('console', cr?.ok);
       if (cr?.ok && Array.isArray(cr.lines)) {
         conLines = cr.lines;
@@ -1344,11 +2205,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
     }
 
-    const interactive = stopped || termRead?.startupHandling ? null : parseInteractivePrompt(termRead?.ok ? (termRead.inputLines || termRead.lines) : conLines);
+    // A new CLI menu can open while the preceding turn is still marked stopped.
+    const interactive = termRead?.startupHandling || (stopped && !termRead?.inputLines)
+      ? null : parseInteractivePrompt(termRead?.ok ? (termRead.inputLines || termRead.lines) : conLines);
     const awaitingReply = !hint && !working && !wasWorking && !finishedTurn && !interactive && !termRead?.startupBlock
       && !!(lt || conPid) && tail?.role === 'user' && tailTs > (termRead?.turnEndedAt || 0)
       && tailTs >= ((termRead?.startedAt || lt?.startedAt || 0) - 999) && Date.now() - tailTs < 120000;
     const activeWorking = !!interactive || awaitingReply || (!finishedTurn && (working || wasWorking || (!completedScreen && recent)));
+    answerFeed.sync(activeWorking && !interactive && !stopped && lt,termRead,tail);
     if (resumedTurn) {
       liveHost.style.minHeight = '';
       liveHost.removeAttribute('aria-busy');
@@ -1372,6 +2236,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
       lastLiveMode = '';
       lastPreviewText = '';
+      matrixLog = false;
       lastLiveAction = '';
       window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: false, deferred: deferredRender, newReplies: newReplies.length, hasMore: false });
       return false;
@@ -1385,14 +2250,20 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     // Keep last preview steady throughout the active turn so live bubble height never collapses & jumps
     const preview = freshPreview || lastPreviewText;
 
-    const canImmediate = !!(hint && !pending.some(item => item.sending || item.queueId) && activeWorking && (lt || conPid));
-    const hasScreen = !!(showLiveScreen && preview);
-    const hasToggle = !!preview;
-    const liveAction = !awaitingReply && window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
-    lastLiveAction = liveAction;
+    const pendingChanged = syncChatPending(container, pending, {
+      stopped, activeWorking, sendNow: activeWorking && (lt || conPid) ? sendPendingNow : null,
+    });
+    const hasScreen = !!(logVisible() && preview);
+    const hasToggle = !!preview && !interactive;
+    const summary = !awaitingReply && window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
+    const liveAction = interactive || (matrix() && summary==='응답 생성 중') ? '' : summary;
+    const logLabel = () => matrix() ? (matrixLog ? '로그 접기' : '작업 로그') : (hasScreen ? '터미널 출력 숨기기' : '터미널 출력 보기');
+    lastLiveAction = interactive ? '선택 대기 중' : liveAction;
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
-    window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: activeWorking, deferred: deferredRender, newReplies: newReplies.length, actionText: liveAction });
-    const modeKey = JSON.stringify([pending.map(item => [item.sentAt, item.text, item.sending, item.waiting, item.queueId, item.queueLabel, item.held]), stopped, activeWorking, awaitingReply, canImmediate, hasScreen, hasToggle, interactive?.key]);
+    window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: activeWorking, deferred: deferredRender, newReplies: newReplies.length, actionText: lastLiveAction });
+    // Only changes to the assistant controls need to replace its live bubble.
+    const modeKey = JSON.stringify([activeWorking, awaitingReply, ag, lt?.id, lt?.startedAt, conPid,
+      !matrix() && hasScreen, hasToggle, matrix(), interactive?.key]);
     // Keep the same text node so polling doesn't invalidate structural selectors.
     const setLiveText = (el, text) => {
       if (el.firstChild?.nodeType === 3 && !el.firstChild.nextSibling) {
@@ -1405,20 +2276,20 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       const paused = !force && !ChatFeed.atEnd(pre);
       const toggle = $('[data-live-toggle]', liveHost);
       if (toggle) {
-        toggle.toggleAttribute('data-new-output', paused);
-        setLiveText(toggle, paused ? '새 출력 보기 ↓' : '터미널 출력 숨기기');
+        toggle.toggleAttribute('data-new-output', paused && !matrix());
+        setLiveText(toggle, paused && !matrix() ? '새 출력 보기 ↓' : logLabel());
       }
       if (!paused) {
         if (pre.textContent !== lastPreviewText) {
           setLiveText(pre, lastPreviewText);
-          window.hubSakuga?.reply?.(pre);
+          window.hubStyleFx?.reply?.(pre);
         }
         pre.scrollTop = pre.scrollHeight;
       }
     };
 
-    const updateSakugaStatus = () => window.hubSakuga?.status($('.chat-working-pill', liveHost),
-      interactive || !activeWorking ? null : awaitingReply ? 'thinking' : 'streaming');
+    const updateSakugaStatus = () => window.hubStyleFx?.status($('.chat-working-pill', liveHost),
+      interactive || !activeWorking ? null : awaitingReply && !liveHost.querySelector('[data-answer-stream]') ? 'thinking' : 'streaming');
     if (modeKey === lastLiveMode) {
       updateSakugaStatus();
       const actEl = $('[data-live-action]', liveHost);
@@ -1427,34 +2298,34 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (elEl) setLiveText(elEl, elapsedTxt);
       if (hasScreen) {
         // Update text in-place so typing animation and scroll position stay silky smooth
-        const preEl = $('.chat-live-pre', liveHost);
+        const preEl = $('.chat-live-pre:not([data-answer-stream])', liveHost);
         if (preEl && preEl.textContent !== preview) {
           updateScreen(preEl);
           // The preview scrolls independently. Its height is observed separately.
         }
       }
+      if (pendingChanged && wasNearBottom) snapToBottom(false, !alreadyStreaming);
       return activeWorking;
     }
     if (liveHost.contains(document.activeElement) && document.activeElement?.matches?.('input, textarea')) return true;
-    const oldScreen = $('.chat-live-pre', liveHost);
+    const oldScreen = $('.chat-live-pre:not([data-answer-stream])', liveHost);
     const readingTop = oldScreen && !ChatFeed.atEnd(oldScreen) ? oldScreen.scrollTop : null;
     lastLiveMode = modeKey;
 
-    const userHtml = pendingChatHtml(pending, { stopped, activeWorking, canImmediate });
     const toggleBtn = hasToggle
-      ? `<button type="button" class="ghost btn-sm" data-live-toggle>${showLiveScreen ? '터미널 출력 숨기기' : '터미널 출력 보기'}</button>`
+      ? `<button type="button" class="ghost btn-sm" data-live-toggle aria-expanded="${hasScreen}" title="터미널 출력">${logLabel()}</button>`
       : '';
     const stopBtn = (lt || conPid) && !interactive
       ? `<button type="button" class="ghost btn-sm danger" data-live-stop title="현재 작업 중단 (Esc)">중단</button>`
       : '';
     const bodyHtml = hasScreen
-      ? `<pre class="chat-live-pre">${esc(preview)}</pre>`
-      : awaitingReply ? ''
+      ? `<pre class="chat-live-pre" aria-label="터미널 출력">${esc(preview)}</pre>`
+      : awaitingReply || matrix() ? ''
         : `<div class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>터미널에서 응답을 생성하고 있습니다</span></div>`;
 
     const promptHtml = interactive ? `<div class="chat-prompt-card" data-prompt-card>
       <div class="chat-prompt-q">${esc(interactive.question)}</div>
-      <div class="chat-prompt-opts">${interactive.choices.map((c, idx) => `<button type="button" class="chat-prompt-opt${c.selected ? ' on' : ''}" data-prompt-idx="${idx}">
+      <div class="chat-prompt-opts">${interactive.choices.map((c, idx) => `<button type="button" class="chat-prompt-opt${c.selected ? ' on' : ''}" aria-current="${c.selected}" data-prompt-idx="${idx}">
         <span class="chat-prompt-num">${c.num}</span>
         <span class="chat-prompt-lbl">${esc(c.label)}</span>
       </button>`).join('')}</div>
@@ -1468,42 +2339,62 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       </div>
     </div>` : '';
 
-    liveHost.innerHTML = userHtml + (activeWorking ? `<div class="msg assistant msg-live" aria-live="polite">
+    liveHost.querySelector('.msg-live')?.remove();
+    if (activeWorking) liveHost.insertAdjacentHTML('beforeend', `<div class="msg assistant msg-live" aria-live="polite">
       <div class="msg-av">${agentIcon(ag)}</div>
       <div class="msg-col">
         <div class="msg-hd">
           <span class="w-role">${esc(who)}</span>
-          <span class="chat-working-pill">${interactive ? '선택 대기 중' : awaitingReply ? '응답 대기 중' : '응답 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>'}</span>
+          <span class="chat-working-pill">${interactive ? '선택 대기 중' : awaitingReply ? '<span data-answer-wait>응답 대기 중</span>' : '응답 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>'}</span>
           <span class="chat-live-action" data-live-action title="${esc(liveAction)}">${esc(liveAction)}</span>
           <span class="chat-live-elapsed" data-live-elapsed>${esc(elapsedTxt)}</span>
           ${toggleBtn || stopBtn ? `<span class="chat-live-controls">${toggleBtn}${stopBtn}</span>` : ''}
         </div>
-        ${promptHtml || bodyHtml ? `<div class="msg-bubble">${promptHtml || bodyHtml}</div>` : ''}
+        <div class="msg-bubble">${promptHtml || bodyHtml}</div>
       </div>
-    </div>` : '');
+    </div>`);
+    answerFeed.paint();
     hydrateSessionReferenceLinks(liveHost);
     updateSakugaStatus();
 
+    const consoleTarget = !liveTarget && conPid && consoleAddress(conPid, curSid);
+    const sendLiveAction = payload => {
+      if (!cardViewActive()) throw new Error('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+      if (!liveTarget) {
+        if (viewTarget || !consoleAddressCurrent(consoleTarget) || conPid !== resolveLiveTarget().conPid) throw new Error('연결된 터미널을 찾을 수 없습니다');
+        return sendTerminalAction('/api/console/send',{...consoleTarget,...payload});
+      }
+      if (!offlineChat.matches(liveTarget) || viewTarget && (liveTarget.id !== viewTarget.id || !offlineChat.matches(viewTarget)))
+        throw new Error('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+      const {id,startedAt,sessionId} = liveTarget;
+      return sendTerminalAction('/api/term/send',{id,expectedStartedAt:startedAt,expectedSessionId:sessionId,...payload});
+    };
     if (interactive) {
       const sendKeys = async (keys, writeText = '') => {
-        const target = { lt, conPid };
-        if (!target.lt && !target.conPid) return toast('연결된 터미널을 찾을 수 없습니다', 4000, 'danger');
-        liveHost.querySelectorAll('button, input').forEach((el) => { el.disabled = true; });
+        const controls = liveHost.querySelectorAll('[data-prompt-card] :is(button,input)');
+        if (!controls.length || controls[0].disabled) return;
+        controls.forEach(el => { el.disabled = true; });
         try {
-          const endpoint = target.lt ? '/api/term/send' : '/api/console/send';
-          const baseBody = target.lt ? { id: target.lt.id, expectedStartedAt: target.lt.startedAt } : { pid: target.conPid };
-          const r = await api(endpoint, { method: 'POST', body: { ...baseBody, keys } });
-          if (r && r.ok === false) throw new Error(r.error || '선택 전달에 실패했습니다.');
-          if (writeText) {
-            await new Promise((res) => setTimeout(res, 180));
-            const r2 = await api(endpoint, { method: 'POST', body: { ...baseBody, text: writeText, submit: true, interactiveReply: true } });
-            if (r2 && r2.ok === false) throw new Error(r2.error || '직접 입력 전달에 실패했습니다.');
+          if (lt) {
+            // A cursor move in another tab would make relative arrow keys unsafe.
+            const fresh = await readChatTerm(lt, new Map());
+            if (!fresh?.ok || !matchesPreview(lt, fresh) || fresh.startupHandling ||
+                parseInteractivePrompt(fresh.inputLines || fresh.lines)?.key !== interactive.key) {
+              container._triggerPoll?.();
+              throw new Error('선택지가 변경됐습니다. 다시 확인하세요.');
+            }
           }
+          await sendLiveAction({keys});
+          if (writeText) {
+            await new Promise(res => setTimeout(res, 180));
+            await sendLiveAction({text:writeText,submit:true,interactiveReply:true});
+          }
+          if (!cardViewActive()) return;
           lastLiveMode = '';
           container._triggerPoll?.();
         } catch (err) {
-          toast(err.message, 4000, 'danger');
-          liveHost.querySelectorAll('button, input').forEach((el) => { el.disabled = false; });
+          if (cardViewActive()) toast(err.message, 4000, 'danger');
+          controls.forEach(el => { el.disabled = false; });
         }
       };
       liveHost.querySelectorAll('[data-prompt-idx]').forEach((btn) => {
@@ -1540,7 +2431,29 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     const tgl = $('[data-live-toggle]', liveHost);
     if (tgl) {
       tgl.onclick = () => {
-        if (tgl.hasAttribute('data-new-output')) return updateScreen($('.chat-live-pre', liveHost), true);
+        if (tgl.hasAttribute('data-new-output')) return updateScreen($('.chat-live-pre:not([data-answer-stream])', liveHost), true);
+        if (matrix()) {
+          // Leave the answer node, its selection and its independent scroll position intact.
+          const bubble = $('.msg-live .msg-bubble', liveHost);
+          if (!bubble || bubble.querySelector('[data-prompt-card]')) return;
+          const log = $('.chat-live-pre:not([data-answer-stream])', bubble);
+          matrixLog = !log;
+          tgl.setAttribute('aria-expanded', String(matrixLog));
+          setLiveText(tgl, logLabel());
+          if (log) {
+            log.remove();
+            tgl.scrollIntoView({block:'nearest',behavior:'instant'});
+          } else {
+            const pre = document.createElement('pre');
+            pre.className = 'chat-live-pre';
+            pre.setAttribute('aria-label','터미널 출력');
+            bubble.append(pre);
+            updateScreen(pre, true);
+            watchPreview(pre);
+            pre.scrollIntoView({block:'nearest',behavior:'instant'});
+          }
+          return;
+        }
         showLiveScreen = !showLiveScreen;
         ChatFeed.remember(screenKey, showLiveScreen);
         try { localStorage.setItem('ach.chatLiveScreen', showLiveScreen ? '1' : '0'); } catch {}
@@ -1560,55 +2473,29 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         }
       }
       stopBtnEl.onclick = async () => {
-        const target = resolveLiveTarget();
-        if (!target.lt && !target.conPid) return toast('연결된 실행 중 터미널을 찾을 수 없습니다', 4000, 'danger');
+        if (!cardViewActive() || stopBtnEl.disabled) return;
         stopBtnEl.disabled = true;
         try {
-          const endpoint = target.lt ? '/api/term/send' : '/api/console/send';
-          const baseBody = target.lt ? { id: target.lt.id } : { pid: target.conPid };
-          await sendTerminalAction(endpoint, { ...baseBody, expectedStartedAt: target.lt?.startedAt, keys: ['esc'] });
-          window.hubSakuga?.feedback?.(stopBtnEl,'stop');
+          await sendLiveAction({keys:['esc']});
+          if (!cardViewActive()) return;
+          window.hubStyleFx?.feedback?.(stopBtnEl,'stop');
           toast('작업 중단(Esc)을 요청했습니다');
           container._triggerPoll?.();
         } catch (er) {
-          toast(er.message || '중단 요청 실패', 4000, 'danger');
+          if (cardViewActive()) toast(er.message || '중단 요청 실패', 4000, 'danger');
         } finally {
           if (stopBtnEl.isConnected) stopBtnEl.disabled = false;
         }
       };
     }
-    const immBtn = $('[data-pending-send-now]', liveHost);
-    if (immBtn) {
-      immBtn.onclick = async () => {
-        const curHint = container._liveChatHints?.[0];
-        if (!curHint || curHint !== hint) return;
-        const target = resolveLiveTarget(curHint);
-        if ((!target.lt && !target.conPid) || (curHint.termId && String(target.lt?.id) !== String(curHint.termId))) {
-          return toast('연결된 실행 중 터미널을 찾을 수 없습니다', 4000, 'danger');
-        }
-        immBtn.disabled = true;
-        immBtn.textContent = '전송 중…';
-        try {
-          const r = target.lt
-            ? await api('/api/term/send', { method: 'POST', body: { id: target.lt.id, expectedStartedAt: target.lt.startedAt, text: curHint.text, submit: true, immediate: true, resendIfMissing: true, clearDraft: true } })
-            : await api('/api/console/send', { method: 'POST', body: { pid: target.conPid, text: curHint.text, submit: true, immediate: true, resendIfMissing: true } });
-          if (r?.error) throw new Error(r.error);
-          curHint.until = Date.now() + 30000;
-          lastLiveMode = '';
-          if (immBtn.isConnected) { immBtn.disabled = false; immBtn.textContent = '즉시 보내기'; }
-          toast(r?.alreadyRecognized ? 'CLI가 이미 해당 메시지를 처리 중입니다' : '보류 중인 메시지를 즉시 전송했습니다');
-          container._triggerPoll?.();
-        } catch (er) {
-          toast(er.message, 5000, 'danger');
-          if (immBtn.isConnected) { immBtn.disabled = false; immBtn.textContent = '즉시 보내기'; }
-        }
-      };
-    }
     if (wasNearBottom) snapToBottom(false, !alreadyStreaming);
-    const pre = $('.chat-live-pre', liveHost);
+    const pre = $('.chat-live-pre:not([data-answer-stream])', liveHost);
     if (pre) {
       if (readingTop != null) pre.textContent = oldScreen.textContent;
       pre.scrollTop = readingTop ?? pre.scrollHeight;
+      watchPreview(pre);
+    }
+    function watchPreview(pre) {
       pre.onscroll = () => {
         if (ChatFeed.atEnd(pre) && pre.textContent !== lastPreviewText) updateScreen(pre);
       };
@@ -1622,33 +2509,58 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (!url) return m;
     return `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${trail}`;
   });
-  let inFlight, queuedRefresh;
+  let inFlight, queuedRefresh, pollVersion = 0, settledWork = '';
   let outputTimer, lastOutputRead = -Infinity;
   let lastTranscriptEtag = '', lastTranscriptData = null, lastTranscriptKey = '';
+  // A successful retry already covers earlier wake and output events. Explicit
+  // refreshes and changes arriving after that GET must still get a fresh page.
+  let coveredBefore = 0, queuedAt;
   const flushRefresh = () => {
     queuedRefresh = null;
-    return tick(true);
+    return tick(true,queuedAt);
   };
-  const tick = (force = false) => {
+  const tick = (force = false, changedAt = Infinity) => {
+    if (changedAt < coveredBefore) return Promise.resolve();
     if (gen !== viewGen || !container.isConnected || document.hidden || !panelVisible) return Promise.resolve();
     if (inFlight) {
       if (!force) return inFlight;
       // Multiple events during a read need one fresh snapshot after it finishes.
+      queuedAt = queuedRefresh ? Math.max(queuedAt,changedAt) : changedAt;
       return queuedRefresh ??= inFlight.then(flushRefresh, flushRefresh);
     }
     clearTimeout(chatPollTimer);
     clearTimeout(outputTimer);
     outputTimer = null;
-    inFlight = pollChat().finally(() => { inFlight = null; });
-    return inFlight;
+    const version = ++pollVersion;
+    inFlight = pollChat(version).catch(error => {
+      if (gen !== viewGen || !msgsHost.isConnected) return;
+      console.error('[chat] transcript render failed', error);
+      lastSig = lastTranscriptEtag = '';
+      lastTranscriptData = null;
+      loadingOlder = false;
+      if (!box.dataset.painted) {
+        chatTranscriptCache.delete(`${curSid}:${msgLimit}`);
+        msgsHost.innerHTML = `<div class="h-empty-card" role="alert">
+          <b>대화 기록을 표시하지 못했습니다.</b>
+          <button class="btn-sm" data-retry-transcript>다시 시도</button>
+        </div>`;
+        $('[data-retry-transcript]', msgsHost).onclick = () => tick(true);
+      }
+      schedulePoll(false);
+      return false;
+    }).finally(() => { inFlight = null; });
+    // Callers can still wait for the preview. The next event only waits for the transcript.
+    return inFlight.then(result => result === false ? false : result?.preview);
   };
 
   const schedulePoll = (working) => {
     if (!jump && gen === viewGen && container.isConnected) {
       const online = !failedReads.size && state.chatEventsOnline?.();
-      const fallback = Date.now() - lastOutputAt < 4000 ? 3500 : 2200;
-      const interval = online ? (working ? 4000 : 12000) : (working ? fallback : 6000);
-      const next = idleSince && !failedReads.size ? Math.min(interval, Math.max(100, idleSince + 3000 - Date.now())) : interval;
+      const fallback = performance.now() - lastOutputAt < 4000 ? 3500 : 2200;
+      const base = online ? (working ? 4000 : 12000) : (working ? fallback : 6000);
+      const interval = failedReads.size || state.hubDown ? base : hubReadPace.delay(base);
+      const settle = idleSince && idleSince + 3000 - Date.now();
+      const next = settle>0 && !failedReads.size ? Math.min(interval, Math.max(100,settle)) : interval;
       chatPollTimer = setTimeout(tick, next);
     }
   };
@@ -1661,14 +2573,100 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     btn.disabled=true;
     try{
       await api('/api/transcript/sidechat',{method:'POST',requireOk:true,body:{
-        cooperation:true,caller:'ai',callId:'dc-coop-'+Date.now()+'-'+Math.random().toString(36).slice(2),
+        cooperation:true,reviewWithMain:true,caller:'ai',callId:'dc-coop-'+Date.now()+'-'+Math.random().toString(36).slice(2),
         termId:prev.termId,sessionId:prev.sessionId,expectedStartedAt:term.startedAt,
         agent:prev.agent,question:prev.question,cwd:term.cwd,fast:true
       }});
     }catch(error){toast(error.message,5000,'danger')}
     finally{btn.disabled=false}
   };
+  const directKey = curSid || (tCur ? `term:${tCur.id}` : '');
+  const refreshDirect = container._refreshDirect = key => {
+    if (key !== directKey && !(tCur && key === `term:${tCur.id}`)) return;
+    if (gen !== viewGen || viewReads.signal.aborted || !msgsHost.isConnected) return;
+    const calls = window.HUB_DIRECT_CLI.listCalls(directKey);
+    if (!ChatFeed.finishDirect(container, msgsHost, calls, () => refreshDirect(key))) return false;
+    bindDirectActions(directKey);
+    return true;
+  };
+  function syncDirectRead(key, data) {
+    const cli = window.HUB_DIRECT_CLI;
+    if (!cli || !(data?.directCalls || data?.directDelta)) return;
+    if (cli.setRemoteCalls(key, data.directCalls, data.directRev, data.directDelta, tCur?.id) === false) {
+      void tick(true);
+      return;
+    }
+    if (msgsHost._hasDirectCalls || !curSid) cli.attachStreams?.(msgsHost, key);
+  }
+  const cardViewActive = () => gen === viewGen && !viewReads.signal.aborted && msgsHost.isConnected;
+  const sendCardPrompt = (target,text) => {
+    if (!cardViewActive()) return;
+    if (!offlineChat.matches(target)) return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
+    if (!container._sendCardPrompt) return toast('실행 중인 터미널이 없습니다.');
+    return container._sendCardPrompt(target,text);
+  };
+  const stageCardPrompt = text => {
+    if (!cardViewActive()) return;
+    const ta = container.closest('.chat-shell')?.querySelector('.chat-reply-in textarea');
+    if (!ta || ta.disabled || ta.readOnly) return toast('입력창을 확인할 수 없습니다.');
+    ta.value = [ta.value,text].filter(Boolean).join('\n\n');
+    ta.dispatchEvent(new Event('input', {bubbles:true}));
+    ta.focus();
+    return true;
+  };
+  const excludedReviews = new Set();
+  const reviewKey = button => button.closest('[data-compare-group]')?.dataset.compareGroup || button.dataset.directApply;
+  const syncReviewButtons = msgsHost._syncReviewButtons = () => {
+    for (const el of msgsHost.querySelectorAll('[data-direct-sel], [data-direct-apply], [data-direct-apply-group]')) {
+      const pending = directReviewPending.get(reviewKey(el));
+      const group = el.dataset.directApplyGroup;
+      const count = group && el.closest('[data-compare-group]').querySelectorAll('[data-direct-sel]:checked').length;
+      const locked = !!pending || !!group && !count;
+      if (el.disabled !== locked) el.disabled = locked;
+      if (el.dataset.directSel) continue;
+      const label = pending && pending.id === (group || el.dataset.directApply) ? pending.label || '전달 중…'
+        : group ? '함께 검토 요청 (' + count + '개)' : '주 AI에 검토 요청';
+      if (el.textContent !== label) el.textContent = label;
+    }
+  };
+  const requestReview = async (button,items) => {
+    const key = reviewKey(button);
+    if (!cardViewActive() || button.disabled || directReviewPending.has(key)) return;
+    if (!items.length) return toast('검토할 결과를 1개 이상 선택하세요.', 3000, 'danger');
+    const text = window.HUB_DIRECT_CLI.buildMultiApplyPrompt(items);
+    let target = viewTarget;
+    if (!target && curSid && state.sel.kind === 'recent') {
+      const matches = state.terms.filter(t => t.exited === null && t.sessionId === curSid);
+      if (matches.length > 1) return toast('같은 대화에 연결된 터미널이 여러 개입니다. 보낼 터미널을 선택하세요.');
+      if (matches.length) target = cardTargetFor(matches[0]);
+    }
+    if (!target || tCur?.exited != null) {
+      if (stageCardPrompt(text) === true) toast('실행 중인 터미널이 없어 입력창에 넣었습니다. 전송하면 주 AI가 검토합니다.');
+      return;
+    }
+    const pending = {id:button.dataset.directApplyGroup || button.dataset.directApply};
+    const unlock = () => {
+      directReviewPending.delete(key);
+      document.getElementById('chatMsgsHost')?._syncReviewButtons?.();
+    };
+    directReviewPending.set(key,pending);
+    syncReviewButtons();
+    try {
+      const result = await sendCardPrompt(target,text);
+      if (result?.queued || result?.ok) {
+        pending.label = result.queued ? '전송 대기' : '전달됨 ✓';
+        document.getElementById('chatMsgsHost')?._syncReviewButtons?.();
+        if (cardViewActive() && !result.queued) toast('주 AI에 검토를 요청했습니다');
+      }
+    } catch (err) {
+      if (cardViewActive()) toast(err.message || '세션 전달 실패',4000,'danger');
+    } finally {
+      if (pending.label) setTimeout(unlock, 2500);
+      else unlock();
+    }
+  };
   const bindDirectActions = (key) => {
+    window.HUB_DIRECT_CLI?.attachStreams?.(msgsHost, key);
     for(const btn of msgsHost.querySelectorAll('[data-review-retry]')){
       btn.onclick=async()=>{
         const prev=window.HUB_DIRECT_CLI?.listCalls(key).find(c=>c.id===btn.dataset.reviewRetry);
@@ -1687,125 +2685,86 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const item = window.HUB_DIRECT_CLI?.listCalls(key).find(c => c.id === (directCopy || directApply || directQuote));
         if (!item?.reply) return;
         if (directCopy) return window.copyText?.(item.reply, button);
-        const promptText = window.HUB_DIRECT_CLI?.buildDirectApplyPrompt
-          ? window.HUB_DIRECT_CLI.buildDirectApplyPrompt(item)
-          : `[${providerName(item.agent || 'claude')} 의견]\n${item.reply.trim()}`;
-        if (directApply) {
-          const liveTerm = (state.terms || []).find((x) => x.exited === null && ((state.sel.kind === 'term' && String(x.id) === String(state.sel.id)) || (curSid && x.sessionId === curSid)));
-          if (liveTerm) {
-            button.disabled = true;
-            const prevTxt = button.textContent;
-            button.textContent = '전달 중…';
-            const pending = recordPendingChatMessage(container, { termId: liveTerm.id, text: promptText, submittedText: promptText });
-            stickyBottom = true;
-            snapToBottom();
-            try {
-              const sendRes = await api('/api/term/send', { method: 'POST', body: { id: liveTerm.id, text: promptText, submit: true } });
-              if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
-              if (pending && sendRes?.promptDigest) pending.promptDigest = sendRes.promptDigest;
-              button.textContent = '전달됨 ✓';
-              toast('현재 세션에 반영 지시를 전달했습니다');
-              setTimeout(() => { if (button.isConnected) { button.textContent = prevTxt; button.disabled = false; } }, 2500);
-              void refreshOverview?.();
-              void tick(true);
-            } catch (err) {
-              removePendingChatMessage(container, pending);
-              button.textContent = prevTxt;
-              button.disabled = false;
-              toast(err.message || '세션 전달 실패', 4000, 'danger');
-            }
-            return;
-          }
-          toast('실행 중인 터미널이 없어 입력창에 넣었습니다. 전송하면 세션을 이어서 적용합니다.');
-        }
-        const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
-        if (!ta || ta.disabled) return;
-        ta.value = [ta.value, promptText].filter(Boolean).join('\n\n');
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-        ta.focus();
+        if (directApply) return requestReview(button,[item]);
+        stageCardPrompt(window.HUB_DIRECT_CLI.buildDirectApplyPrompt(item));
       };
     }
-    for (const grpBtn of msgsHost.querySelectorAll('[data-direct-apply-group]')) {
-      const cmpId = grpBtn.dataset.directApplyGroup;
-      const syncBtnCount = () => {
-        const chks = [...msgsHost.querySelectorAll(`input[data-direct-sel][data-direct-grp="${cmpId}"]`)];
-        const n = chks.filter((c) => c.checked).length;
-        grpBtn.disabled = n === 0;
-        grpBtn.textContent = `선택 결과 통합 적용 (${n}개)`;
-      };
-      for (const chk of msgsHost.querySelectorAll(`input[data-direct-sel][data-direct-grp="${cmpId}"]`)) {
-        chk.onchange = syncBtnCount;
-      }
-      grpBtn.onclick = async () => {
-        const selectedIds = [...msgsHost.querySelectorAll(`input[data-direct-sel][data-direct-grp="${cmpId}"]:checked`)].map((c) => c.dataset.directSel);
-        const allCalls = window.HUB_DIRECT_CLI?.listCalls(key) || [];
-        const items = allCalls.filter((c) => selectedIds.includes(c.id) && c.reply);
-        if (!items.length) return toast('통합 적용할 결과를 1개 이상 선택하세요.', 3000, 'danger');
-        const promptText = window.HUB_DIRECT_CLI?.buildMultiApplyPrompt
-          ? window.HUB_DIRECT_CLI.buildMultiApplyPrompt(items)
-          : items.map((x) => `[${providerName(x.agent || 'claude')} 의견]\n${x.reply.trim()}`).join('\n\n');
-        const liveTerm = (state.terms || []).find((x) => x.exited === null && ((state.sel.kind === 'term' && String(x.id) === String(state.sel.id)) || (curSid && x.sessionId === curSid)));
-        if (liveTerm) {
-          grpBtn.disabled = true;
-          grpBtn.textContent = '전달 중…';
-          const pending = recordPendingChatMessage(container, { termId: liveTerm.id, text: promptText, submittedText: promptText });
-          stickyBottom = true;
-          snapToBottom();
-          try {
-            const sendRes = await api('/api/term/send', { method: 'POST', body: { id: liveTerm.id, text: promptText, submit: true } });
-            if (sendRes?.ok === false || sendRes?.error) throw new Error(sendRes.error || '세션 전달 실패');
-            if (pending && sendRes?.promptDigest) pending.promptDigest = sendRes.promptDigest;
-            grpBtn.textContent = '통합 전달됨 ✓';
-            toast(`${items.map((x) => `@${x.agent}`).join(' · ')} 결과를 현재 세션에 통합 전달했습니다`);
-            setTimeout(() => { if (grpBtn.isConnected) syncBtnCount(); }, 2500);
-            void refreshOverview?.();
-            void tick(true);
-          } catch (err) {
-            removePendingChatMessage(container, pending);
-            syncBtnCount();
-            toast(err.message || '세션 전달 실패', 4000, 'danger');
-          }
-          return;
-        }
-        toast('실행 중인 터미널이 없어 입력창에 넣었습니다. 전송하면 세션을 이어서 적용합니다.');
-        const ta = $('.chat-reply-in textarea', container.closest('.chat-shell') || document);
-        if (!ta || ta.disabled) return;
-        ta.value = [ta.value, promptText].filter(Boolean).join('\n\n');
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-        ta.focus();
+    for (const chk of msgsHost.querySelectorAll('[data-direct-sel]')) {
+      const id = chk.dataset.directSel;
+      if (excludedReviews.has(id)) chk.checked = false;
+      chk.onchange = () => {
+        if (chk.checked) excludedReviews.delete(id);
+        else excludedReviews.add(id);
+        syncReviewButtons();
       };
     }
+    for (const btn of msgsHost.querySelectorAll('[data-direct-apply-group]')) {
+      btn.onclick = () => {
+        const group = btn.closest('[data-compare-group]');
+        const selected = new Set([...group.querySelectorAll('[data-direct-sel]:checked')].map(c => c.dataset.directSel));
+        const items = window.HUB_DIRECT_CLI.listCalls(key).filter(c => c.compareId === btn.dataset.directApplyGroup &&
+          selected.has(c.id) && c.status === 'done' && c.reply);
+        return requestReview(btn,items);
+      };
+    }
+    syncReviewButtons();
   };
 
-  const pollChat = async () => {
-    if (gen !== viewGen) return;
-    if (state.sel.kind === 'term') {
-      const t = state.terms.find((x) => String(x.id) === String(state.sel.id));
-      const updated = t?.sessionId || resolveTermSessionId(t);
-      if (updated && curSid !== updated) {
-        lastSig = '';
-        curSid = updated;
-        ag = chatAgent();
-        who = authorName(ag);
-        pinBar.hidden=true;
-        pinBar.replaceChildren();
-        lastMessageBase = 0;
-        container._chatTranscriptEnd = 0;
-        confirmedPendingRows.clear();
-        renderedThrough = -1;
-        newReplies = [];
-      }
+  function clearTranscriptView(end = 0) {
+    container._railRequest = container._smartPage = null;
+    container._chatTranscriptEnd = end;
+    container._chatMsgTotal = 0;
+    container.removeAttribute('data-streaming');
+    container.closest('.chat-shell')?.querySelectorAll('.chat-q-rail,.chat-q-tip').forEach(el => el.remove());
+  }
+
+  function showHistoryPage(index,page) {
+    clearLivePreview();
+    stopReads();
+    clearTranscriptView(page?.hidden ? 0 : container._chatTranscriptEnd);
+    void renderChat(curSid,viewGen,index,terms,container,page);
+  }
+
+  function returnToLive() {
+    ChatFeed.remember('cli:' + curSid, null);
+    if (state.sel.at != null && state.sel.at >= 0) {
+      state.sel.at = -1;
+      saveLastSelection(state.sel);
     }
+    showHistoryPage(-1);
+  }
+
+  // The terminal can stay open while its CLI switches conversations. Retire only the
+  // transcript so a delayed read or a saved scroll position cannot mask the new one.
+  const syncChatSession = container._syncChatSession = term => {
+    if (!term || term.restoring || gen !== viewGen || !container.isConnected) return false;
+    const next = resolveTermSessionId(term);
+    const replaced = viewTarget?.startedAt && term.startedAt && viewTarget.startedAt !== term.startedAt;
+    if (!replaced && (!next || next === curSid)) return false;
+    container._saveChatPosition();
+    stopReads();
+    if (!curSid && next && viewTarget?.startedAt && term.startedAt === viewTarget.startedAt &&
+        term.id === tCur.id && term.agent === tCur.agent && term.account?.id === tCur.account?.id)
+      bindFirstSideChat(sideChatState,next);
+    clearTranscriptView();
+    void renderChat(next, viewGen, -1, [], container);
+    container._onChatSession?.(next);
+    if (container._liveChatHints?.length) paintChatPending(container);
+    return true;
+  };
+
+  const pollChat = async version => {
+    if (gen !== viewGen || syncChatSession(currentTerm())) return;
     const box = $('.chat', container);
     if (!box) return;
     if (!curSid) {
       const tid = state.sel.kind === 'term' ? state.sel.id : '';
       if (tid && window.HUB_DIRECT_CLI) {
         const key = `term:${tid}`;
-        const qs = new URLSearchParams({ termId: tid, directRev: window.HUB_DIRECT_CLI.remoteRevision(key) });
-        const r = await api(`/api/transcript/direct-calls?${qs}`).catch(() => ({}));
-        if (gen !== viewGen || !container.isConnected) return;
-        window.HUB_DIRECT_CLI.setRemoteCalls(key, r.directCalls, r.directRev);
+        const qs = new URLSearchParams({ termId: tid, directMode: 'delta', directRev: window.HUB_DIRECT_CLI.remoteRevision(key) });
+        const r = await api(`/api/transcript/direct-calls?${qs}`,{signal:readSignal(8000)}).catch(() => ({}));
+        if (gen !== viewGen || viewReads.signal.aborted || !container.isConnected) return;
+        syncDirectRead(key, r);
         const calls = window.HUB_DIRECT_CLI.listCalls(key);
         if (calls.length) {
           const current = window.HUB_DIRECT_CLI.callsSig(key);
@@ -1813,6 +2772,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             lastSig = current;
             ChatFeed.patch(msgsHost, window.HUB_DIRECT_CLI.renderGroups(calls, true));
             bindDirectActions(key);
+            if (revealDirect) snapToBottom(false, true);
+            revealDirect = false;
           }
           const working = await updateLiveBubble([]);
           schedulePoll(working || calls.some(call => call.status === 'running'));
@@ -1835,41 +2796,68 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       schedulePoll(working);
       return;
     }
-    let cacheKey = !jump && curSid ? `${curSid}:${msgLimit}` : '';
+    // Keep the committed page size until the larger window is actually rendered.
+    const pageLimit = Math.max(msgLimit,olderLimit,jumpLimit);
+    let cacheKey = !jump && curSid ? `${curSid}:${pageLimit}` : '';
     const reads = new Map();
-    const applyTranscript = async (d, { cached = false } = {}) => {
+    const applyTranscript = (d, { cached = false, working } = {}) => {
       if (gen !== viewGen) return null;
       ag = d.agent || chatAgent();
       who = authorName(ag);
-      if (d.hidden) { msgsHost.textContent = d.error; return { stop: true }; }
+      if (d.hidden) {
+        sideReady = false;
+        sidePop.hidden = true;
+        sidePop.replaceChildren();
+        box.classList.remove('has-pinned-sc');
+        forgetTranscript(curSid);
+        clearLivePreview();
+        clearTranscriptView();
+        visiblePage = lastTranscriptData = deferredRender = null;
+        lastSig = lastTranscriptEtag = '';
+        lastMessages = newReplies = [];
+        renderedTurns.clear();
+        delete box.dataset.painted;
+        floatWrap.hidden = true;
+        ChatFeed.patch(msgsHost, []);
+        msgsHost.textContent = d.error;
+        return { stop: true };
+      }
+      // Never restore a saved side conversation on the strength of a cached transcript.
+      if (!sideReady && !cached && !d.error && Array.isArray(d.messages)) {
+        sideReady = true;
+        showSideChat();
+      }
       if (d.tokenCost && typeof paintSessionTokens==='function') paintSessionTokens(d.tokenCost);
       const base = d.base || 0;
       if (Array.isArray(d.messages)) {
-        container._chatTranscriptEnd = base + d.messages.length;
-        if (!cached) container._confirmChatSend?.(d.messages, base);
+        container._chatTranscriptEnd = (jump && d.total) || base + d.messages.length;
+        if (!jump && !cached) {
+          resuming = false;
+          reconcilePending(d.messages, base);
+          container._confirmChatSend?.(d.messages, base, confirmedPendingRows);
+        }
       }
       const parentSig = d.lineage?.parent ? `${d.lineage.parent.parentSessionId}:${d.lineage.parent.atIndex}` : '';
       const childSig = (d.lineage?.children || []).map((c) => `${c.id || ''}:${c.childSessionId || ''}:${c.atIndex}`).join(',');
-      const regionTarget = state.sel;
-      const regionPending = !jump && pendingRegionChecks.has(regionTargetKey(regionTarget));
-      const pendingWork = !cached && (regionPending || d.messages?.at(-1)?.workResult?.pending) ? await updateLiveBubble(d.messages, base, reads) : null;
-      if (gen !== viewGen) return null;
+      const target = state.sel;
+      const regionCheck = !cached && !jump && pendingRegionChecks.get(regionTargetKey(target));
+      const tail = d.messages?.at(-1);
+      const workKey = tail?.workResult?.pending ? JSON.stringify([base + d.messages.length, tail.ts, tail.workResult.id]) : '';
+      const pendingWork = !!workKey && (working ?? workKey !== settledWork);
       const persistentVerification = Array.isArray(d.verificationRuns);
-      if (!cached && regionPending && !pendingWork) await settleRegionCheck(regionTarget, curSid, d.messages || [], d.base || 0, persistentVerification);
-      if (gen !== viewGen) return null;
       const regionSignature = completedRegionChecks.size
         ? (d.messages || []).map((m, i) => observedRegionCheck(curSid, m, (d.base || 0) + i)).join(',') : '';
       const verification = (d.verificationRuns || []).filter(run => d.messages?.[run.at - (d.base || 0)]?.ts === run.stamp);
-      const directSessionKey = curSid || (state.sel?.kind === 'term' ? `term:${state.sel.id}` : '');
-      if (!cached) window.HUB_DIRECT_CLI?.setRemoteCalls(directSessionKey, d.directCalls, d.directRev);
+      const directSessionKey = directKey;
       const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
       const payloadSig = d.etag ? `etag:${d.etag}` : JSON.stringify([d.messages, d.capabilities, d.cwd]);
       const sig = `${ag}:${payloadSig}:${d.total || 0}:${d.base || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
-      return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork, directSessionKey };
+      return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork, directSessionKey, directSig, workKey, target, regionCheck };
     };
-    const renderTranscriptBody = (d, { sig, base, persistentVerification, verification, pendingWork, directSessionKey }) => {
+    const renderTranscriptBody = (d, snapshot) => {
+    const { sig, base: b, persistentVerification, verification, pendingWork, directSessionKey } = snapshot;
     if (d.error && !d.messages?.length) {
-      if (lastMessages.length) return true;
+      if (box.dataset.painted && lastMessages.length) return true;
       const earlyParentTxt = d.lineage?.parent
         ? `원본: ${d.lineage.parent.parentTitle || d.lineage.parent.parentSessionId.slice(0, 8)} (#${d.lineage.parent.atIndex + 1}에서 분기)`
         : '';
@@ -1889,35 +2877,60 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           </div>`]);
       const retry = $('[data-retry-transcript]', msgsHost);
       if (retry) retry.onclick = () => { lastSig = ''; tick(true); };
+    } else if (sig === lastSig && deferredRender) {
+      // A transient change reverted while the reader was away from the end.
+      clearTypingEcho();
+      deferredRender = null;
+      lastMessages = visiblePage?.messages || chatDisplayPage(d).messages || [];
+      lastMessageBase = b;
+      updateSmartPage(lastMessages, b);
+      newReplies = unreadReplies(lastMessages, b);
+      container._chatScrollFn?.();
     } else if (sig !== lastSig) {
+      const expanding = olderLimit && pageLimit>=olderLimit;
+      const hold = !expanding && pendingJumpGi == null && !editingFinished && (!stickyBottom || editing());
+      // The screen may still show an older page after the latest one has already been processed.
+      const received = deferredRender?.sig === sig;
+      if (received && hold) return false;
+      d = received ? {...d,messages:lastMessages} : chatDisplayPage(d);
+      if (!received && !snapshot.reading) updateSmartPage(d.messages, b);
       const v = container;
+      const renderAt = performance.now();
       const restore = !box.dataset.painted && saved;
-      if (restore?.anchor) msgsHost.classList.add('reading-restored');
       const prevScrollTop = restore ? restore.top : stickyBottom ? 0 : v.scrollTop;
       const atBottom = stickyBottom;
       // Forced network refreshes never override a selection, an edit or a reader.
-      if (box.dataset.painted && (ChatFeed.defer(msgsHost, () => tick(true)) ||
-        ((!atBottom || editing()) && !loadingOlder && pendingJumpGi == null && !editingFinished))) {
-        deferredRender = true;
+      if (box.dataset.painted && (ChatFeed.defer(msgsHost, () => tick(true)) || hold)) {
+        if (msgsHost._hasDirectCalls && msgsHost._directSig !== snapshot.directSig) {
+          msgsHost._directSig = snapshot.directSig;
+          refreshDirect(directSessionKey);
+        }
+        // Reuse only the latest received page. An explicit jump must not wait for another read.
+        deferredRender = () => renderTranscriptBody(d, snapshot);
+        deferredRender.sig = sig;
         lastMessages = d.messages || [];
-        lastMessageBase = base;
-        newReplies = unreadReplies(lastMessages, base);
+        lastMessageBase = b;
+        deferredRender.gap = b > renderedThrough + 1;
+        newReplies = detached() ? [] : unreadReplies(lastMessages, b);
         if (floatWrap.isConnected) {
           floatWrap.hidden = false;
           window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: true, newReplies: newReplies.length, actionText: lastLiveAction });
         }
       } else {
-      deferredRender = false;
+      readingWindow = !!snapshot.reading;
+      visiblePage = d;
+      if (expanding) olderLimit = 0;
+      msgLimit = Math.max(msgLimit,pageLimit);
+      clearTypingEcho();
+      deferredRender = null;
       editingFinished = false;
       newReplies = [];
-      lastSig = sig;
       lastMessages = d.messages || [];
-      lastMessageBase = base;
+      lastMessageBase = b;
       let scrollAnchor = restore?.anchor;
       if (!atBottom && box.dataset.painted) {
         scrollAnchor = ChatFeed.anchor(v, msgsHost);
       }
-      const b = d.base || 0;
       const childBranches = d.lineage?.children || [];
       const branchesByIdx = new Map();
       for (const ch of childBranches) {
@@ -1938,13 +2951,18 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           ${d.lineage?.parent ? `<button type="button" class="msg-branch-chip" data-open-parent-sid="${esc(d.lineage.parent.parentSessionId)}" data-open-parent-at="${d.lineage.parent.atIndex}" title="${esc(parentChipTxt)}">${ICO.branch} <span class="br-chip-txt">${esc(parentChipTxt)}</span></button>` : ''}
           ${childBranches.length ? `<div class="chat-lineage-list"><span class="ums" style="margin:0">${ICO.branch} 이 대화에서 파생된 분기 <b>${childBranches.length}</b>개</span>${childBranches.map((ch) => branchChipBtn(ch, true)).join('')}</div>` : ''}
         </div>` : '';
-      const more = jump && b + d.messages.length < (d.total || 0)
-        ? `<div class="row" style="justify-content:center;margin:10px"><button class="btn-latest">최신 대화로 이동</button></div>` : '';
+      const paged = jump || readingWindow;
+      const after = b + d.messages.length;
+      const more = paged ? `<div class="row" style="justify-content:center;flex-wrap:wrap;gap:var(--sp-2)">
+        ${after < d.total ? '<button type="button" class="ghost btn-sm" data-read-next>다음 메시지 더 보기</button>' : ''}
+        ${jump ? '<button type="button" class="btn-latest">최신 대화로 이동</button>' : ''}
+      </div>` : '';
       const open = restore?.open || openDetails();
-      const openToolIds = new Set(open.tools);
+      const openToolIds = new Map(open.tools);
       const openTokenIds = new Set(open.tokens);
       const openWorkIds = new Set(open.work);
       const parts = [];
+      const toolGroups = new Map();
       let toolBuf = [];
       const turns = new Map();
       let clipped = b > 0;
@@ -1972,8 +2990,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             else if (/\b(?:pass|0 failed|ok)\b/i.test(tStr) && turnTestStatus !== 'fail') turnTestStatus = 'pass';
           }
         }
-        const tgKey = String(toolBuf[0].gi);
-        const isOpen = openToolIds.has(tgKey);
+        // The first tool may leave the history window while the user reads this group.
+        const anchor = openToolIds.size && toolBuf.find(x => openToolIds.has(x.gi));
+        const priorKey = anchor && openToolIds.get(anchor.gi);
+        const tgKey = priorKey && !toolGroups.has(priorKey) ? priorKey : String(toolBuf[0].gi);
+        const isOpen = !!anchor;
         const toolBranches = toolBuf.map((x) => branchChipsHTML(x.gi)).filter(Boolean).join('');
         const counts = new Map();
         for (const x of toolBuf) {
@@ -1984,7 +3005,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const summaryHint = [...counts.entries()].slice(0, 3).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k)).join(', ');
         const summaryMore = counts.size > 3 ? ` 외 ${counts.size - 3}종` : '';
         const { badges = '', links = '' } = window.HUB_UX?.buildToolGroupSummaryHTML?.(toolBuf) || {};
-        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary><span>도구 실행 ${toolBuf.length}건<span class="tg-hint">${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</span></span>${badges}</summary><div class="toolgrp-body" tabindex="0">${toolBuf.map((x) => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('')}</div></details>${links}${toolBranches}`);
+        const summary = `<span>도구 실행 ${toolBuf.length}건<span class="tg-hint">${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</span></span>${badges}`;
+        toolGroups.set(tgKey, { summary, rows: toolBuf });
+        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary></summary><div class="toolgrp-body" tabindex="0"></div></details>`, links, toolBranches);
         toolBuf = [];
       };
       let lastDay = '';
@@ -1994,7 +3017,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         if (!runsByMessage.has(run.at)) runsByMessage.set(run.at, []);
         runsByMessage.get(run.at).push(run);
       }
-      const latestReply = d.messages.findLastIndex(m => m.role === 'assistant' && !String(m.text).startsWith('⚙'));
+      const latestReply = d.messages.findLastIndex(m => m.role === 'assistant' && m.text && !m.text.startsWith('⚙'));
       let resultRequest = '';
       const toMs = (v) => (typeof v === 'number' ? v : (v ? Date.parse(v) : 0)) || 0;
       const firstTs = toMs(d.messages[0]?.ts);
@@ -2027,6 +3050,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         }
       };
       emitDirectAfter(-1, firstTs);
+      const eagerCenter = pendingJumpGi ?? scrollAnchor?.id;
+      const lazyAnswers = (atBottom || eagerCenter != null) && !jump && !terms.length && d.messages.length>=60 &&
+        !msgsHost._hasDirectCalls && msgsHost.closest('.chat-scroll') ? new Set() : null;
       // A complete page already contains the question index. Partial pages still need the server.
       const localQuestions = b === 0 && d.total === d.messages.length ? [] : null;
       let timeFormat, dayFormat;
@@ -2036,8 +3062,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const gi = b + k;
         const tgt = jump && gi === at;
         if (tool && !tgt) { toolBuf.push({ m, gi }); return; }
-        flushTools();
         const rawTxt = String(m.text || '').replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '').trim();
+        // Hidden SMART reports keep their transcript index, but do not split a tool run.
+        if (!rawTxt && m.role === 'assistant') return;
+        flushTools();
         if (!rawTxt) return;
         if (localQuestions && m.role === 'user') {
           localQuestions.push({ gi, text: rawTxt.replace(/\s+/g, ' ').slice(0, 140), ts: m.ts || '' });
@@ -2077,9 +3105,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           turnTestStatus = '';
           lastUserTs = dt && !Number.isNaN(dt.getTime()) ? dt.getTime() : 0;
           const reference = window.messageQuote.parse(rawTxt);
-          const bodyHtml = (reference ? window.messageQuote.html(reference, `data-reference-index="${reference.index}"`) : '') +
+          const review = rawTxt.startsWith('[허브 협업 결과 · 주 AI 판단 요청]\n');
+          const bodyHtml = review
+            ? `<details${terms.length?' open':''}><summary>협업 결과 · 주 AI에 검토 요청</summary>${hl(rawTxt, terms)}</details>`
+            : (reference ? window.messageQuote.html(reference, `data-reference-index="${reference.index}"`) : '') +
             linkUrls(linkPaths(hl(reference?.rest ?? rawTxt, terms)));
           parts.push(`<div class="msg user${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}">${branchOriginNote}<div class="msg-bubble"><div class="msg-body">${bodyHtml}</div></div><div class="msg-meta">${editedBadge}<span class="msg-acts">${pinBtn}${quoteBtn}${editBtn}${forkBtn}${copyBtn}${moreBtn}</span>${when ? `<span>${esc(when)}</span>` : ''}</div>${branchChipsHTML(gi)}</div>`);
+          if (lazyAnswers && k < d.messages.length-chatEagerRows && !tgt && !isPinned &&
+              (eagerCenter == null || Math.abs(gi-Number(eagerCenter))>chatAnchorRadius))
+            lazyAnswers.add(parts.at(-1));
         } else {
           if (!unreadInserted && initialSeenGi >= 0 && gi > initialSeenGi) {
             unreadInserted = true;
@@ -2096,7 +3130,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
             item: { path: imageRun.path, name: base(imageRun.path), kind: 'image' }, url: artUrl(curSid, imageRun.path) }
             : observedRegionCheck(curSid, m, gi);
           const workResult = m.workResult?.pending && pendingWork && k === d.messages.length - 1 ? null : m.workResult;
-          if (observation || rawTxt.includes('](') || /[\p{L}\p{N}_-]\.[a-z0-9]{1,12}\b/iu.test(rawTxt)) {
+          const withPreview=observation || rawTxt.includes('](') || /[\p{L}\p{N}_-]\.[a-z0-9]{1,12}\b/iu.test(rawTxt);
+          if (withPreview) {
             resultMessages.push({ index: k, output: rawTxt, observation, latest: k === latestReply, request: resultRequest,
               verification: persistentVerification ? { at: gi, stamp: m.ts, runs } : null });
           }
@@ -2127,6 +3162,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           turnToolCount = 0;
           turnTestStatus = '';
           parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(m.agent || ag)}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(authorName(m.agent || ag))}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}<button class="ghost icon-btn btn-sm" data-memory-mi="${k}" aria-label="프로젝트 기억 저장 및 이어받기" title="프로젝트 기억 저장 및 이어받기">${ICO.file || '기억'}</button>${forkBtn}${copyBtn}${moreBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
+          if (lazyAnswers && k < d.messages.length-chatEagerRows && !tgt && !isPinned && !withPreview &&
+              (eagerCenter == null || Math.abs(gi-Number(eagerCenter))>chatAnchorRadius) &&
+              !runs.length && !workResult && !branchesByIdx.has(gi) && !/<(?:button|img|iframe|details|input|video)\b/i.test(bodyHtml))
+            lazyAnswers.add(parts.at(-1));
         }
         const nextTs = toMs(d.messages[k + 1]?.ts);
         emitDirectAfter(gi, nextTs);
@@ -2139,14 +3178,17 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
       window.HubEvidence?.capture(msgsHost,d.messages,curSid,runsByMessage,b,d.cwd || '',directCalls);
       const olderBanner = b > 0
-        ? `<div class="row" style="justify-content:center;gap:8px;margin-bottom:8px"><span class="ums" style="margin:0">… 이전 메시지 ${b}개 생략${!jump && msgLimit >= 2000 ? ' (최대 2,000건 표시됨)' : ''}</span>${!jump && msgLimit < 2000 ? `<button type="button" class="btn-sm" data-load-older="1">이전 메시지 더 보기</button>` : ''}</div>`
+        ? `<div class="row" style="justify-content:center;gap:8px;margin-bottom:8px"><span class="ums" style="margin:0">… 이전 메시지 ${b}개 생략${!paged && msgLimit >= 2000 ? ' (최대 2,000건 표시됨)' : ''}</span>${paged || msgLimit < 2000 ? `<button type="button" class="btn-sm" data-load-older="1">이전 메시지 더 보기</button>` : ''}</div>`
         : '';
       const previousPreviews = new Map([...msgsHost.querySelectorAll('.msg.assistant[data-gi] > .msg-col > .chat-result-previews')]
         .map(group => [Number(group.closest('[data-gi]').dataset.gi), group]));
       renderedTurns = turns;
       ChatFeed.patch(msgsHost, [lineageBanner, olderBanner, ...parts,
-        !parts.length && '<div class="empty">메시지 없음</div>', more]);
+        !parts.length && '<div class="empty">메시지 없음</div>', more],lazyAnswers);
+      syncToolGroups(msgsHost, toolGroups, terms);
+      lastSig = sig;
       msgsHost._hasDirectCalls = directCalls.length > 0;
+      msgsHost._directSig = snapshot.directSig;
       const pinSid=curSid;
       const author=gi=>d.messages[gi-b]?.role==='user'?'나':d.messages[gi-b]?authorName(d.messages[gi-b].agent || ag):'이전 메시지';
       const preview=gi=>String(d.messages[gi-b]?.text||'').trim().slice(0,140).replace(/\s+/g,' ') || '#'+(gi+1);
@@ -2235,7 +3277,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         const gi=Number(pb.dataset.pinGi),pins=getPins();
         if(!pins.includes(gi))pinBar.activePin=gi;
         updatePins(pins.includes(gi)?pins.filter(i=>i!==gi):[...pins,gi]);
-        if(getPins().includes(gi)!==pins.includes(gi))window.hubSakuga?.feedback?.(pb,pins.includes(gi)?'unpin':'pin');
+        if(getPins().includes(gi)!==pins.includes(gi))window.hubStyleFx?.feedback?.(pb,pins.includes(gi)?'unpin':'pin');
       };
       async function savePlaybook() {
           const pinSet=new Set(getPins());
@@ -2293,14 +3335,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         runBtn.onclick = async () => {
           const text = collectPlanText(runBtn.closest('[data-plan-card]'));
           if (!text) { toast('1개 이상 항목을 선택하세요.'); return; }
-          const tid = tCur?.id || (state?.sel?.kind === 'term' ? state.sel.id : '');
-          if (!tid) { toast('실행 중인 터미널이 없습니다.'); return; }
-          if (!await confirmHubAction({ title: '선택한 계획 실행', target: `t:${tid}`, detail: text.slice(0, 300), action: '실행' })) return;
+          const target = viewTarget;
+          if (!target) return toast('실행 중인 터미널이 없습니다.');
+          if (runBtn.disabled) return;
           runBtn.disabled = true;
           try {
-            await api('/api/term/send', { method: 'POST', requireOk: true, body: { id: String(tid), text, submit: true } });
-            toast('선택한 계획 항목을 전송했습니다.');
-          } catch (err) { toast(err.message || '전송 실패', 4000, 'danger'); }
+            if (!await confirmHubAction({ title: '선택한 계획 실행', target: 't:' + target.id, detail: text.slice(0, 300), action: '실행' })) return;
+            const result = await sendCardPrompt(target,text);
+            if (cardViewActive() && result?.ok && !result.queued) toast('선택한 계획 항목을 전송했습니다.');
+          } catch (err) { if (cardViewActive()) toast(err.message || '전송 실패', 4000, 'danger'); }
           finally { runBtn.disabled = false; }
         };
       }
@@ -2309,7 +3352,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         if (reply !== previousResultReply) shownResultFeedback.clear();
         const latest = $(`.msg.assistant[data-mi="${latestReply}"]`, msgsHost);
         if (previousResultReply !== null && reply > previousResultReply && stickyBottom)
-          window.hubSakuga?.reply?.(latest?.querySelector('.msg-bubble'),true,ag);
+          window.hubStyleFx?.reply?.(latest?.querySelector('.msg-bubble'),true,ag);
         const feedback = latest?.querySelectorAll('.chat-work-verdict, .chat-work-tested > strong, .chat-work-failure > strong, .chat-work-observations > .badge') || [];
         for (const badge of feedback) {
           const key = badge.textContent.trim();
@@ -2363,26 +3406,17 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         return { ...row, bubble: $('.msg-bubble', message), outcome: $('.chat-work-outcome', message),
           previous: previousPreviews.get(b + row.index) };
       });
-      if (typeof showChatArtifactPreviews === 'function') void showChatArtifactPreviews(resultBubbles, curSid, tCur?.id, jump ? null : v);
+      if (typeof showChatArtifactPreviews === 'function') void showChatArtifactPreviews(resultBubbles, curSid, tCur?.id, jump ? null : v, readPreviewItems);
       refreshPreviews = () => {
         if (typeof showChatArtifactPreviews !== 'function' || !resultBubbles.length) return;
         const rows = resultBubbles.map(row => ({ ...row,
-          previous: row.bubble?.parentElement.querySelector(':scope > .chat-result-previews') }));
-        void showChatArtifactPreviews(rows, curSid, tCur?.id, jump ? null : v);
+          previous: row.bubble?.parentElement?.querySelector(':scope > .chat-result-previews') }));
+        void showChatArtifactPreviews(rows, curSid, tCur?.id, jump ? null : v, readPreviewItems);
       };
       const loadOlderBtn = $('[data-load-older]', msgsHost);
-      if (loadOlderBtn) {
-        loadOlderBtn.onclick = async () => {
-          loadOlderBtn.disabled = true;
-          loadingOlder = true;
-          msgLimit = Math.min(2000, msgLimit + 160);
-          lastSig = '';
-          const beforeH = v.scrollHeight;
-          const beforeT = v.scrollTop;
-          try { await tick(true); } finally { loadingOlder = false; }
-          if (v.isConnected && v.scrollHeight > beforeH) v.scrollTop = beforeT + (v.scrollHeight - beforeH);
-        };
-      }
+      if (loadOlderBtn) loadOlderBtn.onclick = paged ? () => container._jumpToIndex(b-1) : loadOlder;
+      const nextPage = $('[data-read-next]',msgsHost);
+      if (nextPage) nextPage.onclick = () => container._jumpToIndex(after);
       window.ACH_PREVIEW?.hydrateMermaid(msgsHost);
       hydrateSessionReferenceLinks(msgsHost);
       window.ACH_PREVIEW?.scanChatBlocks(msgsHost);
@@ -2396,7 +3430,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
               author: m.role === 'user' ? '사용자' : authorName(m.agent || ag),
               text: selected || String(m.text || ''),
             });
-            window.hubSakuga?.feedback?.(compHost?.querySelector('[data-chat-quote]'), 'quote');
+            window.hubStyleFx?.feedback?.(compHost?.querySelector('[data-chat-quote]'), 'quote');
           }
       };
       msgsHost.onclick = (e) => {
@@ -2451,7 +3485,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
           </div>`;
           const ta = $('textarea', msgEl);
           ta.focus();
-          window.hubSakuga?.feedback?.(ta, 'edit');
+          window.hubStyleFx?.feedback?.(ta, 'edit');
           ta.setSelectionRange(ta.value.length, ta.value.length);
           ta.addEventListener('keydown', (ke) => {
             if (ke.isComposing || ke.keyCode === 229) return;
@@ -2473,7 +3507,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
                 finishEdit();
                 await refreshOverview();
                 await tick(true);
-                window.hubSakuga?.rewrite?.(msgsHost.querySelector(`.msg[data-mi="${k}"] .msg-bubble`));
+                window.hubStyleFx?.rewrite?.(msgsHost.querySelector(`.msg[data-mi="${k}"] .msg-bubble`));
                 toast('대화 내용을 수정했습니다');
                 return;
               }
@@ -2509,11 +3543,18 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
         }
       };
       const btn = $('.btn-latest', msgsHost);
-      const jumpLatest = () => { ChatFeed.remember('cli:' + curSid, null); select({ ...state.sel, at: -1 }, hostEl ? state.tab : 'chat'); };
+      const jumpLatest = () => {
+        if (gen!==viewGen) return;
+        if (editing()) floatWrap.querySelector('button').focus({preventScroll:true});
+        returnToLive();
+      };
       if (btn) btn.onclick = jumpLatest;
       const first = !box.dataset.painted;
       box.dataset.painted = '1';
-      if (first) v._startEntry?.();
+      if (first) {
+        v._startEntry?.();
+        measureChatEntry(gen, renderAt, d === cached?.data);
+      }
       const jumpTarget = pendingJumpGi != null ? msgsHost.querySelector(`[data-gi="${pendingJumpGi}"]`) : null;
       const t = jump && $('.msg.target', msgsHost);
       if (jumpTarget) {
@@ -2525,17 +3566,28 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       }
       else if (atBottom) {
         stickyBottom = true;
-        snapToBottom();
-        requestAnimationFrame(snapToBottom);
+        // Mobile stops following partial answers. Settle the first estimated row heights
+        // even if the live answer arrives between this render and the resize callback.
+        const keepLive = first && !!liveHost.firstChild;
+        snapToBottom(keepLive, keepLive || revealDirect);
+        revealDirect = false;
+        if (first && ro && (keepLive || mobileFeed.matches)) restoreOnce = { follow:true };
+        if (!window.ResizeObserver) requestAnimationFrame(snapToBottom);
       } else {
-        if (msgsHost.classList.contains('reading-restored')) {
-          // Preserve the restored anchor when offscreen rows become skippable again.
-          const rows = [...msgsHost.querySelectorAll(':scope > .msg')];
-          const heights = rows.map(row => row.getBoundingClientRect().height);
-          rows.forEach((row, i) => { row.style.containIntrinsicHeight = 'auto ' + heights[i] + 'px'; });
-          msgsHost.classList.remove('reading-restored');
+        // Lay out the reading window before scrolling, without measuring the entire transcript.
+        if (restore?.anchor) {
+          const row = msgsHost.querySelector(restore.anchor.sel);
+          let above = row, below = row?.nextElementSibling;
+          row?.classList.add('reading-restored');
+          for (let n = 0; n < chatAnchorRadius; n++) {
+            above = above?.previousElementSibling;
+            above?.classList.add('reading-restored');
+            below?.classList.add('reading-restored');
+            below = below?.nextElementSibling;
+          }
         }
         ChatFeed.restore(v, msgsHost, scrollAnchor, prevScrollTop);
+        if (restore?.anchor && window.ResizeObserver) restoreOnce = { anchor: restore.anchor, top: v.scrollTop };
       }
 
       for (const button of msgsHost.querySelectorAll('[data-tool-jump-path]')) {
@@ -2551,97 +3603,105 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       else newReplies = unreadReplies(d.messages, b);
       container._chatMsgTotal = d.total || d.messages.length;
       if (curSid && atBottom && d.messages.length) window.HUB_UX?.seen?.set(curSid, b + d.messages.length - 1);
-      void window.HUB_UX?.syncQuestionRail?.(v, msgsHost, { sid: curSid, total: container._chatMsgTotal, localQuestions });
+      const syncRail = () => {
+        if (gen !== viewGen || !v.isConnected || lastSig !== sig) return;
+        void window.HUB_UX?.syncQuestionRail?.(v, msgsHost, { sid: curSid, total: container._chatMsgTotal, localQuestions, signal: viewReads.signal });
+      };
+      if (first && lazyAnswers) {
+        entryFrame = nextChatPaint().finally(() => { entryFrame = null; });
+        if (localQuestions) entryFrame.then(syncRail);
+        else syncRail();
+      } else syncRail();
       window.HUB_UX?.bindMessageSwipe?.(msgsHost);
 
-      const hasMore = jump && b + d.messages.length < (d.total || 0);
+      // Even a snapshot that reaches the last row needs an exit back to live updates.
       const syncChatBottom = () => {
         if (!v.isConnected || !floatWrap.isConnected) return;
         const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
-        if (dist <= 2) {
+        const movingUp = v.scrollTop < lastScrollTop;
+        if (dist <= 2 && !detached()) {
           stickyBottom = true;
           if (!deferredRender) {
             renderedThrough = pageEnd;
             newReplies = [];
           }
         }
-        else if (v.scrollTop < lastScrollTop || (v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
+        else if (movingUp || (v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
         lastScrollTop = v.scrollTop;
-        floatWrap.hidden = !(dist > 2 || hasMore || deferredRender);
-        window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, newReplies: newReplies.length, hasMore, actionText: lastLiveAction });
-        if (deferredRender && dist <= 2 && !editing() && !ChatFeed.locked(msgsHost)) {
-          deferredRender = false;
-          clearTimeout(chatPollTimer);
-          tick(true);
+        v.toggleAttribute('data-reading-history', !stickyBottom && !!msgsHost._answerWindow);
+        const showChip = dist > 2 || jump || deferredRender;
+        floatWrap.toggleAttribute('hidden', !showChip);
+        if (showChip) window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, newReplies: newReplies.length, hasMore: jump, actionText: lastLiveAction });
+        if (!detached() && deferredRender && dist <= 2 && !editing() && !ChatFeed.locked(msgsHost)) {
+          deferredRender();
+          return;
         }
         // Infinite upward auto-load when user scrolls near top of a truncated history
-        if (!jump && !loadingOlder && !ChatFeed.locked(msgsHost) && b > 0 && msgLimit < 2000 && box.dataset.painted === '1' && dist > 160 && v.scrollTop < 140) {
-          loadingOlder = true;
-          msgLimit = Math.min(2000, msgLimit + 160);
-          lastSig = '';
-          const loadBtn = $('[data-load-older]', msgsHost);
-          if (loadBtn) { loadBtn.disabled = true; loadBtn.textContent = '불러오는 중…'; }
-          Promise.resolve(tick(true)).finally(() => { loadingOlder = false; });
+        if (movingUp && !jump && !detached() && !olderLimit && !loadingOlder && b > 0 && msgLimit < 2000 && box.dataset.painted === '1' && dist > 160 && v.scrollTop < 140 && !ChatFeed.locked(msgsHost)) {
+          void loadOlder();
         }
       };
       if (v._chatScrollFn) v.removeEventListener('scroll', v._chatScrollFn);
       v._chatScrollFn = syncChatBottom;
       v.addEventListener('scroll', syncChatBottom, { passive: true });
-      floatWrap.querySelector('button').onclick = async () => {
-        if (hasMore) return jumpLatest();
+      floatWrap.querySelector('button').onclick = () => {
+        if (jump) return jumpLatest();
+        if (gen !== viewGen || !v.isConnected) return;
+        cancelJump();
+        restoreOnce = null;
         if (editing()) floatWrap.querySelector('button').focus({ preventScroll: true });
         box.style.minHeight = '';
         stickyBottom = true;
-        if (deferredRender || newReplies.length) {
-          const firstReply = newReplies[0];
-          if (deferredRender) await tick(true);
-          if (deferredRender || !v.isConnected || gen !== viewGen) return;
+        const firstReply = newReplies[0];
+        if (deferredRender && !editing() && !ChatFeed.locked(msgsHost)) deferredRender();
+        if (firstReply != null && !deferredRender) {
           renderedThrough = container._chatMsgTotal - 1;
           newReplies = [];
-          const row = firstReply == null ? null : msgsHost.querySelector('[data-gi="' + firstReply + '"]');
+          const row = msgsHost.querySelector('[data-gi="' + firstReply + '"]');
           if (row) {
             stickyBottom = false;
-            v.scrollTop += row.getBoundingClientRect().top - v.getBoundingClientRect().top - 12;
+            ChatFeed.focusReply(v,row);
             lastScrollTop = v.scrollTop;
-            row.tabIndex = -1;
-            row.focus({ preventScroll: true });
-            syncChatBottom();
+            v._chatScrollFn();
             return;
           }
         }
-        v.scrollTo({ top: v.scrollHeight, behavior: window.hubMotion.reduced() ? 'instant' : 'smooth' });
-        setTimeout(syncChatBottom, 220);
+        v.scrollTo({ top: v.scrollHeight, behavior: 'instant' });
+        v._chatScrollFn();
       };
-      lastScrollTop = v.scrollTop;
-      requestAnimationFrame(syncChatBottom);
+      // snapToBottom already captured the initial position. Scroll and resize track later changes.
+      if (!first || !atBottom || jumpTarget || t || editing() || v.hasAttribute('data-streaming')) {
+        lastScrollTop = v.scrollTop;
+        requestAnimationFrame(syncChatBottom);
+      }
       }
     }
     return false;
     };
     const first = !jump && !box.dataset.painted;
     const resumeRow = first ? Number(saved?.anchor?.id) : NaN;
-    const entryPage = first && cacheKey && chatTranscriptCache.get(cacheKey);
-    const cached = entryPage?.data?.base > resumeRow ? null : entryPage;
-    if (cached) {
-      // Only reserve space for this running turn. Never cache terminal text or controls.
-      const { lt } = resolveLiveTarget();
-      const layout = cached.live;
-      if (layout && lt && (lt.status === 'busy' || lt.turnActive) && lt.id === layout.id
-        && lt.startedAt === layout.start && (lt.lastInputAt || 0) === layout.inputAt
-        && !(lt.turnEndedAt >= layout.since) && showLiveScreen === layout.show) {
-        resumedTurn = layout;
-        liveHost.style.minHeight = layout.height + 'px';
-        liveHost.setAttribute('aria-busy', 'true');
-      }
-      const meta = await applyTranscript(cached.data, { cached: true });
-      if (meta && !meta.stop && meta.sig !== lastSig) renderTranscriptBody(cached.data, meta);
-    }
-    const qs = new URLSearchParams({ id: curSid, ...(jump ? { at } : { limit: msgLimit }) });
+    const offline = !jump && navigator.onLine === false;
+    const entryPage = first && !initialPage?.hidden && cacheKey && cachedTranscript(curSid, pageLimit, offline ? resumeRow : NaN);
+    const outside = entryPage?.data?.base > resumeRow;
+    const cached = outside && !offline ? null : entryPage;
+    const restoreReading = page => {
+      if (!page?.messages?.[resumeRow-(page.base||0)] || box.dataset.painted || stickyBottom) return false;
+      const nearby = transcriptOnly(page);
+      const meta = applyTranscript(nearby,{cached:true});
+      if (!meta || meta.stop) return false;
+      renderTranscriptBody(nearby,{...meta,reading:true});
+      return true;
+    };
+    // Start I/O before painting the saved page, even when the history is long.
+    const qs = new URLSearchParams({ id: curSid, ...(jump ? { at } : { limit: pageLimit }) });
+    if (!jump) qs.set('directMode', 'delta');
     const directRev = window.HUB_DIRECT_CLI?.remoteRevision(curSid);
     if (directRev) qs.set('directRev', directRev);
     if (state.sel.kind === 'term') qs.set('termId', state.sel.id);
-    const snapKey = jump ? '' : `${curSid}:${msgLimit}:${directRev || ''}:${state.sel.kind === 'term' ? state.sel.id : ''}`;
-    if (!lastTranscriptData && cached?.data?.etag && snapKey) {
+    const pageKey = limit => `${curSid}:${limit}:${qs.get('termId') || ''}`;
+    const snapKey = jump ? '' : pageKey(pageLimit);
+    // A legacy server may suppress the full direct list when sent its old transcript tag.
+    if (!lastTranscriptData && cached?.data?.etag && snapKey && (directRev || !cached.data.directRev)) {
       lastTranscriptEtag = cached.data.etag;
       lastTranscriptData = cached.data;
       lastTranscriptKey = snapKey;
@@ -2649,9 +3709,88 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
     if (snapKey && lastTranscriptEtag && lastTranscriptData && lastTranscriptKey === snapKey) {
       qs.set('ifTag', lastTranscriptEtag);
     }
-    const initialLive = cached ? updateLiveBubble(lastMessages, lastMessageBase, reads) : null;
-    const loadPage = () => api(`/api/transcript?${qs}`, { signal: AbortSignal.timeout(8000) }).catch(e => ({ error: e.message }));
-    let d = await loadPage();
+    const rowBase = lastTranscriptKey===snapKey ? lastTranscriptData : null;
+    if (remoteHubReads && snapKey) qs.set('rows',rowBase?.rowRevision || 'new');
+    const loadPage = (initial=false) => readTranscriptPage(`/api/transcript?${qs}`,readSignal(8000),initial);
+    const opening = first && !offline && takeOpeningTranscript('/api/transcript?' + qs, viewReads.signal);
+    const pageRead = offline ? null : initialPage || opening || loadPage(first && version===1 && !cached);
+    initialPage = null;
+    const shellPaint = first && !document.hidden && (!cached || cached.data.messages?.length >= 60)
+      ? nextChatPaint() : null;
+    if (cached) {
+      // Only reserve space for this running turn. Never cache terminal text or controls.
+      const { lt } = resolveLiveTarget();
+      const layout = cached.live;
+      if (layout && lt && (lt.status === 'busy' || lt.turnActive) && lt.id === layout.id
+        && lt.startedAt === layout.start && (lt.lastInputAt || 0) === layout.inputAt
+        && !(lt.turnEndedAt >= layout.since) && logVisible() === layout.show) {
+        resumedTurn = layout;
+        liveHost.style.minHeight = layout.height + 'px';
+        liveHost.setAttribute('aria-busy', 'true');
+      }
+      let fresh = false;
+      if (shellPaint) {
+        // Fetch the terminal now, but let the composer paint before parsing history.
+        if (lt && !offline) void readChatTerm(lt, reads);
+        if (pageRead && !saved?.anchor && !jump && !outside) {
+          Promise.resolve(pageRead).then(page => {
+            fresh = !page?.error && !page?.hidden && Array.isArray(page?.messages) && !page.unchanged;
+          }, () => {});
+        }
+        await shellPaint;
+        if (gen !== viewGen || viewReads.signal.aborted) return;
+      }
+      if (offline && outside && !restoreReading(cached.reading)) stickyBottom = true;
+      const meta = !fresh && applyTranscript(cached.data, { cached: true });
+      if (meta && !meta.stop && meta.sig !== lastSig) {
+        renderTranscriptBody(cached.data, meta);
+        lastRevision = cached.data.rev;
+      }
+    }
+    if (offline) {
+      connection('chat',false);
+      if (!cached && !box.dataset.painted) {
+        msgsHost.textContent='오프라인입니다. 연결되면 이 대화를 불러옵니다.';
+        reconnecting.hidden=true;
+      }
+      clearTimeout(chatPollTimer);
+      return;
+    }
+    // A cached preview may finish before the transcript, but must never gate fresh text.
+    const initialLive = cached ? updateLiveBubble(lastMessages, lastMessageBase, reads).catch(() => false) : null;
+    let waitingForPage = true;
+    if (!cached && !jump) {
+      const { lt } = resolveLiveTarget();
+      if (lt) {
+        const preview = readChatTerm(lt,reads);
+        // A slow first history read must not hold up the selected terminal's live answer.
+        if (first && lt.sessionId === curSid && state.sel.kind === 'term' && String(lt.id) === String(state.sel.id)) {
+          const key = termPreviewKey(lt);
+          Promise.all([preview, shellPaint]).then(([info]) => {
+            if (!waitingForPage || gen !== viewGen || document.hidden || !panelVisible || !container.isConnected) return;
+            if (!info?.ok || !info.answerStream || !(info.turnActive || info.status === 'busy') ||
+              !info.startedAt || !matchesPreview(lt,info)) return;
+            const target = resolveLiveTarget().lt;
+            if (target?.sessionId === curSid && termPreviewKey(target) === key) return updateLiveBubble([],0,reads);
+          }).catch(() => {}); // The normal transcript pass still handles status and retries.
+        }
+      }
+    }
+    const page = await pageRead;
+    waitingForPage = false;
+    if (retriedTranscriptAt.has(page)) {
+      coveredBefore = retriedTranscriptAt.get(page);
+      reads.clear(); // Refresh terminal state independently of the stalled history read.
+    }
+    let d = expandHubRows(page,rowBase,['messages']);
+    if (!d) {
+      qs.delete('rows');
+      qs.delete('ifTag');
+      d = await loadPage();
+    }
+    // The history can be unchanged while a remote CLI has produced another chunk.
+    let directRead = d;
+    d = transcriptOnly(d);
     if (d?.unchanged && d.etag && d.etag === lastTranscriptEtag && lastTranscriptData) {
       d = lastTranscriptData;
     } else if (snapKey && d && !d.error && Array.isArray(d.messages) && d.etag) {
@@ -2660,59 +3799,148 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       lastTranscriptKey = snapKey;
     }
     // A busy session can advance beyond the saved page while it is closed.
-    if (gen === viewGen && d.base > resumeRow && msgLimit < 2000 && d.total - resumeRow <= 2000) {
-      const limit = Math.min(2000, d.total - resumeRow + 24);
+    const missingRow = gen === viewGen && d.base > resumeRow && !d.hidden && !d.error;
+    const distance = d.total - resumeRow;
+    if (missingRow && distance > resumeLimit && !box.dataset.painted) {
+      // Restore the reader independently of the live tail. Only the tail can acknowledge sends.
+      const query = new URLSearchParams({id:curSid,at:resumeRow});
+      if (qs.has('termId')) query.set('termId',qs.get('termId'));
+      const page = await readTranscriptPage('/api/transcript?'+query,readSignal(8000));
+      if (gen !== viewGen || viewReads.signal.aborted) return;
+      if (page?.hidden) return applyTranscript(page);
+      restoreReading(page);
+    } else if (missingRow && distance <= resumeLimit && msgLimit < resumeLimit) {
+      // Even with a cached row on screen, include the full unread range when it fits.
+      const limit = Math.min(resumeLimit, distance + 24);
       qs.set('limit', limit);
+      qs.delete('rows');
       qs.delete('ifTag');
       const wider = await loadPage();
+      if (gen !== viewGen || viewReads.signal.aborted) return;
+      if (wider.hidden) return applyTranscript(wider);
       if (Array.isArray(wider.messages)) {
-        d = wider;
+        directRead = wider;
+        d = transcriptOnly(wider);
         msgLimit = limit;
         cacheKey = `${curSid}:${limit}`;
         if (d.etag) {
           lastTranscriptEtag = d.etag;
           lastTranscriptData = d;
-          lastTranscriptKey = `${curSid}:${limit}:${directRev || ''}:${state.sel.kind === 'term' ? state.sel.id : ''}`;
+          lastTranscriptKey = pageKey(limit);
         }
       }
     }
-    const initialWorking = await initialLive;
+    if (gen !== viewGen || viewReads.signal.aborted) return;
     connection('chat', !d.error || !!d.messages || !!d.hidden);
-    if (gen !== viewGen) return;
-    if (cacheKey && d && !d.error && Array.isArray(d.messages)) cacheTranscript(cacheKey, d);
-    const applied = await applyTranscript(d);
+    if (d.error && !d.hidden && !d.messages && box.dataset.painted && lastMessages.length) {
+      schedulePoll(true);
+      return;
+    }
+    if (!cached && shellPaint && d.messages?.length >= 60) {
+      await shellPaint;
+      if (gen !== viewGen || viewReads.signal.aborted) return;
+    }
+    // If the terminal already replied, include the final card in the first render.
+    let ready;
+    if (!cached && !jump && !pendingPreview && !entryFrame && !d.hidden && d.messages?.at(-1)?.workResult?.pending) {
+      const { lt } = resolveLiveTarget();
+      if (lt && reads.has(termPreviewKey(lt))) {
+        ready = await updateLiveBubble(d.messages, d.base || 0, reads);
+        if (gen !== viewGen || viewReads.signal.aborted) return;
+      }
+    }
+    if (!d.hidden) syncDirectRead(directKey, directRead);
+    const applied = applyTranscript(d, { working: failedReads.size ? undefined : ready });
     if (!applied || applied.stop) return;
     const sameSnapshot = applied.sig === lastSig;
-    if (!sameSnapshot || !ChatFeed.locked(msgsHost)) {
+    if (!sameSnapshot || (lastRevision !== d.rev && !ChatFeed.locked(msgsHost))) {
       if (sameSnapshot && lastRevision !== d.rev) {
         refreshPreviews?.();
       }
       lastRevision = d.rev;
     }
     renderTranscriptBody(d, applied);
-    const working = applied.pendingWork ?? (sameSnapshot && initialLive ? initialWorking : await updateLiveBubble(lastMessages, lastMessageBase, reads));
-    const entry = chatTranscriptCache.get(cacheKey);
-    if (gen === viewGen && entry?.data === d && container.isConnected) {
-      const { lt } = resolveLiveTarget();
-      entry.live = working && wasWorking && lt && !container._liveChatHints?.length
-        ? { id: lt.id, start: lt.startedAt, inputAt: lt.lastInputAt || 0, since: workingStartedAt,
-            show: showLiveScreen, height: liveHost.getBoundingClientRect().height }
-        : null;
-    }
-    schedulePoll(working || failedReads.size > 0);
+    if (cacheKey && d && !d.error && Array.isArray(d.messages)) cacheTranscript(cacheKey, d);
+    const finishPreview = async () => {
+      const current = () => version === pollVersion && !viewReads.signal.aborted && gen === viewGen;
+      const working = ready ?? await (sameSnapshot && initialLive ? initialLive : updateLiveBubble(lastMessages, lastMessageBase, reads));
+      if (!current()) return;
+      const entry = chatTranscriptCache.get(cacheKey);
+      if (gen === viewGen && entry?.data === d && container.isConnected) {
+        const { lt } = resolveLiveTarget();
+        entry.live = working && wasWorking && lt && !container._liveChatHints?.length
+          ? { id: lt.id, start: lt.startedAt, inputAt: lt.lastInputAt || 0, since: workingStartedAt,
+              show: logVisible(), height: liveHost.getBoundingClientRect().height }
+          : null;
+      }
+      schedulePoll(working || failedReads.size > 0);
+      if (failedReads.size) return;
+      // The answer is already visible. Only the result card and verification need idle evidence.
+      settledWork = working ? '' : applied.workKey;
+      const refreshResult = () => {
+        const next = applyTranscript(d, { cached:true });
+        if (next?.sig) renderTranscriptBody(d, next);
+      };
+      if (applied.workKey && applied.pendingWork !== !!working) refreshResult();
+      if (!working && applied.regionCheck && pendingRegionChecks.get(regionTargetKey(applied.target)) === applied.regionCheck) {
+        const observation = await settleRegionCheck(applied.target, curSid, d.messages || [], applied.base, applied.persistentVerification);
+        if (observation && current()) refreshResult();
+      }
+    };
+    const preview = finishPreview();
+    if (jump || (!pendingPreview && !applied.regionCheck)) return preview;
+    return {preview:preview.catch(error => {
+      if (version !== pollVersion || viewReads.signal.aborted || gen !== viewGen) return;
+      console.error('[chat] preview failed', error);
+      schedulePoll(true);
+      return false;
+    })};
   };
-  container._triggerPoll = () => tick(true);
+  container._triggerPoll = changedAt => tick(true, changedAt);
+  container._refreshSession = () => tick(true).then(ok => ok !== false && !failedReads.size);
   container._resumeTranscript = () => {
     box.style.minHeight = '';
-    if (deferredRender && stickyBottom && !editing()) void tick(true);
+    if (deferredRender && stickyBottom && !editing() && !ChatFeed.locked(msgsHost)) deferredRender();
   };
-  let jumpSeq = 0;
+  let jumpSeq = 0, jumpRead;
+  function cancelJump() {
+    ++jumpSeq;
+    jumpRead?.abort();
+    jumpRead = pendingJumpGi = null;
+    jumpLimit = 0;
+  }
+  container._onChatSubmit = ({ direct = false, atEnd = false } = {}) => {
+    if (gen !== viewGen || !container.isConnected) return;
+    // A detached slice has no live messages below it. A normal scrollback keeps its place.
+    const resumeTail = detached() && deferredRender;
+    if (jump || (!resumeTail && (readingWindow || resuming))) return returnToLive();
+    if (jumpRead || pendingJumpGi != null) {
+      cancelJump();
+      stickyBottom = ChatFeed.atEnd(container);
+    }
+    // A user's own follow-up ends the partial-reply hold only when already at the bottom.
+    if (atEnd && stickyBottom) container.removeAttribute('data-streaming');
+    if (direct || resumeTail) {
+      restoreOnce = null;
+      box.style.minHeight = '';
+      stickyBottom = true;
+      if (direct) revealDirect = true;
+      if (resumeTail) {
+        // Let the send start first. Keep the active stream and consume the queued page once.
+        ChatFeed.remember(positionKey(),null);
+        container.removeAttribute('data-streaming');
+        requestAnimationFrame(()=>{
+          if (gen === viewGen && container.isConnected && stickyBottom) container._resumeTranscript?.();
+        });
+      }
+    }
+  };
   function focusMsg(el, loaded = false) {
     const seq = jumpSeq;
     const delta = () => el.getBoundingClientRect().top - container.getBoundingClientRect().top;
     const instant = loaded || window.hubMotion.reduced() || Math.abs(delta()) > container.clientHeight * 2;
     stickyBottom = false;
-    window.hubSakuga?.chatInk?.(container, loaded || delta() < 0 ? -1 : 1);
+    window.hubStyleFx?.chatInk?.(container, loaded || delta() < 0 ? -1 : 1);
     container.scrollBy({ top: delta(), behavior: instant ? 'instant' : 'smooth' });
     const cancel = new AbortController();
     for (const event of ['wheel','touchstart','pointerdown','keydown'])
@@ -2730,47 +3958,85 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null) {
       if (Math.abs(delta()) > container.clientHeight) return;
       msgsHost.querySelector('.msg-jump-flash')?.classList.remove('msg-jump-flash');
       el.classList.add('msg-jump-flash');
-      window.hubSakuga?.arrive?.(el, container);
+      window.hubStyleFx?.arrive?.(el, container);
       setTimeout(() => { if (seq === jumpSeq) el.classList.remove('msg-jump-flash'); }, 1400);
     }
     requestAnimationFrame(settle);
     return true;
   }
+  container._recentWork = () => {
+    const rows=[];
+    for(let i=lastMessages.length-1;i>=0 && rows.length<4;i--){
+      const m=lastMessages[i];
+      if(!['user','assistant'].includes(m.role) || typeof m.text!=='string')continue;
+      const text=m.text.slice(0,500).replace(/\[\[HUB_PROGRESS\|.*?\]\]/g,'').replace(/\s+/g,' ').trim();
+      if(!text)continue;
+      const gi=lastMessageBase+i;
+      rows.push({label:(m.role==='user'?'↗ ':'↙ ')+text.slice(0,72),onClick:()=>container._jumpToIndex(gi)});
+    }
+    return rows;
+  };
   container._jumpToIndex = async (targetGi, totalHint = 0) => {
     const gi = Number(targetGi);
     if (!Number.isSafeInteger(gi) || gi < 0 || !container.isConnected || gen !== viewGen) return false;
     // Stop resize and live-output callbacks from undoing an explicit jump.
     stickyBottom = false;
-    const seq = ++jumpSeq;
+    cancelJump();
+    const seq = jumpSeq;
     msgsHost.querySelector('.msg-jump-flash')?.classList.remove('msg-jump-flash');
-    pendingJumpGi = null;
     const existing = msgsHost.querySelector(`[data-gi="${gi}"]`);
     if (existing) return focusMsg(existing);
     const totalEst = Math.max(totalHint || 0, container._chatMsgTotal || 0);
     const needed = totalEst > gi ? (totalEst - gi + 24) : 2000;
-    if (needed <= 2000) {
+    const current = () => gen===viewGen && seq===jumpSeq && container.isConnected;
+    const failed = message => {
+      stickyBottom = ChatFeed.atEnd(container);
+      toast(message,3000,'danger');
+      return false;
+    };
+    if (navigator.onLine===false) return failed('대화 기록을 불러오지 못했습니다');
+    if (!jump && needed>msgLimit && needed<=Math.min(2000,msgLimit+160)) {
       pendingJumpGi = gi;
-      msgLimit = Math.max(msgLimit, Math.min(2000, needed));
-      lastSig = '';
-      await tick(true);
-      if (gen !== viewGen || seq !== jumpSeq || !container.isConnected) return false;
+      jumpLimit = needed;
+      const ok = await tick(true);
+      if (!current()) return false;
+      jumpLimit = 0;
       if (pendingJumpGi === null) return true;
+      if (ok===false || failedReads.has('chat')) {
+        pendingJumpGi = null;
+        return failed('대화 기록을 불러오지 못했습니다');
+      }
       const loaded = msgsHost.querySelector(`[data-gi="${gi}"]`);
       pendingJumpGi = null;
       if (loaded) return focusMsg(loaded);
     }
-    select({ ...state.sel, at: gi }, hostEl ? state.tab : 'chat');
+    // Large jumps use the server's bounded search window. Keep the current
+    // transcript, composer and terminal intact until the target is confirmed.
+    jumpRead = new AbortController();
+    const signal = AbortSignal.any([readSignal(8000),jumpRead.signal]);
+    const query = new URLSearchParams({id:curSid,at:gi});
+    if (state.sel.kind==='term') query.set('termId',state.sel.id);
+    const page = await readTranscriptPage('/api/transcript?'+query,signal);
+    if (!current() || syncChatSession(currentTerm())) return false;
+    jumpRead = null;
+    if (page?.hidden) {
+      showHistoryPage(-1,page);
+      return false;
+    }
+    if (page?.error || !Array.isArray(page?.messages)) return failed('대화 기록을 불러오지 못했습니다');
+    if (!page.messages[gi-(page.base||0)]) return failed('원본 메시지를 찾을 수 없습니다.');
+    showHistoryPage(gi,page);
     return true;
   };
   container._notifyOutput = () => {
-    lastOutputAt = Date.now();
+    lastOutputAt = performance.now();
     if (!jump && !document.hidden && gen === viewGen && !outputTimer) {
       // Batch the first burst briefly, then cap continuous terminal reads.
       const delay = Math.max(80, 800 - (performance.now() - lastOutputRead));
       outputTimer = setTimeout(() => {
         outputTimer = null;
         lastOutputRead = performance.now();
-        void tick(true);
+        void tick(true,lastOutputAt);
       }, delay);
     }
   };

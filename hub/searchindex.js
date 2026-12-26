@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { TranscriptDocuments, recordFolder, sortRecent } = require('./transcript-documents');
 const addAgyWorkspaces = require('./agy-workspaces');
 
 const CACHE_FILE = path.join(__dirname, '.search-cache.json.gz');
@@ -35,17 +36,8 @@ function normalizeTokens(t) {
   const total = Math.max(input + output + cacheRead + cacheWrite, Number(t.total) || 0);
   return { input, output, cacheRead, cacheWrite, total };
 }
-function recomputeTokensFromMap(byKey) {
-  const sum = emptyTokens();
-  for (const u of Object.values(byKey || {})) {
-    sum.input += u.input || 0;
-    sum.output += u.output || 0;
-    sum.cacheRead += u.cacheRead || 0;
-    sum.cacheWrite += u.cacheWrite || 0;
-  }
-  sum.total = sum.input + sum.output + sum.cacheRead + sum.cacheWrite;
-  return sum;
-}
+const {addUsage,observeUsage}=require('./smart-usage');
+
 
 function textOf(content) {
   if (typeof content === 'string') return content;
@@ -141,6 +133,9 @@ function codexText(content) {
   if (!Array.isArray(content)) return typeof content === 'string' ? content : '';
   return content.map((c) => (c.type === 'input_text' || c.type === 'output_text' || c.type === 'text' ? c.text : null)).filter(Boolean).join('\n');
 }
+function codexToolCall(type) {
+  return type === 'function_call' || type === 'custom_tool_call' || type === 'local_shell_call';
+}
 /** one rollout line → {cwd?, auto?, msg?: {role, text, ts}, limit?} */
 function codexLine(e) {
   const pl = e.payload || {};
@@ -185,7 +180,7 @@ function codexLine(e) {
     } catch {}
     return {};
   }
-  if (pl.type === 'function_call' || pl.type === 'custom_tool_call' || pl.type === 'local_shell_call') {
+  if (codexToolCall(pl.type)) {
     const rawArgs = pl.arguments ?? pl.action ?? pl.input ?? '';
     if (pl.name === 'request_user_input') {
       try {
@@ -271,7 +266,7 @@ class SearchIndex {
     this.root = root;
     this.codexRoot = codexRoot;
     this.agyRoot = agyRoot;
-    this.docs = new Map(); // sessionId -> {file, offset, mtime, cwd, title, firstPrompt, msgs:[{role,text,ts}]}
+    this.docs = new TranscriptDocuments(); // sessionId -> {file, offset, mtime, cwd, title, firstPrompt, msgs:[{role,text,ts}]}
     this.fileUpdates = new Map();
     this.ready = false;
     this.building = null;
@@ -345,6 +340,9 @@ class SearchIndex {
         const full = isAgyFile(file) && path.join(path.dirname(file), 'transcript_full.jsonl');
         const target = full && fs.existsSync(full) ? full : file;
         try {
+          // A watcher event can arrive after a running read has captured its byte limit.
+          const reading = this.fileUpdates.get(target);
+          if (reading) await reading.catch(() => {});
           await this.updateFile(target);
           const id = transcriptId(target);
           if (!notified.has(id) && this.docs.has(id)) {
@@ -442,6 +440,11 @@ class SearchIndex {
     const id = transcriptId(file);
     let st; try { st = await fs.promises.stat(file); } catch { return; }
     let doc = this.docs.get(id);
+    // The displayed mtime can come from a message. Compare the original file metadata.
+    if (doc?.file === file && (
+      (doc.sourceIno && st.ino && doc.sourceIno !== st.ino) ||
+      (doc.offset === st.size && (doc.sourceMtime == null ? st.mtimeMs > doc.mtime : st.mtimeMs !== doc.sourceMtime))
+    )) doc = null;
     if (codex && recoverProgress===id) doc=null;
     // Upgrade only cached active Codex turns that used a single SMART cursor.
     if (codex && doc?._smart && !doc._smart.ids) doc = null;
@@ -465,9 +468,9 @@ class SearchIndex {
       return 0;
     };
     if (doc && doc.file === file && doc.offset === st.size) {
-      const m = bestMtime(doc, st.mtimeMs);
-      if (m > doc.mtime) { doc.mtime = m; this.dirty = true; }
-      if (doc.lastUserAt === undefined) { doc.lastUserAt = bestUserAt(doc); this.dirty = true; }
+      doc.sourceMtime ??= st.mtimeMs;
+      doc.sourceIno ??= st.ino;
+      if (doc.lastUserAt === undefined) { doc.lastUserAt = bestUserAt(doc); this.docs.touch?.(doc); this.dirty = true; }
       return;
     }
     if (!doc || doc.file !== file || st.size < doc.offset) {
@@ -475,14 +478,20 @@ class SearchIndex {
       doc.workIndexed = 2;
       this.docs.set(id, doc);
     }
+    doc.sourceMtime = st.mtimeMs;
+    doc.sourceIno = st.ino;
     if (!doc.tokens) doc.tokens = emptyTokens();
     if (!doc._tokMap) doc._tokMap = {};
     const end = st.size;
     if (end <= doc.offset) return; // empty file (e.g. truncated when the disk was full): nothing to read
     await new Promise((resolve) => {
       const stream = fs.createReadStream(file, { start: doc.offset, end: end - 1 });
-      let rest = Buffer.alloc(0), consumed = doc.offset;
+      let consumed = doc.offset;
       const smart = progressTranscript(doc,this.onChatProgress);
+      const goalBefore=doc._goalProgress;
+      const activity=require('./chat-progress-activity');
+      let activityChanged=false;
+      const {goalEvent,goalTurn,goalActivity}=require('./chat-progress-goal');
       const remember=answer=>{
         if(this.onProjectResult&&answer?.text)
           this.onProjectResult(doc,answer)
@@ -508,6 +517,7 @@ class SearchIndex {
         if (!isAnswerOut && !evidenceOutput && head.includes('"type":"response_item"') && /"type":"(reasoning|function_call_output|custom_tool_call_output)"/.test(head)) return;
         let e; try { e = JSON.parse(lineBuf.toString('utf8')); } catch { return; }
         const p = e.payload || {};
+        if (e.type==='event_msg' && p.type) goalEvent(doc,e);
         if (e.type === 'event_msg' && p.type === 'context_compacted') doc._smartReset = consumed + 1;
         if ((e.type === 'turn_context' || p.type === 'task_started') && p.turn_id && p.turn_id !== doc._codexTurn) {
           if (doc._smart?.turn && !doc._smart.waiting) smart.finish('unverified');
@@ -518,6 +528,10 @@ class SearchIndex {
         }
         if (doc._work && lineBuf.length <= MAX_LINE && (!p.turn_id || p.turn_id === doc._codexTurn)) {
           codexEvidence(doc._work, e, { offset: consumed, length: lineBuf.length });
+          if(e.type==='response_item' && codexToolCall(p.type)){
+            if(doc._smart && activity.record(doc,e.timestamp))activityChanged=true;
+            if(doc._goalActive)goalActivity(doc,e);
+          }
         }
         if (doc._smart && e.type === 'event_msg' && (!p.turn_id || p.turn_id === doc._codexTurn)) {
           if (['task_complete','turn_complete'].includes(p.type)) smart.finish('done',doc._codexAnswer != null);
@@ -532,8 +546,9 @@ class SearchIndex {
           doc._codexAnswer = null;
           doc._work = null;
         }
+        if (e.type==='session_meta' && !doc.createdAt && typeof p.timestamp==='string') doc.createdAt=p.timestamp;
         const r = codexLine(e);
-        if (r.cwd && !doc.cwd) doc.cwd = r.cwd;
+        if (r.cwd && !doc.cwd) recordFolder(this.docs,doc,r.cwd);
         if (r.turnCtx) {
           if (!doc._lastCtx) {
             doc._lastCtx = r.turnCtx;
@@ -560,22 +575,16 @@ class SearchIndex {
             const delta = input + cached + output;
             if (Math.min(input,cached,output) >= 0 && delta > 0) {
               const cost = require('./codex-token-estimate').requestCost(doc._lastCtx?.model,input,cached,output);
-              const rows = doc._smartUsage ||= [];
-              let item = rows.find(x=>x.id===current.id);
-              if (!item) {
-                item = {id:current.id,tokens:0,usd:0};
-                rows.unshift(item);
-                if (rows.length>20) rows.pop();
-              }
-              item.tokens += delta;
-              item.usd = cost==null || item.usd==null ? null : item.usd + cost;
+              addUsage(doc,current.id,delta,cost);
             }
           }
           doc.tokens = r.tokens;
         }
         if (!r.msg) return;
         if (p.type === 'message') {
+          if(r.msg.role==='user')goalTurn(doc,r.msg);
           r.msg.text = r.msg.role === 'user' ? smart.user(r.msg.text,r.msg) : smart.assistant(r.msg.text,e.timestamp);
+          if(r.msg.role==='user' && doc._smart)activity.start(doc,r.msg);
           if (!r.msg.text.trim()) return;
         }
         if (p.type === 'function_call' && p.name === 'request_user_input') smart.wait();
@@ -607,6 +616,7 @@ class SearchIndex {
         const completed = doc._work && lineBuf.length <= MAX_LINE
           && agyEvidence(doc._work, e, { offset: consumed, length: lineBuf.length });
         const r = agyLine(e);
+        const requestId = doc._smart?.id;
         if (r.msg?.role === 'user') r.msg.text = smart.user(r.msg.text,r.msg);
         if (e.type === 'PLANNER_RESPONSE' && e.source === 'MODEL') {
           const text = smart.agy(e,r.msg?.text);
@@ -633,16 +643,9 @@ class SearchIndex {
           doc._agyWorkReason = '';
           doc._agyWorkAnswer = null;
         }
-        if (r.cwd && !doc.cwd) doc.cwd = r.cwd;
+        if (r.cwd && !doc.cwd) recordFolder(this.docs,doc,r.cwd);
         if (r.tokStep) {
-          const prev = doc._tokMap[r.tokStep.key] || emptyTokens();
-          doc._tokMap[r.tokStep.key] = {
-            input: Math.max(prev.input, r.tokStep.input),
-            output: Math.max(prev.output, r.tokStep.output),
-            cacheRead: Math.max(prev.cacheRead, r.tokStep.cacheRead),
-            cacheWrite: Math.max(prev.cacheWrite, r.tokStep.cacheWrite),
-          };
-          doc.tokens = markReportedZero(recomputeTokensFromMap(doc._tokMap), e.message?.usage || e);
+          doc.tokens = markReportedZero(observeUsage(doc,r.tokStep.key,r.tokStep,requestId),e);
         }
         if (r.settingsNote) {
           doc._smartReset = consumed + 1;
@@ -675,9 +678,9 @@ class SearchIndex {
         const s = lineBuf.toString('utf8');
         const hasToolAnswer = isMsg && s.includes('"tool_use_id"') && s.length < 32768 && (s.includes('"toolUseResult"') || s.includes('"answers"') || s.includes('User has answered'));
         const isToolResult = isMsg && s.includes('"tool_use_id"');
-        if (isToolResult && !hasToolAnswer && (!doc._work?.calls.length || lineBuf.length > MAX_LINE)) { if (!doc.cwd) { const m = s.match(/"cwd":"((?:[^"\\]|\\.)*)"/); if (m) doc.cwd = JSON.parse(`"${m[1]}"`); } return; }
+        if (isToolResult && !hasToolAnswer && (!doc._work?.calls.length || lineBuf.length > MAX_LINE)) { if (!doc.cwd) { const m = s.match(/"cwd":"((?:[^"\\]|\\.)*)"/); if (m) recordFolder(this.docs,doc,JSON.parse(`"${m[1]}"`)); } return; }
         let e; try { e = JSON.parse(s); } catch { return; }
-        doc.cwd = doc.cwd || e.cwd || null;
+        if (!doc.cwd) recordFolder(this.docs,doc,e.cwd);
         if (e.type === 'custom-title' && e.customTitle) { doc.title = e.customTitle; doc.titleKind = 'custom'; }
         // Claude Code's own session name: used until the user renames it, never over a custom title or summary
         else if (e.type === 'ai-title' && e.aiTitle && (!doc.title || doc.titleKind === 'ai')) { doc.title = e.aiTitle; doc.titleKind = 'ai'; }
@@ -692,14 +695,10 @@ class SearchIndex {
         if (e.type === 'assistant' && e.message?.usage) {
           const u = e.message.usage;
           const mkey = String(e.message.id || e.uuid || e.timestamp || doc.msgs.length);
-          const prev = doc._tokMap[mkey] || emptyTokens();
-          doc._tokMap[mkey] = {
-            input: Math.max(prev.input, Number(u.input_tokens) || 0),
-            output: Math.max(prev.output, Number(u.output_tokens) || 0),
-            cacheRead: Math.max(prev.cacheRead, Number(u.cache_read_input_tokens) || 0),
-            cacheWrite: Math.max(prev.cacheWrite, Number(u.cache_creation_input_tokens) || 0),
-          };
-          doc.tokens = markReportedZero(recomputeTokensFromMap(doc._tokMap), e.message?.usage || e);
+          doc.tokens = markReportedZero(observeUsage(doc,mkey,{
+            input:u.input_tokens,output:u.output_tokens,
+            cacheRead:u.cache_read_input_tokens,cacheWrite:u.cache_creation_input_tokens,
+          },doc._smart?.id),u);
         }
         let content = e.message?.content;
         if (doc._smart && e.type === 'assistant' && !e.isApiErrorMessage) {
@@ -740,21 +739,22 @@ class SearchIndex {
           doc._work = null;
         }
       };
-      stream.on('data', (chunk) => {
-        let buf = rest.length ? Buffer.concat([rest, chunk]) : chunk;
-        let i, start = 0;
-        while ((i = buf.indexOf(10, start)) >= 0) {
-          handle(buf.subarray(start, i));
-          consumed += i - start + 1;
-          start = i + 1;
-        }
-        rest = Buffer.from(buf.subarray(start));
+      stream.on('data', require('./jsonl-lines')(line => {
+        handle(line);
+        consumed += line.length + 1;
+      }));
+      if (codex) stream.on('data', () => this.docs.touch?.(doc, false));
+      stream.on('end', () => {
+        doc.offset = consumed;
+        resolve();
+        if(activityChanged || goalBefore!==doc._goalProgress) this.onGoalProgress?.(doc.id);
       });
-      stream.on('end', () => { doc.offset = consumed; resolve(); });
       stream.on('error', resolve);
     });
+    const previous = doc.lastUserAt || doc.mtime;
     doc.mtime = bestMtime(doc, st.mtimeMs);
     doc.lastUserAt = bestUserAt(doc);
+    this.docs.touch?.(doc, previous !== (doc.lastUserAt || doc.mtime));
     this.dirty = true;
   }
 
@@ -780,10 +780,17 @@ class SearchIndex {
   get(id) { return this.docs.get(id); }
 
   recent(limit = 40, includeAuto = false, agent = '', hidden = new Set(), projectSessions = new Set()) {
-    return [...this.docs.values()]
-      .filter((d) => !hidden.has(d.id) && d.msgs.length && (includeAuto || !d.auto || projectSessions.has(d.id)) && (!agent || (d.agent || 'claude') === agent))
-      .sort((a, b) => (b.lastUserAt || b.mtime) - (a.lastUserAt || a.mtime)).slice(0, limit)
-      .map((d) => ({ sessionId: d.id, agent: d.agent || 'claude', cwd: d.cwd, title: d.title, firstPrompt: d.firstPrompt, mtime: d.mtime, lastUserAt: d.lastUserAt || 0, auto: !!d.auto }));
+    const rows = [];
+    const count = Math.trunc(limit) || 0;
+    if (!count) return rows;
+    for (const d of this.docs.recentOrder || sortRecent(this.docs)) {
+      if (hidden.has(d.id) || !d.msgs.length || (!includeAuto && d.auto && !projectSessions.has(d.id))
+          || (agent && (d.agent || 'claude') !== agent)) continue;
+      rows.push({ sessionId: d.id, agent: d.agent || 'claude', cwd: d.cwd, title: d.title,
+        firstPrompt: d.firstPrompt, mtime: d.mtime, lastUserAt: d.lastUserAt || 0, auto: !!d.auto });
+      if (rows.length === count) break;
+    }
+    return count < 0 ? rows.slice(0, count) : rows;
   }
 
   search(q, { role = 'all', limitSessions = 60, perSession = 6, session = '', after = -1, includeAuto = false, cwd = '', agent = '', hidden = new Set(), since = 0, until = 0, codeOnly = false, regex = false } = {}) {

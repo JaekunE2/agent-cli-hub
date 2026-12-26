@@ -25,6 +25,7 @@ function createWorkspaceExecution(store, sessionLookup, inspect = folderInspecto
     forTerm,
     native,
     hasContext: store.hasContext,
+    contextMatcher: store.contextMatcher,
     async describe(term) {
       const session = forTerm(term);
       return store.hasContext(session) ? store.getFolders(session, await inspector()) : null;
@@ -38,9 +39,16 @@ function createWorkspaceExecution(store, sessionLookup, inspect = folderInspecto
     rememberLaunch: (id, generation, plan) => store.rememberLaunch({ termKey: `term:${id}`, generation, source: plan.source }, plan),
     async guardTerm(term) {
       const active = term.meta?.workspaceFolders;
+      const matches = !active && store.contextMatcher();
+      if (!active) {
+        if (!matches) return;
+        const termKey = `term:${term.id}`;
+        const nativeKey = sessionLookup(termKey, { nativeOnly: true })?.nativeKey;
+        if (!matches({ termKey, generation: term.meta?.spawnedAt, nativeKey })) return;
+      }
       const session = forTerm(term);
       if (!session.nativeKey && active?.nativeKey) session.nativeKey = active.nativeKey;
-      if (active || store.hasContext(session)) store.guardInput(session, active?.row, await inspector(), { linkedTerminal: true });
+      if (active || matches(session)) store.guardInput(session, active?.row, await inspector(), { linkedTerminal: true });
     },
     async guardNative(key) {
       const session = native(key);

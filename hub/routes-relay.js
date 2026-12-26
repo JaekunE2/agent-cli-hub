@@ -8,7 +8,9 @@ function createRelayRoutes({ hub, send, body, authed, local }) {
 
     try {
       if (p === '/api/relay/status' && req.method === 'GET') {
-        send(res, 200, await hub.chbookRelay.status());
+        const fallbackOnly = url.searchParams.get('view') === 'fallback';
+        const status = await hub.chbookRelay.status({ fallbackOnly });
+        send(res, 200, fallbackOnly ? status : { ...status, canManage: local(req) });
         return true;
       }
       if (!local(req)) {

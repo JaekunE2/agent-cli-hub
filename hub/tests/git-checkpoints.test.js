@@ -143,6 +143,12 @@ test('inspectWorktrees classifies safe vs protected/referenced and pruneSafeWork
     assert.equal(active.counts.safe, 0);
     assert.equal(active.counts.referenced, 1);
     await assert.rejects(() => gc.removeWorktree(repo, wtSafe, { activeCwds: [path.join(wtSafe, 'source')], force: true }), /터미널/);
+    await assert.rejects(gc.removeWorktree(wtSafe, wtSafe, {force:true}), /현재 Git/);
+    const ignored = path.join(wtSafe,'ignored.log');
+    fs.writeFileSync(ignored,'keep');
+    assert.equal((await gc.pruneSafeWorktrees(repo,{paths:[wtSafe]})).removedCount,0);
+    assert.equal(fs.readFileSync(ignored,'utf8'),'keep');
+    fs.unlinkSync(ignored);
     const none = await gc.pruneSafeWorktrees(repo, { paths: [wtDirty] });
     assert.equal(none.removedCount, 0);
     const pruned = await gc.pruneSafeWorktrees(repo, { referencedNames: ['wt-ref'] });

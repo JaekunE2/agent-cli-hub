@@ -21,6 +21,22 @@ test('terminal history tracks in-place edits and appended replies', () => {
   rows.push({ role:'user', text:'다음', ts:'2026-01-04' });
   assert.deepEqual(texts(), ['실행 중','완료','다음']);
 });
+
+test('terminal rows follow equal timestamps without duplicating recorded chat text', () => {
+  const store = createTermEventStore(null);
+  const row = (text, day) => ({ role:'assistant', text, ts:'2026-01-0'+day });
+  for (const entry of [row('middle',2), row('same text',3), row('middle',4), row('last',5)]) {
+    store.record({ ...entry, sessionId:'s' });
+  }
+  const chat = [row('first',1), row('same  text',2), row('third',4)];
+  const merge = () => store.mergeIntoMessages(chat,'s').map(m => m.text);
+  const expected = ['first','same  text','middle','third','last'];
+  assert.deepEqual(merge(), expected);
+  chat.reverse();
+  assert.deepEqual(merge(), expected);
+  assert.deepEqual(chat.map(m => m.text), ['third','same  text','first']);
+});
+
 const saveCache = require('../search-cache-save');
 
 async function fixture(t) {

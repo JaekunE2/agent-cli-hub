@@ -5,6 +5,29 @@ const projectModelEffortFields = `<div class="pj-me-grid">
   <label>추론 성능<select name="effort"></select></label>
 </div><small data-cli-opt-hint class="ums" style="margin:-6px 0 2px"></small>`;
 
+function projectModelMode(enabled) {
+  if (!state.features?.projectAutoModel) return projectModelEffortFields;
+  return `<label class="row" data-auto-row><input type="checkbox" name="autoModel" ${enabled ? 'checked' : ''}><span>AI가 작업별 모델·추론 선택</span></label>
+    <small class="ums" data-auto-hint hidden>선택한 CLI와 계정 안에서 설계 AI가 카드마다 모델과 추론 수준을 고릅니다. 직접 지정한 설정이 우선합니다. 선택이 없는 카드나 재시도는 실행 전에 AI를 한 번 더 호출할 수 있습니다.</small>
+    <div data-manual-model>${projectModelEffortFields}</div>`;
+}
+
+function bindProjectModelMode(dialog) {
+  const box = dialog.querySelector('[name=autoModel]');
+  if (!box) return;
+  const agent = dialog.querySelector('[name=agent]');
+  const sync = () => {
+    box.disabled = !['claude','codex','agy'].includes(agent.value);
+    box.closest('[data-auto-row]').hidden = box.disabled;
+    const on = box.checked && !box.disabled;
+    dialog.querySelector('[data-manual-model]').hidden = on;
+    dialog.querySelector('[data-auto-hint]').hidden = !on;
+  };
+  agent.addEventListener('change',sync);
+  box.addEventListener('change',sync);
+  sync();
+}
+
 const FALLBACK_CLI_OPTIONS = {
   codex: {
     models: [
@@ -100,8 +123,9 @@ const FALLBACK_CLI_OPTIONS = {
 async function loadCliOptions() {
   if (state.cliOptions) return state.cliOptions;
   try {
+    const receivePrefs = beginAccountPrefsRead();
     const r = await api('/api/projects/cli-options');
-    if (r?.accountPrefs) syncServerAccountPrefs(r.accountPrefs);
+    receivePrefs?.(r?.accountPrefs);
     if (r?.options) { state.cliOptions = r.options; return r.options; }
   } catch {}
   return FALLBACK_CLI_OPTIONS;
@@ -110,13 +134,49 @@ async function loadCliOptions() {
 const CLI_DEFAULTS_STORAGE_KEY = 'ach.cliDefaults.v1';
 const ACCOUNT_PREFS_STORAGE_KEY = 'ach.accountPrefs.v1';
 
+let syncedPrefsText, prefsWrite, lastServerPrefs;
+const prefEdits = new Map();
+function prefVersion(prefs, agent, account) {
+  return { account:prefs?.byAccount?.[account]?.updatedAt || 0, cli:prefs?.byCli?.[agent]?.updatedAt || 0 };
+}
+
+function discardPrefEdit(agent) {
+  prefEdits.get(agent)?.notice?.remove();
+  prefEdits.delete(agent);
+}
+
+let prefsRead = 0, appliedPrefs = 0;
+// Responses from different screens can arrive out of order, even after an edit.
+function beginAccountPrefsRead() {
+  if (prefsWrite) return;
+  const read = ++prefsRead;
+  return prefs => {
+    if (!prefs || read <= appliedPrefs) return;
+    appliedPrefs = read;
+    syncServerAccountPrefs(prefs);
+  };
+}
+
+window.addEventListener('storage', ({key}) => {
+  if (!key || key === ACCOUNT_PREFS_STORAGE_KEY || key === CLI_DEFAULTS_STORAGE_KEY) syncedPrefsText = undefined;
+});
+
 function syncServerAccountPrefs(srv) {
   if (!srv || typeof srv !== 'object') return;
   try {
     const byAcc = (srv.byAccount && typeof srv.byAccount === 'object') ? srv.byAccount : {};
     const byCli = (srv.byCli && typeof srv.byCli === 'object') ? srv.byCli : {};
-    if (typeof state !== 'undefined' && state) state.accountPrefs = { byAccount: byAcc, byCli };
-    localStorage.setItem(ACCOUNT_PREFS_STORAGE_KEY, JSON.stringify({ byAccount: byAcc, byCli }));
+    const prefs = lastServerPrefs = { byAccount: byAcc, byCli };
+    for (const [agent,edit] of prefEdits) {
+      if (!edit.failed) continue;
+      const version = prefVersion(prefs, agent, edit.account);
+      if (version.account !== edit.version.account || version.cli !== edit.version.cli) discardPrefEdit(agent);
+    }
+    const text = JSON.stringify(prefs);
+    if (syncedPrefsText === text) return;
+    syncedPrefsText = undefined;
+    if (typeof state !== 'undefined' && state) state.accountPrefs = prefs;
+    localStorage.setItem(ACCOUNT_PREFS_STORAGE_KEY, text);
     const cliMap = readCliDefaultsMap();
     for (const cli of ['claude', 'codex', 'agy']) {
       if (byCli[cli] && typeof byCli[cli] === 'object') {
@@ -128,6 +188,7 @@ function syncServerAccountPrefs(srv) {
       }
     }
     localStorage.setItem(CLI_DEFAULTS_STORAGE_KEY, JSON.stringify(cliMap));
+    syncedPrefsText = text;
   } catch {}
 }
 
@@ -151,14 +212,15 @@ function normalizeAccPrefKey(account, cli) {
 function readSavedAccountPref(account, cli) {
   const prefs = readAccountPrefsMap();
   const key = normalizeAccPrefKey(account, cli);
-  const entry = prefs.byAccount?.[key] || (account ? prefs.byAccount?.[String(account).trim()] : null);
+  const edit = prefEdits.get(cli);
+  const entry = edit?.account === key ? edit : prefs.byAccount?.[key] || (account ? prefs.byAccount?.[String(account).trim()] : null);
   if (entry && typeof entry === 'object') {
     return { model: String(entry.model || ''), effort: String(entry.effort || '') };
   }
   return readSavedCliDefaults(cli);
 }
 
-function saveAccountPref({ account = '', cli = 'claude', model = '', effort = '' } = {}) {
+function saveAccountPref({ account = '', cli = 'claude', model = '', effort = '' } = {}, expected) {
   const ag = ['claude', 'codex', 'agy'].includes(cli) ? cli : 'claude';
   const key = normalizeAccPrefKey(account, ag);
   const prefs = readAccountPrefsMap();
@@ -168,7 +230,52 @@ function saveAccountPref({ account = '', cli = 'claude', model = '', effort = ''
   try { localStorage.setItem(ACCOUNT_PREFS_STORAGE_KEY, JSON.stringify({ byAccount: nextByAcc, byCli: nextByCli })); } catch {}
   saveCliDefaults(ag, { account: key, model, effort });
   if (typeof api === 'function') {
-    api('/api/account-prefs', { method: 'POST', body: { account: key, agent: ag, model: String(model || ''), effort: String(effort || '') } }).catch(() => {});
+    appliedPrefs = ++prefsRead;
+    const body = { account: key, agent: ag, model: String(model || ''), effort: String(effort || '') };
+    discardPrefEdit(ag);
+    const edit = { ...body };
+    prefEdits.set(ag, edit);
+    const save = async () => {
+      const opts = { requireOk:true, signal:AbortSignal.timeout(12000) };
+      edit.version = expected || prefVersion(lastServerPrefs || prefs, ag, key);
+      if (expected) {
+        // Older hubs ignore the version guard, so recheck before an explicit retry.
+        const fresh = await api('/api/account-prefs',opts);
+        const current = prefVersion(fresh, ag, key);
+        if (!fresh?.ok) throw new Error('Invalid preferences response');
+        const matches = row => row?.model === body.model && row?.effort === body.effort;
+        if (fresh.byCli?.[ag]?.account === key && matches(fresh.byCli[ag]) && matches(fresh.byAccount?.[key])) return fresh;
+        if (expected.account !== current.account || expected.cli !== current.cli) {
+          throw Object.assign(new Error('Account preferences changed'),{status:409});
+        }
+        if (prefEdits.get(ag) !== edit) return;
+        body.expected = expected;
+      }
+      return api('/api/account-prefs', { ...opts, method:'POST', body });
+    };
+    const pending = (prefsWrite || Promise.resolve()).then(save).then(result => {
+      if (!result?.ok) throw new Error('Invalid preferences response');
+      if (result.byAccount && result.byCli) lastServerPrefs = result;
+      if (prefEdits.get(ag) !== edit) return;
+      discardPrefEdit(ag);
+      if (expected) toast('저장했습니다.');
+    }).catch(error => {
+      if (prefEdits.get(ag) !== edit) return;
+      if (error.status === 409) {
+        discardPrefEdit(ag);
+        toast('다른 화면에서 변경했습니다. 새로고침 후 다시 저장하세요.', 6000, 'danger');
+        pending.then(() => refreshOverview());
+        return;
+      }
+      edit.failed = true;
+      edit.notice = toast(providerName(ag) + ' · 모델 설정 저장 실패', 15000, 'danger', {
+        label:'다시 저장', onClick:() => {
+          if (prefEdits.get(ag) === edit) saveAccountPref({ ...body, cli:ag }, edit.version);
+        },
+      });
+    });
+    prefsWrite = pending;
+    pending.then(() => { if (prefsWrite === pending) prefsWrite = null; });
   }
 }
 
@@ -180,7 +287,7 @@ function readCliDefaultsMap() {
 }
 
 function readSavedCliDefaults(cli) {
-  const mem = typeof state !== 'undefined' ? state?.accountPrefs?.byCli?.[cli] : null;
+  const mem = prefEdits.get(cli) || (typeof state !== 'undefined' ? state?.accountPrefs?.byCli?.[cli] : null);
   if (mem && typeof mem === 'object') {
     return { account: String(mem.account || ''), model: String(mem.model || ''), effort: String(mem.effort || '') };
   }
@@ -200,6 +307,7 @@ function saveCliDefaults(cli, patch = {}) {
     model: patch.model !== undefined ? String(patch.model || '') : String(cur.model || ''),
     effort: patch.effort !== undefined ? String(patch.effort || '') : String(cur.effort || ''),
   };
+  syncedPrefsText = undefined;
   try { localStorage.setItem(CLI_DEFAULTS_STORAGE_KEY, JSON.stringify(map)); } catch {}
 }
 
@@ -218,6 +326,7 @@ function createCliModelEffortController({
   getAccount = null,
   allowCustomModel = true,
   onChange = null,
+  onOptionsLoaded = null,
 } = {}) {
   const modelByCli = new Map();
   const effortByCli = new Map();
@@ -233,7 +342,14 @@ function createCliModelEffortController({
   const currentModel = () => (modelIn && modelPick?.value === '__custom__' ? modelIn.value.trim() : (modelPick?.value || modelIn?.value || '').trim());
   const currentEffort = () => (effortSel?.value || '');
 
-  const paint = (kind, wantModel, wantEffort) => {
+  function syncOptions(select, choices) {
+    const { options } = select;
+    if (options.length === choices.length &&
+        choices.every(([id, label], i) => options[i].value === id && options[i].textContent === label)) return;
+    select.replaceChildren(...choices.map(([id, label]) => new Option(label, id)));
+  }
+
+  const paint = (kind, wantModel, wantEffort, keepCustom = false) => {
     curKind = kind || 'claude';
     const cfg = cliOpts[curKind] || FALLBACK_CLI_OPTIONS[curKind] || { models: [], efforts: [{ id: '', label: 'CLI 기본값' }] };
     const refAgent = typeof inheritProjectAgent === 'function' ? inheritProjectAgent() : '';
@@ -241,14 +357,16 @@ function createCliModelEffortController({
 
     if (modelPick) {
       const inheritLabel = project
-        ? `상위/Project 기본값${project.model && sameProj ? ` (${project.model})` : ''}`
+        ? project.autoModel && sameProj ? '프로젝트 자동 조절' : `상위/Project 기본값${project.model && sameProj ? ` (${project.model})` : ''}`
         : (cfg.defaultModel ? `CLI 기본값 (${cfg.defaultModel})` : 'CLI 기본값');
       const mOpts = [['', inheritLabel], ...(cfg.models || []).map((m) => [m.id, m.label])];
       if (allowCustomModel) mOpts.push(['__custom__', '직접 입력…']);
-      modelPick.replaceChildren(...mOpts.map(([id, label]) => new Option(label, id)));
+      syncOptions(modelPick, mOpts);
       const wm = String(wantModel ?? '');
       const known = (cfg.models || []).some((m) => m.id === wm);
-      if (!wm || (!allowCustomModel && !known)) {
+      if (keepCustom) {
+        modelPick.value = '__custom__';
+      } else if (!wm || (!allowCustomModel && !known)) {
         modelPick.value = '';
         if (modelIn) { modelIn.value = ''; modelIn.style.display = 'none'; }
       } else if (known) {
@@ -262,13 +380,13 @@ function createCliModelEffortController({
 
     if (effortSel) {
       const effInheritLabel = project
-        ? `상위/Project 기본값${project.effort && sameProj ? ` (${project.effort})` : ''}`
+        ? project.autoModel && sameProj ? '프로젝트 자동 조절' : `상위/Project 기본값${project.effort && sameProj ? ` (${project.effort})` : ''}`
         : (cfg.defaultEffort ? `CLI 기본값 (${cfg.defaultEffort})` : 'CLI 기본값');
       const eOpts = (cfg.efforts || [{ id: '', label: 'CLI 기본값' }]).map((e, i) => [e.id, i === 0 ? effInheritLabel : e.label]);
-      effortSel.replaceChildren(...eOpts.map(([id, label]) => new Option(label, id)));
+      syncOptions(effortSel, eOpts);
       const we = String(wantEffort ?? '');
       effortSel.value = eOpts.some(([id]) => id === we) ? we : '';
-      effortSel.disabled = eOpts.length <= 1;
+      if (effortSel.disabled !== (eOpts.length <= 1)) effortSel.disabled = eOpts.length <= 1;
     }
 
     if (hintEl) {
@@ -284,15 +402,19 @@ function createCliModelEffortController({
     }
   };
 
-  const emit = () => {
+  let dirty = false;
+  const persist = () => {
+    if (!persistDefaults) return;
+    const account = typeof getAccount === 'function' ? getAccount() : '';
+    saveAccountPref({ account, cli: curKind, model: currentModel(), effort: currentEffort() });
+  };
+  const emit = (commit = true) => {
+    dirty = true;
     const m = currentModel();
     const ef = currentEffort();
     modelByCli.set(curKind, m);
     effortByCli.set(curKind, ef);
-    if (persistDefaults) {
-      const accId = typeof getAccount === 'function' ? getAccount() : '';
-      saveAccountPref({ account: accId, cli: curKind, model: m, effort: ef });
-    }
+    if (commit) persist();
     onChange?.({ kind: curKind, model: m, effort: ef });
   };
 
@@ -313,10 +435,13 @@ function createCliModelEffortController({
           effortSel.value = sm[2].toLowerCase();
         }
       }
-      emit();
+      emit(modelPick.value !== '__custom__');
     });
   }
-  if (modelIn) modelIn.addEventListener('input', emit);
+  if (modelIn) {
+    modelIn.addEventListener('input', () => emit(false));
+    modelIn.addEventListener('change', persist);
+  }
   if (effortSel) {
     effortSel.addEventListener('change', () => {
       if (curKind === 'agy' && modelPick && modelPick.value && modelPick.value !== '__custom__') {
@@ -335,10 +460,6 @@ function createCliModelEffortController({
   }
 
   paint(curKind, startModel, startEffort);
-  let dirty = false;
-  if (modelPick) modelPick.addEventListener('change', () => { dirty = true; });
-  if (modelIn) modelIn.addEventListener('input', () => { dirty = true; });
-  if (effortSel) effortSel.addEventListener('change', () => { dirty = true; });
   loadCliOptions().then((opts) => {
     if (!opts) return;
     cliOpts = opts;
@@ -347,9 +468,10 @@ function createCliModelEffortController({
       const accNow = typeof getAccount === 'function' ? getAccount() : '';
       const srv = accNow ? readSavedAccountPref(accNow, curKind) : readSavedCliDefaults(curKind);
       paint(curKind, srv.model || currentModel(), srv.effort || currentEffort());
-      return;
+    } else {
+      paint(curKind, currentModel(), currentEffort(), dirty && modelPick?.value === '__custom__');
     }
-    paint(curKind, currentModel(), currentEffort());
+    onOptionsLoaded?.();
   });
 
   return {
@@ -511,11 +633,36 @@ function projectTaskSizeField(size) {
   </select></label>`;
 }
 
+function projectDependencyCycle(tasks) {
+  const byId = new Map(tasks.map(t => [t.id,t]));
+  const seen = new Set(), path = new Set();
+  function visit(id) {
+    if (path.has(id)) {
+      const chain = [...path];
+      return chain.slice(chain.indexOf(id)).concat(id).map(key => byId.get(key).title || key).join(' → ');
+    }
+    if (seen.has(id) || !byId.has(id)) return;
+    seen.add(id);
+    path.add(id);
+    for (const dep of byId.get(id).after || []) {
+      const cycle = visit(dep);
+      if (cycle) return cycle;
+    }
+    path.delete(id);
+  }
+  for (const task of tasks) {
+    const cycle = visit(task.id);
+    if (cycle) return cycle;
+  }
+}
+
 function projectPlanSummary(tasks, limit) {
+  const cycle = projectDependencyCycle(tasks);
+  if (cycle) return '<p class="err" role="alert">선행 작업 순환 · ' + esc(cycle) + '</p>';
   const first = tasks.filter(t => !t.after.length && !t.planTarget);
   const ready = first.length;
   const names = new Map(), waits = [];
-  const key = path => path.replaceAll('\\', '/').normalize('NFC').toLowerCase() + '/';
+  const key = path => path.replaceAll('\\', '/').replace(/\/+$/, '').normalize('NFC').toLowerCase() + '/';
   for (const t of first) {
     if (!t.writePaths) continue;
     const files = t.writePaths.map(key);
@@ -562,7 +709,7 @@ function renderProjectPlanChanges(preview, tasks, previousSelection, limit) {
       return `<li><label class="pj-plan-choice"><input type="checkbox" name="planTask" value="${esc(task.id)}"${checked ? ' checked' : ''}>
         <b>${target ? '기존 카드 수정' : '새 카드'} · ${esc(task.title)}</b></label>
         <details><summary>작업 내용 보기</summary><p>${esc(task.detail)}</p></details>
-        ${projectChecksHTML(task)}
+        ${projectAISelection(task.aiChoice)}${projectChecksHTML(task)}
         ${target ? `<details><summary>수정 전 내용 보기</summary><b>${esc(target.title)}</b><p>${esc(target.detail)}</p></details>` : ''}
         ${task.after.length ? `<small>선행 제안 · ${task.after.map(id => esc(byId.get(id)?.title || id)).join(', ')}</small>` : ''}</li>`;
     }).join('')}</ol>`;
@@ -600,6 +747,8 @@ function applyProjectPlanChanges(latest, tasks, selectedIds, version) {
   const proposed = new Map(tasks.map(task => [task.id, task]));
   const selected = tasks.filter(task => ids.has(task.id));
   if (!selected.length) throw new Error('적용할 카드를 하나 이상 선택하세요.');
+  const cycle = projectDependencyCycle(selected);
+  if (cycle) throw new Error('선행 작업 순환 · ' + cycle);
   const edits = new Map(), additions = [];
   for (const { planTarget, ...task } of selected) {
     const missing = task.after.find(id => !ids.has(id));
@@ -610,7 +759,7 @@ function applyProjectPlanChanges(latest, tasks, selectedIds, version) {
         || current.title !== planTarget.title || current.detail !== planTarget.detail
          || JSON.stringify(current.writePaths) !== JSON.stringify(planTarget.writePaths)
         || JSON.stringify(current.checks) !== JSON.stringify(planTarget.checks)) return null;
-      edits.set(current.id, { ...current, title: task.title, detail: task.detail, ...(task.checks && { checks: task.checks }),
+      edits.set(current.id, { ...current, aiChoice:task.aiChoice, title: task.title, detail: task.detail, ...(task.checks && { checks: task.checks }),
         ...(task.writePaths && { writePaths: task.writePaths }) });
     } else {
       additions.push({ ...task, version, autoExclude: true, after: task.after.map(id => proposed.get(id)?.planTarget?.id || id) });
@@ -623,9 +772,15 @@ async function previewProjectPlan(dialog, draft, showPreview, limit) {
   const preview = dialog.querySelector('[data-plan-preview]');
   if (!draft.goal.trim()) throw new Error('목표·완료 기준을 먼저 입력하세요.');
   const agent = draft.execution?.plan?.agent || draft.agent;
-  if (agent === 'cursor') throw new Error('자동 설계에 사용할 CLI 또는 API를 선택하세요. Cursor는 작업 실행에 사용할 수 있습니다.');
-  if (draft.reviewChanges || draft.execution?.plan) {
+  if (agent==='cursor' || draft.reviewChanges || draft.execution?.plan) {
     const status = await api('/api/projects/plan/status', { requireOk: true });
+    if(agent==='cursor' && !status.cursorPlan) {
+      const panel=dialog.querySelector('[data-project-execution]');
+      if(panel)panel.open=true;
+      const options=dialog.querySelector('.pj-project-options');
+      if(options)options.open=true;
+      throw Error('이 서버에서 Cursor 설계를 사용할 수 없습니다. 실행 설정에서 설계용 CLI 또는 API를 지정하세요.');
+    }
     if (draft.execution?.plan && !status.executionTargets) throw new Error('실행기 지정은 최신 Hub 서버에서 사용할 수 있습니다.');
     if ((draft.reviewChanges && !status.reviewChanges) || (draft.newVersionPlan && !status.newVersionPlan) || (draft.sourceVersion && !status.sourceVersionPlan)) {
       throw new Error('카드 변경 초안은 최신 Hub 서버가 실행된 후에 사용할 수 있습니다.');
@@ -647,7 +802,13 @@ async function previewProjectPlan(dialog, draft, showPreview, limit) {
       return r.tasks;
     }
     if (draft.reviewChanges) renderProjectPlanChanges(preview, r.tasks, null, limit);
-    else preview.innerHTML = `<strong tabindex="-1">작업 흐름 초안 · ${r.tasks.length}개</strong>${projectPlanSummary(r.tasks, limit)}<ol>${r.tasks.map(t => `<li><details><summary>${esc(t.title)}</summary><p>${esc(t.detail)}</p></details>${projectChecksHTML(t)}${t.after.length ? `<small>선행 작업 · ${t.after.map(id => esc(r.tasks.find(x => x.id === id)?.title)).join(', ')}</small>` : ''}</li>`).join('')}</ol>`;
+    else preview.innerHTML = `<strong tabindex="-1">작업 흐름 초안 · ${r.tasks.length}개</strong>${projectPlanSummary(r.tasks, limit)}<ol>${r.tasks.map(t => `<li><details><summary>${esc(t.title)}</summary><p>${esc(t.detail)}</p></details>${projectAISelection(t.aiChoice)}${projectChecksHTML(t)}${t.after.length ? `<small>선행 작업 · ${t.after.map(id => esc(r.tasks.find(x => x.id === id)?.title)).join(', ')}</small>` : ''}</li>`).join('')}</ol>`;
+    if (r.autoSelection) {
+      const info = document.createElement('p');
+      info.className = 'ums';
+      info.textContent = r.autoSelection.available ? 'AI가 작업별 모델과 추론 수준을 선택했습니다.' : '모델 목록이 없습니다. 실행 전 CLI를 확인하거나 카드에서 직접 지정하세요.';
+      preview.prepend(info);
+    }
     preview.scrollIntoView({ block: 'nearest' });
     return r.tasks;
   } catch (e) {

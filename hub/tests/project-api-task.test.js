@@ -18,7 +18,7 @@ test('a project API task keeps its conversation, pauses on failure and records i
   const projects = require('../projects')(path.join(dir, 'projects.json'));
   const settings = { agent: 'local', serverId: 'default', model: 'fixture-model', effort: 'auto' };
   const p = projects.save({ name: 'API task', cwd: dir, goal: 'Review status', termIds: [], tasks: [
-    { id: 'one', title: 'Inspect project', stage: 'planned', after: [], termId: '', detail: 'Check the project.', apiExecution: settings },
+    { id: 'one', title: 'Inspect project', writePaths:[], stage: 'planned', after: [], termId: '', detail: 'Check the project.', apiExecution: settings },
   ] });
   const hub = { baseDir: dir, config: { llm: { url: 'http://127.0.0.1:1', model: 'fixture-model' } }, projects, terms: new Map() };
   let calls = 0;
@@ -26,6 +26,7 @@ test('a project API task keeps its conversation, pauses on failure and records i
     async run(chat, text, control) {
       calls++;
       assert.equal(chat.cwd, dir);
+      assert.equal(chat.projectReadOnly,true);
       assert.match(text, /Inspect project/);
       if (calls === 1) throw new Error('fixture model failed');
       control.finishText('Verified the project.');

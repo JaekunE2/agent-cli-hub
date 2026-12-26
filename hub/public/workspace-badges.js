@@ -1,13 +1,14 @@
 const folderStateLabel = (value) => ({ trusted: '신뢰됨', untrusted: '미신뢰', unknown: '신뢰 확인 불가' })[value] || '신뢰 확인 불가';
 const folderEndpoint = (key) => `/api/sessions/${encodeURIComponent(key)}/folders`;
-const localFolderUI = () => ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+const localFolderUI = () => !window.HUB_RELAY && !window.HUB_RELAY_BASE && !window.QUICK_TUNNEL
+  && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
 function folderTarget(item, term = false, readOnly = false) {
   if (!item) return;
   const context = item.folderContext;
   return { key: context?.sessionKey || (term ? `term:${item.id}`
     : item.sessionId ? `session:${item.agent || 'claude'}:${item.sessionId}` : ''), readOnly,
-  primaryCwd: Object.hasOwn(context || {}, 'primaryCwd') ? context.primaryCwd : localFolderUI() ? item.cwd : null,
+  primaryCwd: localFolderUI() ? (Object.hasOwn(context || {}, 'primaryCwd') ? context.primaryCwd : item.cwd) : null,
   count: context?.referenceCount, trust: context?.trustState };
 }
 

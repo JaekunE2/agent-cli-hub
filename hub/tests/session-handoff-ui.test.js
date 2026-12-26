@@ -13,6 +13,7 @@ test('a long conversation does not add an action and account quota still warns',
   let switched = 0;
   let chip;
   const context = vm.createContext({
+    hubRelayPrefix: '',
     window: { addEventListener() {}, HUB_DIRECT_CLI: { getCandidates: async () => current } },
     document: { addEventListener() {}, createElement: () => ({
       dataset: {}, classList: { add() {} }, remove() { chip = null; },

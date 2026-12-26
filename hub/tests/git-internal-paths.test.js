@@ -1,0 +1,52 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {createGitCheckpoints} = require('../git-checkpoints');
+
+test('stage, commit, restore and single file operations protect independent worktrees and user index', async t=>{
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-paths-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const root=path.join(dir,'repo');
+  fs.mkdirSync(root);
+  const git=(...args)=>require('node:child_process').execFileSync('git',args,
+    {cwd:root,encoding:'utf8',windowsHide:true,stdio:'pipe'}).trim();
+  const store=createGitCheckpoints({dataDir:path.join(dir,'data')});
+  const write=(name,text)=>fs.writeFileSync(path.join(root,name),text);
+  git('init','-q');
+  git('config','user.name','fixture');
+  git('config','user.email','a@example.org');
+  write('a','base');
+  write('.gitignore','ignored.txt\n');
+  git('add','.');
+  git('commit','-qm','base');
+  const wt='.hub-worktrees/test';
+  git('worktree','add','--detach',wt,'HEAD');
+  write(wt+'/a','isolated');
+  write('ignored.txt','ignored');
+  write('a','draft');
+  const snap=(await store.createCheckpoint(root)).checkpoint;
+  const tree=sha=>git('ls-tree','-r','--name-only',sha);
+  assert.doesNotMatch(tree(snap.treeSha),/hub-worktrees/);
+  await store.stageFile(root,'',{all:true});
+  assert.equal(git('diff','--cached','--name-only'),'a');
+  await assert.rejects(store.stageFile(root,wt));
+  for (const file of ['.',wt,wt+'/a','ignored.txt','a','.git/config'])
+    await assert.rejects(store.revertFile(root,file,{untracked:true}));
+  write('a','staged');
+  git('add','a');
+  write('a','later');
+  await assert.rejects(store.revertFile(root,'a'),/스테이지/);
+  assert.equal(fs.readFileSync(path.join(root,'a'),'utf8'),'later');
+  await store.restoreCheckpoint(root,snap.id);
+  assert.equal(git('show',':a'),'staged');
+  assert.equal(fs.readFileSync(path.join(root,'a'),'utf8'),'draft');
+  git('add','--',wt);
+  await assert.rejects(store.commitChanges(root,'blocked',{stageAll:true}),/내부/);
+  assert.equal(git('show',':a'),'staged');
+  await store.unstageFile(root,wt);
+  await store.commitChanges(root,'safe',{stageAll:true});
+  assert.doesNotMatch(tree('HEAD'),/hub-worktrees/);
+  assert.equal(fs.readFileSync(path.join(root,wt,'a'),'utf8'),'isolated');
+});

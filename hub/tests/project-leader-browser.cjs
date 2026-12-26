@@ -14,12 +14,23 @@ const { readLeaderPlan } = require('../project-plan');
   fs.mkdirSync(cwd);
   fs.writeFileSync(path.join(cwd, 'README.md'), 'fixture');
   const projects = require('../projects')(path.join(dir, 'projects.json'));
-  const p = projects.save({ name: 'Leader test', cwd, goal: 'Search', agent: 'codex', termIds: [],
+  const cursor=process.argv.includes('--cursor');
+  const p = projects.save({ name: 'Leader test', cwd, goal: 'Search', agent: cursor?'cursor':'codex', termIds: [],
     tasks: [{ id: 'manual', title: 'Manual card', detail: '', stage: 'planned', after: [], termId: '' }] });
+  const recovery=process.argv.includes('--recovery');
+  if(recovery){
+    const a={...p.tasks[0],id:'a',title:'서버 전송',checks:['전송 확인','오류 확인']};
+    const b={...a,id:'b',title:'휴대폰에서 점검',after:['a']};
+    projects.save({...p,tasks:[...p.tasks,a,b]},{leaderTurn:{id:'c'.repeat(32),version:'',prompt:'복구',at:Date.now(),
+      state:'delegated',reply:'등록',taskIds:['a','b'],dispatchError:'배정 실패 예시'}});
+  }
+  const multiple = process.argv.includes('--linked');
+  const linked = multiple && projects.save({name:'Mobile',cwd,goal:'Mobile',agent:'claude',termIds:[],tasks:[]});
+  if (multiple) projects.save({...p,linkedProjects:[linked.id],decisions:'Use the shared API'});
   const launches = [], authSelections = [];
   const transcript = [{ role: 'user', text: 'Check the search flow.' }, { role: 'assistant', text: 'I found the search bottleneck.' }];
   let inputs = [];
-  const hub = { baseDir: dir, config: { versionStorageDir: path.join(dir, 'versions'),
+  const hub = { baseDir: dir, config: { versionStorageDir: path.join(dir, 'versions'), cursorAgent:cursor?process.execPath:path.join(dir,'missing.exe'),
     llm: { url: 'http://127.0.0.1:1', model: 'fixture-model' } }, projects, terms: new Map(),
     projectAccounts: { list: () => [{ id: 'agy-a', label: 'Test account' }], resolve: (agent, account) => { authSelections.push([agent, account]); return { env: {} }; } },
     index: { get: id => id === 'fixture-search-session' ? { msgs: transcript } : undefined },
@@ -53,6 +64,12 @@ const { readLeaderPlan } = require('../project-plan');
         : { servers: [{ id: 'default', label: 'Fixture LLM', models: ['fixture-model'] }] }));
       return true;
     }
+    if (url.pathname==='/api/projects/plan' && process.argv.includes('--approval')) {
+      inputs.push('preview');
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({tasks:[{stage:'planned',detail:'Before coding',termId:'',after:[],id:'demo',title:'Proposed design'}]}));
+      return true;
+    }
     if (url.pathname !== '/api/projects/leader' && !(url.pathname === '/api/projects' && req.method === 'POST')) return false;
     return handleProjectRoutes(url.pathname, url, req, res, async () => {
       let body = ''; for await (const chunk of req) body += chunk;
@@ -63,7 +80,7 @@ const { readLeaderPlan } = require('../project-plan');
   });
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({args:['--disable-gpu']});
     const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
     page.setDefaultTimeout(10000);
     const errors = [];
@@ -85,6 +102,143 @@ const { readLeaderPlan } = require('../project-plan');
     };
     const board = page.locator('.pj-board');
     await board.waitFor();
+    if(recovery){
+      await page.setViewportSize({width:360,height:740});
+      await openHistory();
+      const retry=history.locator('[data-retry-dispatch]');
+      await retry.waitFor();
+      await history.getByText('검증 통과 0/4건 · 확인 전 4',{exact:true}).waitFor();
+      await page.evaluate(()=>{window.copyText=text=>window.reportText=text});
+      await history.getByText('결과 복사',{exact:true}).click();
+      assert.match(await page.evaluate(()=>window.reportText),/선행 작업 대기 · 서버 전송/);
+      await retry.click();
+      await retry.waitFor({state:'detached'});
+      assert.deepEqual(launches,['a']);
+      assert.equal(projects.list()[0].tasks.find(t=>t.id==='manual').stage,'planned');
+      assert.equal(inputs.length,0);
+      assert.equal(await history.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+      assert.deepEqual(errors,[]);
+      console.log('PASS scoped recovery from mobile and per-goal report');
+      return;
+    }
+    if (multiple) {
+      await input.waitFor();
+      await input.fill('Fix mobile and search');
+      await panel.getByText('여러 프로젝트에 계획 요청',{exact:true}).click();
+      for(const el of await panel.locator('details[open] input[type=checkbox]').all())await el.check();
+      await input.press('Enter');
+      await panel.getByText('승인 대기',{exact:true}).nth(1).waitFor();
+      assert.equal(launches.length,0);
+      assert.equal(inputs.length,2);
+      assert.equal(inputs[0].decisions,'Use the shared API');
+      assert.equal(inputs[1].decisions,undefined);
+      assert.equal(projects.leaderTurns(linked.id)[0].intent,'plan');
+      const [alert]=projects.planAttention(linked);
+      assert.equal(alert.plan,projects.leaderTurns(linked.id)[0].id);
+      await page.evaluate(item=>{
+        state.attention=[item];
+        const row=attentionItems().attention.find(a=>a.plan===item.plan);
+        openAttentionItem(row);
+      },require('../attention-seen')({}).identify(alert));
+      await history.waitFor();
+      await page.waitForFunction(id=>document.activeElement?.dataset.feedRow===id,alert.plan);
+      await history.getByText('계획 취소',{exact:true}).click();
+      await history.getByText('취소한 계획',{exact:true}).waitFor();
+      assert.equal(projects.planAttention(linked).length,0);
+      assert.equal(projects.planAttention(p).length,1);
+      assert.equal(launches.length,0);
+      assert.deepEqual(errors,[]);
+      console.log('PASS selected repositories, separate context and approval gates');
+      return;
+    }
+    if (cursor || process.argv.includes('--approval')) {
+      if(cursor)await panel.locator('[data-leader-config]').filter({hasText:'Cursor'}).waitFor();
+      await input.waitFor();
+      await page.setViewportSize({width:375,height:760});
+      await input.fill('Fix search and verify mobile');
+      const checkbox=panel.getByRole('checkbox',{name:'CLI 계획 기능 사용'});
+      await checkbox.focus();
+      await checkbox.press('Space');
+      assert.equal(await checkbox.isChecked(),true);
+      await page.reload();
+      await input.waitFor();
+      assert.equal(await checkbox.isChecked(),true);
+      assert.equal(await input.inputValue(),'Fix search and verify mobile');
+      await input.press('Enter');
+      const approve=history.getByRole('button',{name:'이 계획대로 실행'});
+      await approve.waitFor();
+      for(const [width,height] of [[320,520],[844,390],[1280,720],[375,760]]){
+        await page.setViewportSize({width,height});
+        await page.waitForFunction(()=>{
+          const button=document.querySelector('[data-decision=approve]');
+          const box=button?.getBoundingClientRect();
+          return box && box.top>0 && box.bottom<=innerHeight &&
+            button.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+        });
+        assert.ok(await history.evaluate(el=>[el,el.querySelector('[role=log]')].every(n=>n.scrollWidth<=n.clientWidth+1)));
+      }
+      assert.equal(launches.length,0);
+      assert.equal(inputs.length,1);
+      const choices=history.locator('[data-pick-task]');
+      await choices.first().uncheck();
+      assert.equal(await approve.isVisible(),false);
+      await history.getByText('선행 작업 함께 선택',{exact:true}).click();
+      assert.equal(await choices.first().isChecked(),true);
+      await history.getByRole('button',{name:'작업 1 수정',exact:true}).click();
+      if(cursor)assert.equal(inputs[0].agent,'cursor');
+      const editor=history.locator('[data-plan-editor]');
+      await editor.locator('[name=title]').fill('Improved search');
+      await editor.locator('[name=detail]').fill('Edit <search> display');
+      const checks=editor.locator('[name=checks]');
+      await checks.fill('Check results\nCheck results');
+      await editor.getByText('수정 저장').click();
+      await editor.getByText(/중복된/).waitFor();
+      await checks.fill('Check results\nCheck empty query');
+      assert.equal(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+      await editor.getByText('수정 저장').click();
+      await editor.waitFor({state:'hidden'});
+      await history.getByText('Improved search',{exact:true}).first().waitFor();
+      assert.equal(launches.length,0);
+      assert.equal(await history.evaluate(el=>el.scrollWidth<=el.clientWidth+2),true);
+      await page.reload();
+      await page.getByRole('button',{name:/대화 기록.*계획 검토/}).click();
+      await page.waitForFunction(()=>document.activeElement?.matches('[data-feed-row]'));
+      if(cursor){
+        await choices.last().uncheck();
+        await page.reload();
+        await page.getByRole('button',{name:/대화 기록.*계획 검토/}).click();
+        await history.getByRole('button',{name:'선택한 1개 실행'}).click();
+        await history.getByText('실행에서 제외한 작업 1개',{exact:true}).waitFor();
+        assert.equal(projects.list()[0].tasks.some(t=>t.title==='Mobile check'),false);
+      } else await approve.click();
+      await approve.waitFor({state:'hidden'});
+      assert.equal(inputs.length,1);
+      assert.equal(launches.length,1);
+      const saved=projects.list()[0].tasks.find(t=>t.title==='Improved search');
+      assert.equal(saved.detail,'Edit <search> display');
+      assert.deepEqual(saved.checks,['Check results','Check empty query']);
+      if(!cursor){
+        await page.setViewportSize({width:1240,height:800});
+        await page.locator('[data-side-new-project]').click();
+        await page.getByLabel('프로젝트 이름').fill('Approval project');
+        await page.getByLabel('작업 폴더',{exact:true}).fill(cwd);
+        await page.getByLabel('목표·완료 기준').fill('Test');
+        await page.getByLabel('CLI 계획 기능 사용 · 실행 전 계획 승인 요청').check();
+        await page.getByRole('button',{name:'계획 미리보기',exact:true}).click();
+        await page.locator('[data-plan-preview]').getByText(/Proposed design/).first().waitFor();
+        assert.equal(projects.list().length,1);
+        await page.getByRole('button',{name:'계획으로 만들기',exact:true}).click();
+        await page.locator('#projectPick option:checked').filter({hasText:'Approval project'}).waitFor({state:'attached'});
+        const added=projects.list().find(pr=>pr.name==='Approval project');
+        assert.ok(added.planFirst);
+        assert.equal(added.tasks[0].detail,'Before coding');
+        assert.equal(launches.length,1);
+        assert.equal(inputs.length,2);
+      }
+      assert.deepEqual(errors,[]);
+      console.log('PASS project approval after reload, mobile and keyboard');
+      return;
+    }
     const tabs = () => page.getByRole('tablist', { name: 'Project 보기' }).getByRole('tab').allTextContents();
     const initialTabs = await tabs();
     await page.getByRole('tab', { name: '터미널 모아보기', exact: true }).click();

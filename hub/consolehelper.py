@@ -6,6 +6,7 @@ stdin/stdout (pipes, so they survive FreeConsole/AttachConsole).
 import base64
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
 import struct
 import sys
@@ -182,6 +183,7 @@ def console_info():
     hwnd = k32.GetConsoleWindow()
     return {
         "title": buf.value,
+        "windowId": str(hwnd) if hwnd else None,
         "pids": sorted(arr[i] for i in range(min(n, 256))),
         "visible": bool(hwnd and u32.IsWindowVisible(hwnd)),
     }
@@ -285,6 +287,11 @@ def cmd_send(req):
     for ch in req.get("text", ""):
         if ch == "\n":
             recs += key_records(*VK["enter"])
+        elif ord(ch) > 0xffff:
+            # KEY_EVENT_RECORD holds one UTF-16 code unit.
+            value = ord(ch) - 0x10000
+            recs += key_records(0, chr(0xd800 + (value >> 10)))
+            recs += key_records(0, chr(0xdc00 + (value & 0x3ff)))
         else:
             recs += key_records(0, ch)
     for key in req.get("keys", []):
@@ -292,12 +299,21 @@ def cmd_send(req):
         mod = LEFT_CTRL_PRESSED if key.startswith("ctrl+") else LEFT_ALT_PRESSED if key.startswith("alt+") else 0
         recs += key_records(vk, ch, mod)
     with attached(req["pid"]) as a:
+        owner = req.get("expectedConsolePid")
+        window = req.get("expectedWindowId")
+        if owner or window:
+            info = console_info()
+            if (owner and owner not in info["pids"]) or (window and window != info["windowId"]):
+                return {"ok": False, "code": "SESSION_CHANGED", "delivery": "not-sent"}
         h = a.handle("CONIN$")
         try:
             arr = (INPUT_RECORD * len(recs))(*recs)
             written = wt.DWORD()
             if recs and not k32.WriteConsoleInputW(h, arr, len(recs), ctypes.byref(written)):
                 raise OSError(f"WriteConsoleInputW failed: {ctypes.get_last_error()}")
+            if written.value != len(recs):
+                return {"ok": False, "written": written.value, "code": "PARTIAL_INPUT",
+                        "delivery": "unconfirmed" if written.value else "not-sent"}
         finally:
             k32.CloseHandle(h)
     return {"written": written.value if recs else 0}
@@ -520,10 +536,32 @@ def cmd_list_windows(req):
     return {"windows": found[:60]}
 
 
+def _window_frame(buf, width, height, previous):
+    # Check the scaled pixels before PNG encoding and transport. Keep no screenshots.
+    digest = hashlib.sha256(struct.pack(">II", width, height))
+    digest.update(buf)
+    frame = digest.hexdigest()[:24]
+    if previous == frame:
+        return {"ok": True, "frame": frame, "unchanged": True}
+    png = _bgra_to_png(bytes(buf), width, height)
+    return {"ok": True, "frame": frame, "width": width, "height": height,
+            "png": base64.b64encode(png).decode("ascii")}
+
+
+def _window_matches(hwnd, req):
+    if not u32.IsWindow(hwnd):
+        return False
+    if "pid" not in req:
+        return True
+    pid = wt.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value != 0 and pid.value == int(req["pid"])
+
+
 def cmd_capture_window(req):
     """Capture a visible non-minimized window via PrintWindow and return base64 PNG."""
     hwnd = wt.HWND(int(req["hwnd"]))
-    if not u32.IsWindow(hwnd):
+    if not _window_matches(hwnd, req):
         return {"ok": False, "error": "창을 찾을 수 없습니다 (닫혔을 수 있음)."}
     if u32.IsIconic(hwnd):
         return {"ok": False, "minimized": True, "error": "창이 최소화되어 있어 미리보기를 캡처할 수 없습니다."}
@@ -550,7 +588,7 @@ def cmd_capture_window(req):
         ok = u32.PrintWindow(hwnd, src_dc, PW_RENDERFULLCONTENT)
         if not ok:
             ok = u32.PrintWindow(hwnd, src_dc, 0)
-        if not ok:
+        if not ok or not _window_matches(hwnd, req):
             return {"ok": False, "error": "창 내용을 캡처하지 못했습니다."}
         if dst_w != src_w or dst_h != src_h:
             dst_dc = g32.CreateCompatibleDC(scr_dc)
@@ -573,8 +611,7 @@ def cmd_capture_window(req):
         got = g32.GetDIBits(read_dc, read_bmp, 0, dst_h, buf, ctypes.byref(bmi), DIB_RGB_COLORS)
         if not got:
             return {"ok": False, "error": "창 비트맵을 읽지 못했습니다."}
-        png = _bgra_to_png(bytes(buf), dst_w, dst_h)
-        return {"ok": True, "width": dst_w, "height": dst_h, "png": base64.b64encode(png).decode("ascii")}
+        return _window_frame(buf, dst_w, dst_h, req.get("previous"))
     finally:
         if old_dst:
             g32.SelectObject(dst_dc, old_dst)
@@ -591,7 +628,7 @@ def cmd_capture_window(req):
 def cmd_focus_window(req):
     """Restore (if minimized) and focus any desktop GUI window by HWND."""
     hwnd = wt.HWND(int(req["hwnd"]))
-    if not u32.IsWindow(hwnd):
+    if not _window_matches(hwnd, req):
         return {"ok": False, "error": "창을 찾을 수 없습니다."}
     u32.ShowWindow(hwnd, 9 if u32.IsIconic(hwnd) else 5)
     u32.SetForegroundWindow(hwnd)

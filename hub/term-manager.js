@@ -3,9 +3,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { uuidTime } = require('./transcript-documents');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { Terminal: HeadlessTerminal } = require('@xterm/headless');
+const { broadcast: broadcastTerm } = require('./terminal-output');
 const { ACTIVE_SCROLLBACK, useTermScreen } = require('./term-screen-cache');
 const { createTermScreenMonitor } = require('./term-events');
 const { agyQueuedPromptAdded, codexHistorySearchActive, flushNewAgyQueue } = require('./immediate-send');
@@ -37,6 +39,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const consoleSubmitDelay = (text) => SUBMIT_DELAY + Math.min(6000, String(text || '').length * 6);
 const safeUploadName = (n) => (String(n || 'file').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(-120) || 'file');
 
+const { matchesLaunch } = require('./interactive-term-input');
+const { quickApprovalId } = require('./terminal-approval');
 const { terminalResponse } = require('./terminal-response');
 const { readAgySubagents } = require('./agy-subagents');
 const { agyBackgroundTasks } = require('./agy-background-tasks');
@@ -146,8 +150,9 @@ async function resumeCodexHookStartup(hub, term, screen, trust) {
 }
 
 async function writeProjectTerm(hub, term, data, beforeWrite) {
-  if (term.exited !== null || hub.terms && !hub.terms.has(term.id)) throw new Error('터미널 입력을 확인하지 못했습니다.');
+  assertTermSession(hub,term);
   await hub.workspaceExecution?.guardTerm(term);
+  assertTermSession(hub,term);
   beforeWrite?.();
   const result = await hub.ptyPost(term.id, '/write', { id: term.id, data });
   if (!result?.ok || term.exited !== null) throw new Error(result?.error || '터미널 입력을 확인하지 못했습니다.');
@@ -279,13 +284,29 @@ async function waitForTerminalInput(hub, term, timeout = 45000, { trustStartupHo
   }
 }
 
-async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true, preparedPrompt = false, dedupeConfirmed = repeatSubmit, onDeliveryStage } = {}) {
+// A CLI can switch conversations without replacing its PTY.
+function terminalSessionOf(hub,term) {
+  return term && (hub.termSessionId?.(term) || hub.termDocOf?.(term)?.id || term.meta?.sessionId) || undefined;
+}
+
+function assertTermSession(hub,term,expectedSessionId,{id=term.id,startedAt,allowExited=false} = {}) {
+  if ((hub.terms && hub.terms.get(id) !== term) || !matchesLaunch(term,startedAt))
+    throw Object.assign(new Error('선택한 터미널이 바뀌었습니다.'),{code:'TERMINAL_CHANGED'});
+  if (!allowExited && term.exited != null)
+    throw Object.assign(new Error('이 터미널이 종료되었습니다.'),{code:'TERMINAL_EXITED'});
+  if (expectedSessionId===undefined) return;
+  if (typeof expectedSessionId==='string' && expectedSessionId && terminalSessionOf(hub,term)===expectedSessionId) return;
+  throw Object.assign(new Error('대화가 바뀌었거나 원래 세션을 확인할 수 없습니다. 전송을 보류했습니다.'),{code:'SESSION_CHANGED'});
+}
+
+async function dispatchTerminalPrompt(hub, term, text, { expectedSessionId, submitDraft = false, clearDraft = false, cli, immediate = false, resend = false, nativeSlash = false, repeatSubmit = true, preparedPrompt = false, dedupeConfirmed = repeatSubmit, onDeliveryStage, beforeWrite } = {}) {
   if (term._promptSubmission || (term._projectDispatchPending && term._queuedChatSubmitting)) {
     throw Object.assign(new Error('터미널 입력을 전송 중입니다.'), { delivery: 'not-sent' });
   }
   term._promptSubmission = true;
   let attemptedSubmit = false;
   try {
+    assertTermSession(hub,term,expectedSessionId);
     cli ||= hub.agentOf?.(term) || (hub.isCodexTerm?.(term) === false ? 'claude' : 'codex');
     const goalCommand = cli === 'codex' && isCodexGoalCommand(text);
     nativeSlash ||= goalCommand;
@@ -369,7 +390,10 @@ async function dispatchTerminalPrompt(hub, term, text, { submitDraft = false, cl
       } : undefined,
       write: async (data) => {
         await writeProjectTerm(hub, term, data, () => {
-          guard(read());
+          assertTermSession(hub,term,expectedSessionId);
+          const view = read();
+          guard(view);
+          beforeWrite?.(view, data);
           hub.termMonitor?.onInput(term, data);
           if (data === '\r' || data === '\t') attemptedSubmit = true;
         });
@@ -461,7 +485,6 @@ function createTermManager(hub) {
   const SESSION_GROUPS_FILE = path.join(baseDir, 'session-groups.json');
   const UPLOAD_DIR = path.join(baseDir, 'uploads');
 
-  const ptyChains = new Map();
   const consoleInputAt = new Map();
   const procInfoCache = new Map();
 
@@ -475,10 +498,22 @@ function createTermManager(hub) {
     return r.json();
   }
 
-  function ptyPost(id, p, b) {
-    const next = (ptyChains.get(id) || Promise.resolve()).then(() => ptyCall(p, b)).catch((e) => console.error('[pty]', p, e.message));
-    ptyChains.set(id, next);
-    return next;
+  const { ptyPost, write: writePty } = require('./pty-write-queue')(hub, terms, ptyCall);
+
+  // Only the timestamp may bypass the ordered PTY input and queue operations.
+  const savingInput = new WeakSet();
+  async function persistInputTime(t) {
+    if (savingInput.has(t)) return;
+    savingInput.add(t);
+    try {
+      await t.spawnResult;
+      while (terms.get(t.id)===t && t.exited===null) {
+        const lastInputAt=t.lastInputAt;
+        await ptyCall('/meta',{id:t.id,meta:{lastInputAt}});
+        if (t.lastInputAt===lastInputAt) break;
+      }
+    } catch (error) { console.error('[pty] input time',error.message); }
+    finally { savingInput.delete(t); }
   }
 
   function touchUserInput(t) {
@@ -486,7 +521,7 @@ function createTermManager(hub) {
     const now = Date.now();
     t.lastInputAt = now;
     t.meta = { ...(t.meta || {}), lastInputAt: now };
-    ptyPost(t.id, '/meta', { id: t.id, meta: { lastInputAt: now } });
+    void persistInputTime(t);
   }
 
   const isCodexTerm = (t) => /codex(\.exe)?$/i.test(t?.meta?.cmd || '') || (/cmd(\.exe)?$/i.test(t?.meta?.cmd || '') && /codex(\.cmd)?$/i.test(t?.meta?.args?.[1] || ''));
@@ -548,6 +583,8 @@ function createTermManager(hub) {
     return logged || (resume >= 0 ? args[resume + 1] : null);
   }
 
+  const documentsFor = (agent,cwd,start) => index.docs.candidates?.(agent,cwd,start) || index.docs.values();
+
   function termDocOf(t) {
     if (isCodexTerm(t)) return codexDocOf(t);
     if (isAgyTerm(t)) {
@@ -585,7 +622,7 @@ function createTermManager(hub) {
       }
     }
     let best = null;
-    for (const d of index.docs.values()) {
+    for (const d of documentsFor(ag,cwd)) {
       if ((d.agent || 'claude') !== ag || !d.cwd || d.mtime < since || path.resolve(d.cwd).toLowerCase() !== cwd) continue;
       if (!isContinue && claimed.has(d.id)) continue;
       if (!best || d.mtime > best.mtime) best = d;
@@ -605,12 +642,13 @@ function createTermManager(hub) {
   }
 
   function codexCreatedAt(d) {
-    const uuid = d.id.match(/^([\da-f]{8})-([\da-f]{4})-7/i);
-    if (uuid) return parseInt(uuid[1] + uuid[2], 16);
+    const uuid = uuidTime(d.id);
+    if (uuid !== undefined) return uuid;
     const created = Date.parse(d.createdAt);
-    return Number.isFinite(created) || !d.file ? created : Date.parse(readFirstJsonLine(d.file, d.mtime)?.timestamp);
+    return Number.isFinite(created) || !d.file ? created : Date.parse(readFirstJsonLine(d.file, d.sourceMtime ?? d.mtime, d.sourceIno)?.timestamp);
   }
 
+  const lastLaunch = new WeakMap();
   function codexLastDocAtLaunch(t) {
     const start = t.meta?.spawnedAt;
     const dir = t.cwd || t.meta?.cwd;
@@ -619,22 +657,38 @@ function createTermManager(hub) {
     // Extra accounts share sessions/ with the main home through a junction; indexed files live under the main path.
     const homes = [...new Set([t.meta?.envFlags?.CODEX_HOME || process.env.CODEX_HOME || CA.MAIN, CA.MAIN]
       .map(h => path.resolve(h).toLowerCase() + path.sep))];
-    let best = null, recent = -Infinity;
-    const claimed = new Set([...terms.values()].filter(x => x !== t).map(codexResumeId).filter(Boolean));
+    const version = index.docs.version?.('codex',cwd);
+    const roots = homes.join('\0');
+    let choice = lastLaunch.get(t);
+    if (!version || choice?.version!==version || choice.start!==start || choice.roots!==roots) {
+      choice = lastCandidates(cwd,homes,start);
+      if (version && choice.cacheable) lastLaunch.set(t,{...choice,version,start,roots});
+    }
+    // Other terminals can claim a conversation even without a transcript update.
+    if (choice.active.length) {
+      const claimed = new Set([...terms.values()].filter(x=>x!==t).map(codexResumeId).filter(Boolean));
+      const active = choice.active.filter(id=>!claimed.has(id));
+      if (active.length) return active.length===1 ? index.docs.get(active[0]) : null;
+    }
+    return choice.best ? index.docs.get(choice.best) : null;
+  }
+
+  function lastCandidates(cwd,homes,start) {
+    let best = null, recent = -Infinity, cacheable = true;
     const active = [];
-    for (const d of index.docs.values()) {
+    for (const d of documentsFor('codex',cwd)) {
       if (d.agent !== 'codex' || d.auto || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd
         || (d.file && !homes.some(h => path.resolve(d.file).toLowerCase().startsWith(h)))) continue;
       const created = codexCreatedAt(d);
+      if (!Number.isFinite(created)) cacheable = false;
       if (created > start || (!Number.isFinite(created) && d.mtime > start)) continue;
       // `resume --last` continues one older conversation: the one written to since launch is the real match.
-      if (d.mtime > start && !claimed.has(d.id)) active.push(d);
+      if (d.mtime > start) active.push(d.id);
       const previous = d.msgs?.findLast(msg => Date.parse(msg.ts) <= start);
       const at = Math.max(Number.isFinite(created) ? created : 0, previous ? Date.parse(previous.ts) : 0, d.mtime <= start ? d.mtime : 0);
-      if (at > recent) { best = d; recent = at; }
+      if (at > recent) { best = d.id; recent = at; }
     }
-    if (active.length) return active.length === 1 ? active[0] : null;
-    return best;
+    return {best,active,cacheable};
   }
 
   function matchCodexLaunch(t, records) {
@@ -677,7 +731,7 @@ function createTermManager(hub) {
     if (!index?.docs) return null;
     const id = codexResumeId(t);
     if (id) return index.get(id);
-    return (codexResumeArg(t) === '--last' && codexLastDocAtLaunch(t)) || matchCodexLaunch(t, index.docs.values());
+    return (codexResumeArg(t) === '--last' && codexLastDocAtLaunch(t)) || matchCodexLaunch(t, documentsFor('codex',t.cwd || t.meta?.cwd,t.meta?.spawnedAt));
   }
 
   function hasNarrowCodexSpinner(lines) {
@@ -698,9 +752,10 @@ function createTermManager(hub) {
     let st;
     try { st = fs.statSync(file); } catch { return null; }
     const cached = codexTurnCache.get(file);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.turn;
+    const sameFile = cached && cached.ino === st.ino;
+    if (sameFile && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.turn;
     let fd;
-    let turn = cached?.size <= st.size ? cached.turn : null;
+    let turn = sameFile && cached.size < st.size && st.size > 65536 ? cached.turn : null;
     try {
       fd = fs.openSync(file, 'r');
       const readLen = Math.min(st.size, 65536);
@@ -722,8 +777,8 @@ function createTermManager(hub) {
       }
     } catch { turn = null; }
     finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
-    if (codexTurnCache.size > 256) codexTurnCache.clear();
-    codexTurnCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, turn });
+    if (codexTurnCache.size >= 256 && !cached) codexTurnCache.delete(codexTurnCache.keys().next().value);
+    codexTurnCache.set(file, { ino:st.ino, mtimeMs:st.mtimeMs, size:st.size, turn });
     return turn;
   }
 
@@ -786,9 +841,9 @@ function createTermManager(hub) {
   }
 
   const codexHeadCache = new Map();
-  function readFirstJsonLine(file, mtimeMs) {
+  function readFirstJsonLine(file, mtimeMs, ino) {
     const cached = codexHeadCache.get(file);
-    if (cached && cached.mtimeMs === mtimeMs) return cached.meta;
+    if (cached && cached.ino === ino && cached.mtimeMs === mtimeMs) return cached.meta;
     let fd;
     let meta = null;
     try {
@@ -801,15 +856,17 @@ function createTermManager(hub) {
         chunks.push(Buffer.from(buf.subarray(0, nl < 0 ? n : nl)));
         if (nl >= 0 || !n) {
           const line = Buffer.concat(chunks).toString('utf8').trim();
-          if (line) meta = JSON.parse(line)?.payload || null;
+          const data = line && JSON.parse(line)?.payload;
+          if (data) meta = { id:data.id, cwd:data.cwd, timestamp:data.timestamp,
+            auto:/exec|subagent/i.test(`${data.originator || ''} ${JSON.stringify(data.source || '')}`) };
           break;
         }
         pos += n;
       }
     } catch { meta = null; }
     finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
-    if (codexHeadCache.size > 512) codexHeadCache.clear();
-    codexHeadCache.set(file, { mtimeMs, meta });
+    if (codexHeadCache.size >= 512 && !cached) codexHeadCache.delete(codexHeadCache.keys().next().value);
+    codexHeadCache.set(file, { mtimeMs, ino, meta });
     return meta;
   }
 
@@ -830,10 +887,10 @@ function createTermManager(hub) {
         if (!e.isFile() || !/^rollout-.*\.jsonl$/.test(e.name)) continue;
         const file = path.join(d, e.name);
         try {
-          const mtimeMs = fs.statSync(file).mtimeMs;
+          const {mtimeMs,ino} = fs.statSync(file);
           if (mtimeMs < t.meta.spawnedAt) continue;
-          const meta = readFirstJsonLine(file, mtimeMs);
-          if (meta?.id) yield { id: meta.id, cwd: meta.cwd, createdAt: meta.timestamp, file, mtime: mtimeMs, agent: 'codex', auto: /exec|subagent/i.test(`${meta.originator || ''} ${JSON.stringify(meta.source || '')}`) };
+          const meta = readFirstJsonLine(file, mtimeMs, ino);
+          if (meta?.id) yield { id:meta.id, cwd:meta.cwd, createdAt:meta.timestamp, file, mtime:mtimeMs, agent:'codex', auto:meta.auto };
         } catch {}
       }
     }
@@ -875,13 +932,17 @@ function createTermManager(hub) {
 
   function promptState(t) {
     if (t.exited !== null) return {};
-    const key = `${t.lastOutputAt || 0}:${t.lastInputAt || 0}:${t.lastResizeAt || 0}:${t._startupConfirmation ? 1 : 0}:${t.meta?.trustStartupHooks === true ? 1 : 0}`;
+    const key = `${t.lastOutputAt || 0}:${t.lastInputAt || 0}:${t.lastResizeAt || 0}:${t._interactiveInputSeq || 0}:${t._startupConfirmation ? 1 : 0}:${t.meta?.trustStartupHooks === true ? 1 : 0}`;
     if (t._promptStateCache?.key === key) return t._promptStateCache.val;
     const screen = stripAnsi(readTerm(t, 40, false, true).join('\n'));
     const startupBlock = sessionStartupBlock(screen);
     const startupHandling = !!(t._startupConfirmation && startupBlock &&
       (startupBlock === 'hooks-running' || startupResponse(screen, startupBlock, t.meta?.trustStartupHooks === true)));
     const val = { startupBlock, ...(startupHandling && { startupHandling }), responseKind: agentOf(t) ? terminalResponse(screen, startupBlock) : '' };
+    if (val.responseKind === 'approval' && !startupHandling && (!startupBlock || ['permission','confirmation'].includes(startupBlock))) {
+      const id = quickApprovalId(t,screen,terminalSessionOf(hub,t));
+      if (id) val.quickApprovalId = id;
+    } else t._quickApproval = undefined;
     t._promptStateCache = { key, val };
     return val;
   }
@@ -902,6 +963,7 @@ function createTermManager(hub) {
     ...promptState(t),
     needsInput: t.exited === null && Boolean(t._pendingPrompt),
     ...(t.exited === null && isCodexTerm(t) && !t.meta?.projectTask && { supportsFollowup: true }),
+    ...(t.exited === null && !t.meta?.remoteRun && !t.meta?.projectTask && ['claude','agy'].includes(agentOf(t)) && { supportsAfterTurn:true }),
     queuedChatCount: t.meta?.queuedChat?.length || 0,
     queuedChatState: chatQueueState(t),
     ...(t.meta?.queuedChatReceipt && { queuedChatReceipt: { state: t.meta.queuedChatReceipt.state } }),
@@ -921,6 +983,7 @@ function createTermManager(hub) {
     hasInitialPrompt: !!(t.meta?.projectPrompt || (t.args || t.meta?.args || []).some((a) => /^(-i|--prompt-interactive|-p|--print)$/.test(a))),
     projectTask: t.meta?.projectTask, projectMerge: t.meta?.projectMerge || null,
     windowParent: t.meta?.windowParent || (t.meta?.parentTermId ? { termId: t.meta.parentTermId } : undefined),
+    ...(t.meta?.parentTermId && !t.meta.windowParent && { calledByTermId: String(t.meta.parentTermId) }),
     cwd: t.cwd, pid: t.pid, exited: t.exited, cols: t.cols, rows: t.rows,
   });
 
@@ -971,15 +1034,7 @@ function createTermManager(hub) {
       return true;
     });
     t.proc = {
-      write: async (data, stillCurrent) => {
-        try { await hub.workspaceExecution?.guardTerm(t); }
-        catch (guardError) {
-          if (!(guardError instanceof WorkspaceError)) console.error('[workspace] terminal input:', guardError);
-          return { ok: false, error: guardError.message, guardError };
-        }
-        if (stillCurrent && !stillCurrent()) return { ok: false, cancelled: true };
-        return ptyPost(id, '/write', { id, data });
-      },
+      write: (data, stillCurrent, viewer) => writePty(t, data, stillCurrent, viewer),
       kill: () => ptyPost(id, '/kill', { id }),
       resize: (c, r) => ptyPost(id, '/resize', { id, cols: c, rows: r }),
     };
@@ -998,7 +1053,7 @@ function createTermManager(hub) {
     }
     t.vt.write(d);
     termMonitor?.onOutput(t);
-    for (const ws of t.clients) ws.send(JSON.stringify({ type: 'data', data: d }));
+    broadcastTerm(t, { type:'data', data:d });
   }
 
   async function repairTerminalMirror(t) {
@@ -1028,13 +1083,15 @@ function createTermManager(hub) {
     return { kind, args: [...args, ...(prep?.extraArgs || [])], env: { ...env, ...prep?.env }, vault: prep?.vault, blocked: prep?.blocked };
   }
 
-  function createTerm({ cwd, cmd, args = [], title, customTitle, env = {}, account = null, model = '', effort = '', lastInputAt = 0, recoveredActivityAt = 0, research = null, operator = false, projectTask, projectMerge, projectPrompt, parentTermId, windowParent, agent, preparedVault, workspaceLaunch, workspaceCli, remoteRun, appId, trustStartupHooks, rememberPreferences, launchStamp }) {
+  function createTerm({ cwd, strictCwd = false, cmd, args = [], title, customTitle, env = {}, account = null, model = '', effort = '', lastInputAt = 0, recoveredActivityAt = 0, research = null, operator = false, projectTask, projectMerge, projectPrompt, parentTermId, windowParent, agent, preparedVault, workspaceLaunch, workspaceCli, remoteRun, appId, trustStartupHooks, rememberPreferences, launchStamp }) {
     const id = String(++termSeq);
     const baseArgs = args;
     const resolved = resolveLaunchFolders({ cli: workspaceCli, cmd, args, env, plan: workspaceLaunch });
     ({ cmd, args, env } = resolved);
+    if (strictCwd && (workspaceLaunch || !cwd || !fs.statSync(cwd, { throwIfNoEntry:false })?.isDirectory()))
+      throw Error('격리 작업 폴더를 확인할 수 없어 실행을 중단했습니다.');
     if (workspaceLaunch) cwd = resolved.cwd;
-    else if (!cwd || !fs.existsSync(cwd)) cwd = os.homedir();
+    else if (!strictCwd && (!cwd || !fs.existsSync(cwd))) cwd = os.homedir();
     const me = cleanModelEffort(model, effort);
     const shared = launchSpecWithShared(cmd, args, env, agent, preparedVault);
     if (shared.blocked) throw new Error(`필수 MCP 준비 실패 · ${requiredMcpMessage(shared.blocked)}`);
@@ -1510,7 +1567,7 @@ function createTermManager(hub) {
         t.exitedAt = Date.now();
         recordAttempt(t);
         if (e.hibernation) t.meta.hibernation = e.hibernation;
-        for (const ws of t.clients) ws.send(JSON.stringify({ type: 'exit', code: e.code }));
+        broadcastTerm(t, { type:'exit', code:e.code });
       }
       else if (e.type === 'resize' && t && (t.cols !== e.cols || t.rows !== e.rows)) {
         t.lastResizeAt = Date.now();
@@ -1576,18 +1633,41 @@ function createTermManager(hub) {
     return removed;
   }
 
-  function loadSessionGroups() {
+  // Overview polls need group metadata, but should not reparse wiki bodies.
+  let groupCache;
+  function readGroupFile() {
     try {
-      const raw = JSON.parse(fs.readFileSync(SESSION_GROUPS_FILE, 'utf8'));
+      const stat = fs.statSync(SESSION_GROUPS_FILE);
+      const key = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+      if (groupCache?.key !== key) {
+        groupCache = {key, data:JSON.parse(fs.readFileSync(SESSION_GROUPS_FILE, 'utf8'))};
+      }
+      return groupCache.data;
+    } catch (e) {
+      groupCache = null;
+      if (e.code === 'ENOENT') return {};
+      throw e;
+    }
+  }
+
+  function loadSessionGroups(noteId) {
+    try {
+      const raw = readGroupFile();
       const groups = Array.isArray(raw?.groups)
         ? raw.groups
           .filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && g.name.trim())
+          .map(g => noteId === g.id ? require('./wiki-storage').expand(baseDir,g) : g)
           .map((g) => ({
             id: g.id.slice(0, 64),
             name: g.name.trim().slice(0, 60),
             color: /^#[0-9a-fA-F]{6}$/.test(g.color || '') ? g.color : '#3b82f6',
             hidden: !!g.hidden,
+            ...(g.muteCompletion===true && {muteCompletion:true}),
             createdAt: Number(g.createdAt) || 0,
+            ...(g.noteAt || g.hasNote || g.wiki?.length ? { noteAt: Number(g.noteAt) || 0, hasNote: !!(g.hasNote || g.note || g.wiki?.length) } : {}),
+            ...(noteId === g.id ? { note: typeof g.note === 'string' ? g.note : '', noteFormat:g.noteFormat,
+              wiki:Array.isArray(g.wiki) ? g.wiki : [], wikiTrash:Array.isArray(g.wikiTrash) ? g.wikiTrash : [],
+              wikiVersions:Array.isArray(g.wikiVersions) ? g.wikiVersions : [] } : {}),
           }))
         : [];
       const validIds = new Set(groups.map((g) => g.id));
@@ -1617,7 +1697,8 @@ function createTermManager(hub) {
         }
       }
       return { version: 1, groups, assignments, groupOrders };
-    } catch {
+    } catch (error) {
+      if(noteId) throw error;
       return { version: 1, groups: [], assignments: {}, groupOrders: {} };
     }
   }
@@ -1629,7 +1710,10 @@ function createTermManager(hub) {
       assignments: data?.assignments && typeof data.assignments === 'object' ? data.assignments : {},
       groupOrders: data?.groupOrders && typeof data.groupOrders === 'object' ? data.groupOrders : {},
     };
-    fs.writeFileSync(SESSION_GROUPS_FILE, JSON.stringify(clean, null, 2) + '\n', 'utf8');
+    // The overview only carries note metadata. Preserve bodies on unrelated group edits.
+    const current = new Map((readGroupFile().groups || []).filter(Boolean).map(g => [g.id, g]));
+    require('./wiki-storage').save(SESSION_GROUPS_FILE,clean,current);
+    groupCache = null;
     return clean;
   }
 
@@ -1945,4 +2029,4 @@ function createTermManager(hub) {
   };
 }
 
-module.exports = { createTermManager, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, startupResponse, codexHookStartupInput, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };
+module.exports = { createTermManager, terminalSessionOf, assertTermSession, waitForTerminalInput, widenHeadlessCodex, repairRestoredTerminalInput, sessionStartupBlock, startupResponse, codexHookStartupInput, dismissProjectHookMenu, writeProjectTerm, dispatchTerminalPrompt, submissionBlockMessage, terminalConfirmationMessage, codexResumeFailure, HOOK_MENU_MESSAGE, DUMB_TERMINAL_MESSAGE };

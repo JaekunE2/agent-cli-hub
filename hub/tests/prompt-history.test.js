@@ -7,18 +7,17 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 // bindPromptHistory (public/ui.js) runs against a minimal textarea + localStorage stand-in
-function load() {
+function load(hubRelayPrefix = '', store = new Map()) {
   const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'ui.js'), 'utf8');
   const start = src.indexOf('  const HISTORY_MAX');
   const end = src.indexOf('  window.bindPromptHistory = bindPromptHistory;');
   assert.ok(start > 0 && end > start, 'prompt history block not found in ui.js');
-  const store = new Map();
   const localStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
     removeItem: (k) => store.delete(k),
   };
-  const ctx = { localStorage, JSON, Array, String };
+  const ctx = { localStorage, JSON, Array, String, hubRelayPrefix };
   vm.runInNewContext(`${src.slice(start, end)}\nthis.bindPromptHistory = bindPromptHistory;`, ctx);
   return { bind: ctx.bindPromptHistory, store };
 }
@@ -114,4 +113,61 @@ test('an accepted prompt clears its draft without erasing the next message', () 
   assert.equal(remounted.value, 'next');
   remounted.key('ArrowUp');
   assert.equal(remounted.value, 'second');
+});
+
+test('relay drafts and recall never cross hub boundaries, even for overlapping IDs', () => {
+  const { store, bind } = load();
+  const a = load('/h/a', store), ab = load('/h/ab', store);
+  bind(textarea(), 'bc').sent('local');
+  const local = textarea();
+  bind(local, 'bc');
+  local.type('local draft');
+  for (const draftScope of ['', 'terminal:', 'console:']) {
+    const el = textarea();
+    const h = a.bind(el, 'bc', { draftScope });
+    assert.equal(el.value, '');
+    if (!draftScope) {
+      assert.equal(el.key('ArrowUp').prevented, false);
+      h.sent('only on A');
+    }
+    el.type(draftScope + 'A draft');
+    for (const id of ['bc', 'c']) {
+      const other = textarea();
+      ab.bind(other, id, { draftScope });
+      assert.equal(other.value, '');
+      assert.equal(other.key('ArrowUp').prevented, false);
+    }
+  }
+  const restored = textarea();
+  a.bind(restored, 'bc', { draftScope: 'terminal:' });
+  assert.equal(restored.value, 'terminal:A draft');
+  restored.key('ArrowUp');
+  assert.equal(restored.value, 'only on A');
+  assert.equal(store.get('ccd.draft.bc'), '"local draft"');
+  assert.equal(store.get('ccd.inputHistory.bc'), '["local"]');
+});
+
+test('clearing a delayed draft respects ownership and exact whitespace', () => {
+  const { bind, store } = load();
+  const one = textarea(), two = textarea();
+  const history = bind(one, 'session');
+  one.type('first');
+  const newer = bind(two, 'session');
+  two.type(' next ');
+  assert.equal(history.clearDraft(), false);
+  history.sent('first', {preserveNewerDraft:true});
+  assert.equal(store.get('ccd.draft.session'), '" next "');
+  newer.sent(' next ', {preserveNewerDraft:true});
+  assert.equal(store.has('ccd.draft.session'), false);
+});
+
+test('a failed copy never authorizes removal of a provisional draft', () => {
+  const { bind, store } = load();
+  const temp = textarea();
+  bind(temp, 'term:2@300').sent('earlier');
+  temp.type('only copy');
+  const dest = bind(textarea(temp.value), 'new-session');
+  store.set = () => { throw new Error('quota'); };
+  assert.equal(dest.saveDraftIfEmpty(), false);
+  assert.equal(store.get('ccd.draft.term:2@300'), '"only copy"');
 });

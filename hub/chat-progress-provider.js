@@ -20,7 +20,7 @@ async function runWithProgress(hub, service, run, prompt, control) {
       delta(text) { if (typeof text === 'string') emit(job.write(text)); },
       finishText(text) { boundary(); control.finishText(job.clean(text)); },
       fallbackText(text) { boundary(); control.fallbackText(job.clean(text)); },
-      check(command,failed) { checks.push({command,failed}); },
+      check(command,failed) { checks.push({command,failed}); job.check?.(command,failed); },
       tool(...args) { boundary(); control.tool(...args); },
       async ask(title,buttons,...args) {
         boundary();

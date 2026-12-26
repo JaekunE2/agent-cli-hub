@@ -70,6 +70,7 @@ function progressStore(hub) {
     if (existing) {
       const rows = [...book.recent,...existing.recent].sort((a,b)=>b.startedAt-a.startedAt);
       existing.recent = rows;
+      if(book.timings)existing.timings=require('./chat-progress-limit').mergeTimings(existing.timings,book.timings);
       existing.currentId = rows[0]?.requestId;
       if (rows[0] === book.recent[0] && rows.length) existing.rule = book.rule;
       if (book.currentId || book.updatedAt >= existing.updatedAt) existing.enabled = book.enabled;

@@ -15,7 +15,7 @@ test('relay keeps serving HTTP and terminal traffic after a partial upstream res
      setTimeout(()=>res.destroy(),40);
    } else res.end('online');
  });
- const terminals=new WebSocketServer({server:local});
+ const terminals=new WebSocketServer({server:local,verifyClient:(_,accept)=>setTimeout(()=>accept(true),150)});
  terminals.on('connection',ws=>ws.on('message',x=>ws.send('echo-'+x)));
  local.listen(0,'127.0.0.1');
  await once(local,'listening');
@@ -43,6 +43,18 @@ test('relay keeps serving HTTP and terminal traffic after a partial upstream res
  assert.equal(res.reqId,'two');
  assert.equal(Buffer.from(res.body,'base64').toString(),'online');
  send({type:'ws_open',sockId:'one',path:'/ws/term'});
- send({type:'ws_msg',sockId:'one',data:'hello'});
- assert.equal((await next()).data,'echo-hello');
+ const received=[];
+ const complete=new Promise(resolve=>ws.on('message',raw=>{
+   const event=JSON.parse(raw);
+   if(event.type==='ws_msg')received.push(event.data);
+   if(received.length===100)resolve();
+ }));
+ for(let i=0;i<100;i++)send({type:'ws_msg',sockId:'one',data:'키'+i});
+ await complete;
+ assert.deepEqual(received,Array.from({length:100},(_,i)=>'echo-키'+i));
+ send({type:'ws_open',sockId:'two',path:'/ws/term'});
+ send({type:'ws_msg',sockId:'two',data:'a'.repeat(2*1024*1024+1)});
+ const rejected=await next();
+ assert.equal(rejected.type,'ws_close');
+ assert.equal(rejected.reason,'INPUT_QUEUE_FULL');
 });

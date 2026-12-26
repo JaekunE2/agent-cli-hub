@@ -22,8 +22,10 @@ function progressStream(id, report) {
     plain = !end;
     if (!fence && end && line.startsWith(prefix)) {
       const row = /^\[\[HUB_PROGRESS\|([a-f0-9]{24})\|(\?|0|[1-9]\d?|100)\|([^\r\n]{1,300}?)\]\]$/.exec(line.trimEnd());
-      if (row && (Array.isArray(id) ? id.includes(row[1]) : row[1] === id) &&
-          row[3].trim() && !/[\x00-\x1f\x7f]/.test(row[3])) {
+      const valid = row && row[3].trim() && !/[\x00-\x1f\x7f]/.test(row[3]);
+      // An automatic continuation may repeat an expired tag. Never credit a different turn.
+      if (Array.isArray(id) && !id.length) return valid ? '' : raw;
+      if (valid && (Array.isArray(id) ? id.includes(row[1]) : row[1] === id)) {
         report(row[2] === '?' ? null : Number(row[2]), row[3].trim(), row[1]);
       }
       if (/^\[\[HUB_PROGRESS\|[a-f0-9]{24}\|/.test(line)) return '';

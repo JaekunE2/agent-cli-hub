@@ -37,3 +37,28 @@ test('without history use the first timed report and discard invalid or stale pa
     assert.equal(forecast([[10,10],next]),undefined);
   assert.equal(forecast([[10,10],[15,5],[45,15]]).source,'pace');
 });
+
+test('approval and response waits do not inflate either historical or live estimates',()=>{
+  const waits=[{start:start-3600000,end:start},{start:start-1800000,end:start}];
+  const estimate=forecast([],[past(62,{waits}),past(150,{partialWaits:true}),past(80)]);
+  assert.equal(estimate.sampleCount,1);
+  assert.equal(estimate.lowConfidence,true);
+  assert.equal(estimate.finish,forecast([],[past(2)]).finish);
+  const then=start-3720000;
+  const live=progressWindow({...row,startedAt:then,waits,endedAt:null,
+    history:[{at:start,percent:50}]},'running');
+  assert.equal(live.finish,start+180000);
+});
+test('short visible history still has private, bounded timing samples after trimming',()=>{
+  const {trimHistory}=require('../chat-progress-limit');
+  const book={recent:[{...row,status:'running'},...Array.from({length:30},(_,i)=>past(2,{
+    percent:100,waits:[],source:'private',message:'private',history:[{message:'[Build] private'}],
+    startedAt:start-(i+1)*120000,endedAt:start-i*120000}))]};
+  trimHistory(book);
+  assert.equal(book.recent.length,3);
+  assert.equal(book.timings.length,21);
+  assert.equal(JSON.stringify(book.timings).includes('private'),false);
+  const e=progressWindow(row,'running',book.recent,book.timings);
+  assert.equal(e.sampleCount,7);
+  assert.equal(e.lowConfidence,false);
+});

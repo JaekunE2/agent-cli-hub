@@ -181,9 +181,17 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         note.textContent=[info.rebase?'리베이스 진행 중':'충돌 해결', '충돌 '+conflicts.length+'건',shared?'공유 폴더 · 다른 세션 확인 필요':''].filter(Boolean).join(' · ');
         if (shared) return;
         for (const file of conflicts) {
+          if(file.version && file.markers && root && window.HUB_CODE){
+            const edit=document.createElement('button');
+            edit.type='button';
+            edit.className='btn-sm ghost';
+            edit.textContent='↗ '+file.name;
+            edit.onclick=()=>window.HUB_CODE.open({cwd:root,file:file.name});
+            area.append(edit);
+          }
           const options=file.version ? [['ours',info.rebase?'기준 브랜치 선택':'현재 쪽 선택'],['theirs',info.rebase?'적용할 커밋 선택':'상대 쪽 선택'],
             ...(!file.markers?[['resolved','편집본 채택']]:[])] : [];
-          area.insertAdjacentHTML('beforeend','<b>'+esc(file.name)+'</b><div class="row">'+(options.map(([id,text])=>
+          area.insertAdjacentHTML('beforeend',(file.version && file.markers && root && window.HUB_CODE?'':'<b>'+esc(file.name)+'</b>')+'<div class="row">'+(options.map(([id,text])=>
             '<button class="btn-sm" data-file="'+esc(file.name)+'" data-version="'+esc(file.version)+'" data-git-op="'+id+'">'+text+'</button>').join('') || '삭제·대용량·특수 파일은 직접 해결 후 스테이징하세요.')+'</div>');
         }
         if (info.rebase) row(null,[...(!conflicts.length?[['continue','리베이스 계속']]:[]),['abort','리베이스 취소']]);
@@ -693,7 +701,8 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       }
     };
 
-    const openPrCreateDrawer = async (branchName, dirtyCount) => {
+    const openPrCreateDrawer = async (branchName, dirtyCount, commitReview) => {
+      const reviewedTarget=bodyBase();
       const d = openDrawer({ title: '원클릭 PR 만들기', focus: true, bodyHTML: '<p role="status">PR 초안을 불러오는 중…</p><div data-pr-body></div>' });
       const st = $('p[role="status"]', d);
       const wrapEl = $('[data-pr-body]', d);
@@ -728,14 +737,14 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             const res = await api('/api/git/pr/create', {
               method: 'POST', requireOk: true,
               body: {
-                ...bodyBase(),
+                ...reviewedTarget,
                 title: String(fd.get('title') || '').trim(),
                 body: String(fd.get('body') || ''),
                 base: String(fd.get('base') || '').trim(),
                 draft: !!fd.get('draft'),
                 autoPush: !!fd.get('autoPush'),
                 commitMessage: String(fd.get('commitMessage') || '').trim(),
-                stageAll: true,
+                stageAll: true, review:commitReview,
               },
             });
             out.innerHTML = res.url
@@ -816,13 +825,23 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       if (diff && !list.contains(diff)) list.after(diff);
     }
 
-    const render = async (snapshot) => {
+    const render = async (snapshot,resolveTarget=false) => {
       if (!host.isConnected) return;
       const generation = ++reading;
       if (!host.dataset.gitPainted) host.innerHTML = '<div class="empty">Git 상태를 불러오는 중…</div>';
       let r;
       try {
-        r = snapshot || await api(`/api/git/review?${querySuffix()}${activeTab==='worktrees' ? '&view=worktrees' : '&view=changes'}`);
+        const joint=resolveTarget && !snapshot && state.features?.gitTargetReview && !projectId &&
+          owner?.startedAt && owner.exited===null && !owner.remoteRun;
+        if (resolveTarget && !joint) await loadTarget();
+        if (!host.isConnected || reading!==generation) return;
+        const targetQuery=joint ? '&resolveStarted='+encodeURIComponent(owner.startedAt) : '';
+        r = snapshot || await api(`/api/git/review?${querySuffix()}${activeTab==='worktrees' ? '&view=worktrees' : '&view=changes'}${targetQuery}`);
+        if (joint && reading===generation && host.isConnected) {
+          if (!r.target?.cwd || !Number.isInteger(r.target.revision)) throw Error(r.error || 'Git 대상을 다시 확인하세요.');
+          info=r.target;
+          activeCwd=info.suggested || info.cwd;
+        }
       } catch (e) {
         if (host.isConnected && reading === generation) host.innerHTML = `<div class="err">${esc(e.message || 'Git 정보를 불러오지 못했습니다.')}</div>`;
         if (host.isConnected && reading === generation) showTarget();
@@ -1171,7 +1190,8 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             if (hr && hr.end >= hr.start) {
               const label = stagedFlag ? 'Hunk 언스테이지' : 'Hunk 스테이지';
               const action = stagedFlag ? 'unstage' : 'stage';
-              return `<div class="${diffLineClass(line)}" style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>${esc(line)}</span><button type="button" class="btn-sm ghost" data-gr-hunk-act="${action}" data-gr-hunk-start="${hr.start}" data-gr-hunk-end="${hr.end}" data-gr-hunk-file="${esc(file)}" data-gr-hunk-ver="${esc(dr.version)}" style="padding:1px 6px;font-size:11px;flex-shrink:0">${label}</button></div>`;
+              const control=(act,text)=>`<button type="button" class="btn-sm ghost" data-gr-hunk-act="${act}" data-gr-hunk-start="${hr.start}" data-gr-hunk-end="${hr.end}" data-gr-hunk-file="${esc(file)}" data-gr-hunk-ver="${esc(dr.version)}">${text}</button>`;
+              return `<div class="${diffLineClass(line)}" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><span>${esc(line)}</span>${reference?'':control(action,label)+(stagedFlag?'':control('revert','구간 되돌리기'))}</div>`;
             }
             return `<div class="${diffLineClass(line)}">${esc(line)}</div>`;
           }).join('');
@@ -1230,11 +1250,15 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         const copy = e.target.closest('[data-gr-copy]');
         if (copy) return copyText(copy.dataset.grCopy === 'branch' ? r.branch : r.commits[0].hash, copy);
         if (e.target.closest('[data-gr-ci]')) return projectId ? openProjectCi(projectId) : openGenericCiDrawer(lab);
-        if (e.target.closest('[data-gr-pr-create]')) return openPrCreateDrawer(r.branch, totalChanges);
+        if (e.target.closest('[data-gr-pr-create]')) return openPrCreateDrawer(r.branch, totalChanges, r.review);
         const hunkBtn = e.target.closest('[data-gr-hunk-act]');
         if (hunkBtn) {
           const action = hunkBtn.dataset.grHunkAct;
-          await api('/api/git/range', {
+          if(hunkBtn.disabled)return;
+          if(action==='revert' && !await confirmHubMessage(hunkBtn.dataset.grHunkFile+' · '+hunkBtn.parentElement.firstChild.textContent+' 선택 범위를 백업한 뒤 되돌릴까요?'))return;
+          if(!hunkBtn.isConnected || hunkBtn.disabled)return;
+          hunkBtn.disabled=true;
+          try { await api('/api/git/range', {
             method: 'POST', requireOk: true,
             body: {
               ...bodyBase(),
@@ -1244,8 +1268,8 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
               start: Number(hunkBtn.dataset.grHunkStart),
               end: Number(hunkBtn.dataset.grHunkEnd),
             },
-          });
-          toast(action === 'unstage' ? 'Hunk를 언스테이징했습니다.' : 'Hunk를 스테이징했습니다.');
+          }); }finally{hunkBtn.disabled=false;}
+          toast(action==='revert'?'선택 범위를 되돌렸습니다.':action === 'unstage' ? 'Hunk를 언스테이징했습니다.' : 'Hunk를 스테이징했습니다.');
           return render();
         }
         if (e.target.closest('[data-gr-refresh]')) {
@@ -1253,8 +1277,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           btn.disabled = true;
           btn.textContent = '조회 중…';
           try {
-            if (!reference || info.suggested===activeCwd) await loadTarget();
-            await render();
+            await render(null,!reference || info.suggested===activeCwd);
           } finally { btn.disabled = false; }
         }
         if (e.target.closest('[data-gr-diff-close]')) {
@@ -1296,8 +1319,10 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           const message = inp?.value?.trim() || '';
           if (!message) { toast('커밋 메시지를 입력하세요.'); inp?.focus(); return; }
           const stageAll = staged.length === 0;
+          const target = bodyBase();
+          if (stageAll && r.review && !r.review.all) return toast('전체 변경 내용을 확인할 수 없습니다. 커밋할 파일을 먼저 스테이지하세요.');
           if (stageAll && !await confirmHubAction({ title: '전체 파일 스테이지 후 커밋', target: `${r.root || activeCwd} · ${r.branch} · 변경 ${totalChanges}개`, detail: '스테이징된 파일이 없어 모든 변경 파일을 포함해 커밋합니다.', action: '전체 커밋' })) return;
-          const res = await api('/api/git/commit', { method: 'POST', body: { ...bodyBase(), message, stageAll, expectedStaged:stageAll ? undefined : staged.map(f=>f.path) }, requireOk: true });
+          const res = await api('/api/git/commit', { method: 'POST', body: { ...target, message, stageAll, review:r.review, expectedStaged:stageAll ? undefined : staged.map(f=>f.path) }, requireOk: true });
           saveDraft('');
           toast(`커밋 완료: ${res.hash || ''}`);
           return render();
@@ -1346,7 +1371,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           const f = revBtn.dataset.grRevert;
           const isUntracked = revBtn.dataset.grUntracked === '1';
           if (!await confirmHubAction({title:isUntracked ? '추적하지 않는 파일 삭제' : '파일 되돌리기',target:f,
-            detail:isUntracked ? '자동 백업 후 이 파일이나 폴더를 삭제합니다.' : '자동 백업 후 스테이지된 변경과 작업 폴더의 변경을 모두 HEAD 상태로 되돌립니다.',action:isUntracked ? '삭제' : '되돌리기'})) return;
+            detail:isUntracked ? '자동 백업 후 선택한 파일 하나를 삭제합니다.' : '자동 백업 후 스테이지된 변경과 작업 폴더의 변경을 모두 HEAD 상태로 되돌립니다.',action:isUntracked ? '삭제' : '되돌리기'})) return;
           await api('/api/git/revert-file', { method: 'POST', body: { ...bodyBase(), file: f, untracked: isUntracked }, requireOk: true });
           selectedFile = null;
           toast(`되돌리기 완료 (자동 백업 저장됨): ${f}`);
@@ -1393,8 +1418,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         }
       }).catch(() => {});
     }
-    await loadTarget();
-    await render();
+    await render(null,true);
   }
 
   window.mountGitReviewPanel = mountGitReviewPanel;

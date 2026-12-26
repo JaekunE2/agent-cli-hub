@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { sameFolder, WorkspaceError } = require('./workspace-paths');
-const { registry, changeTrust, checkRevision, trustSummary } = require('./workspace-trust');
+const { registry, changeTrust, checkRevision, trustRules, trustSummary } = require('./workspace-trust');
 
 function bindFolders(input, inspector) {
   if (!input || !Object.hasOwn(input, 'primaryCwd') || !Array.isArray(input.referenceDirs)
@@ -35,11 +35,12 @@ function requireTrusted(state, inspector, row) {
 }
 
 function createWorkspaceContexts(file) {
+  const empty = () => ({ schemaVersion: 1, trustRevision: 0, trustedFolders: [], sessionFolders: {} });
   function read() {
     let text;
     try { text = fs.readFileSync(file, 'utf8'); }
     catch (err) {
-      if (err.code === 'ENOENT') return { schemaVersion: 1, trustRevision: 0, trustedFolders: [], sessionFolders: {} };
+      if (err.code === 'ENOENT') return empty();
       throw err;
     }
     const state = JSON.parse(text);
@@ -48,6 +49,24 @@ function createWorkspaceContexts(file) {
       throw new Error('Invalid workspace context store');
     }
     return state;
+  }
+
+  // Reuse unchanged data for lists and candidate lookup only. Always read afresh for managed writes.
+  let cached;
+  function snapshot() {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    const key = stat && [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    if (!cached || cached.key !== key) {
+      const state = stat ? read() : empty();
+      const keys = Object.keys(state.sessionFolders);
+      const pendingLinks = new Map();
+      for (const id of keys) {
+        const row = state.sessionFolders[id];
+        if (id.startsWith('term:') && !row.alias) pendingLinks.set(id, row.termGeneration);
+      }
+      cached = { key, state, hasFolders: keys.length > 0, pendingLinks: pendingLinks.size ? pendingLinks : null };
+    }
+    return cached;
   }
 
   function save(state) {
@@ -60,6 +79,7 @@ function createWorkspaceContexts(file) {
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
       fs.renameSync(tmp, file);
+      cached = undefined;
     } finally { fs.rmSync(tmp, { force: true }); }
   }
 
@@ -86,20 +106,27 @@ function createWorkspaceContexts(file) {
     return { key, row: conflict ? null : native || term, conflict };
   }
 
-  function describe(state, session, row, inspector) {
+  function describe(state, session, row, inspector, rules) {
     let primary = row?.primary || null;
     if (!row && session.cwd) {
       try { primary = inspector.inspect(session.cwd); }
       catch (err) { if (!(err instanceof WorkspaceError)) throw err; }
     }
     const refs = row?.refs || [];
-    const trust = trustSummary(state, inspector, primary, refs);
+    const trust = trustSummary(state, inspector, primary, refs, rules);
     if (!row && !primary && session.cwd) trust.primary = { path: session.cwd, state: 'unknown', trustId: null };
     return { sessionKey: session.sessionKey, revision: row?.revision ?? 0, managed: !!row,
       editable: !!session.editable && !session.ambiguous,
       primaryCwd: row ? primary?.path ?? null : session.cwd ?? null,
       referenceDirs: refs.map((ref) => ref.path), trustSummary: trust, applied: row && session.applied || null,
       ...(session.observedDirs?.length ? { observedDirs: session.observedDirs } : {}) };
+  }
+
+  function hasContext(state, session) {
+    if (!session) return false;
+    const { row, conflict, key } = locate(state, session);
+    return !!row || (!!conflict && (!!state.sessionFolders[key] || [session, ...(session.candidates || [])].some(({ termKey, generation }) =>
+      termKey && state.sessionFolders[termKey]?.termGeneration === generation)));
   }
 
   return {
@@ -109,16 +136,26 @@ function createWorkspaceContexts(file) {
       const state = read();
       return describe(state, session, locate(state, session).row, inspector);
     },
-    getFolderSummaries(sessions, inspector) {
-      const state = read();
-      return sessions.map((session) => session && describe(state, session, locate(state, session).row, inspector));
+    summaryRevision: () => snapshot().key,
+    async getFolderSummaries(sessions, inspector) {
+      const { state } = snapshot();
+      const rules = trustRules(state);
+      const items = [];
+      let slice = performance.now();
+      for (const session of sessions) {
+        items.push(session && describe(state, session, locate(state, session).row, inspector, rules));
+        // Give input and terminal traffic a turn when many display paths expire at once.
+        if (items.length < sessions.length && performance.now() - slice >= 3) {
+          await new Promise(resolve => setImmediate(resolve));
+          slice = performance.now();
+        }
+      }
+      return items;
     },
-    hasContext(session) {
-      if (!session) return false;
-      const state = read();
-      const { row, conflict, key } = locate(state, session);
-      return !!row || (conflict && (!!state.sessionFolders[key] || [session, ...(session.candidates || [])].some(({ termKey, generation }) =>
-        termKey && state.sessionFolders[termKey]?.termGeneration === generation)));
+    hasContext: session => !!session && hasContext(read(), session),
+    contextMatcher() {
+      const { state, hasFolders } = snapshot();
+      return hasFolders ? session => hasContext(state, session) : null;
     },
     planLaunch(session, input, cwd, { inspector, matchCwd = false, projectRoot, resumeKey } = {}) {
       const state = read();
@@ -176,6 +213,12 @@ function createWorkspaceContexts(file) {
       });
     },
     linkTerms(sessions) {
+      if (typeof sessions === 'function') {
+        const { pendingLinks } = snapshot();
+        if (!pendingLinks) return;
+        sessions = sessions(pendingLinks);
+        if (!sessions.some(s => pendingLinks.get(s.termKey) === s.generation)) return;
+      }
       if (!sessions.length || !fs.existsSync(file)) return;
       const state = read();
       let changed = false;

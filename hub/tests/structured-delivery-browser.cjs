@@ -29,7 +29,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
       res.writeHead(status,{'Content-Type':'application/json'}).end(JSON.stringify(data));
     });
   });
-  const browser=await chromium.launch(),page=await browser.newPage();
+  const browser=await chromium.launch({args:['--disable-gpu']}),page=await browser.newPage();
   page.on('pageerror',e=>errors.push(e.message));
   page.setDefaultTimeout(6000);
   const send=async text=>{

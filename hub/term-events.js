@@ -15,7 +15,9 @@ function createTermEventStore(filePath, { maxEvents = 2000 } = {}) {
     if (raw && Array.isArray(raw.events)) state.events = raw.events;
   } catch {}
 
+  let lookup;
   const save = () => {
+    lookup = null;
     rev++;
     if (!filePath) return;
     try {
@@ -58,27 +60,47 @@ function createTermEventStore(filePath, { maxEvents = 2000 } = {}) {
     return ev;
   }
 
-  function bindSession(termId, sessionId) {
-    if (termId == null || !sessionId) return 0;
-    const tid = String(termId);
-    const sid = String(sessionId);
-    let changed = 0;
+  // Index once per revision, including after eviction or a late session binding.
+  function groups() {
+    if (lookup) return lookup;
+    const sessions = new Map(), pending = new Map();
     for (const ev of state.events) {
-      if (ev.termId === tid && !ev.sessionId) {
-        ev.sessionId = sid;
-        changed++;
-      }
+      const key = ev.sessionId || ev.termId;
+      if (key == null) continue;
+      const map = ev.sessionId ? sessions : pending;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(ev);
+    }
+    return lookup = { sessions, pending };
+  }
+
+  function bindPending(resolve) {
+    const { pending } = groups();
+    if (!pending.size) return 0;
+    const updates = [];
+    for (const [id, events] of pending) {
+      const sid = resolve(id);
+      if (sid) updates.push([events, String(sid)]);
+    }
+    let changed = 0;
+    for (const [events, sid] of updates) {
+      for (const ev of events) ev.sessionId = sid;
+      changed += events.length;
     }
     if (changed) save();
     return changed;
   }
 
+  function bindSession(termId, sessionId) {
+    if (termId == null || !sessionId) return 0;
+    const tid = String(termId);
+    return bindPending(id => id === tid && sessionId);
+  }
+
   function forSession(sessionId) {
     if (!sessionId) return [];
-    const sid = String(sessionId);
-    return state.events
-      .filter((e) => e.sessionId === sid)
-      .sort((a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0));
+    const events = groups().sessions.get(String(sessionId));
+    return events ? events.slice().sort((a, b) => (Date.parse(a.ts) || 0) - (Date.parse(b.ts) || 0)) : [];
   }
 
   // A transcript is polled repeatedly. Streaming edits can mutate a row in place.
@@ -95,18 +117,36 @@ function createTermEventStore(filePath, { maxEvents = 2000 } = {}) {
   function mergeIntoMessages(messages, sessionId) {
     const evs = forSession(sessionId);
     if (!evs.length) return messages;
-    const seen = new Set();
-    const merged = (Array.isArray(messages) ? messages : []).map((message, order) => {
-      const { key, at } = metadata(message);
-      seen.add(key);
-      return { message, order, at };
-    });
+    // The extra terminal rows are bounded. Avoid indexing the entire transcript on every poll.
+    const extra = new Map();
     for (const ev of evs) {
       const { key, at, role, text, ts } = metadata(ev);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push({ message: { role, text, ts }, order: 1e9, at });
+      if (!extra.has(key)) extra.set(key, { message: { role, text, ts }, order: 1e9, at });
     }
+    const rows = Array.isArray(messages) ? messages : [];
+    let last = -Infinity, ordered = true;
+    for (const row of rows) {
+      const { key, at } = metadata(row);
+      if (extra.size) extra.delete(key);
+      if (!(at >= last)) ordered = false;
+      last = at;
+    }
+    const additions = Array.from(extra.values());
+    // Ties go to the original chat row. Missing or out-of-order timestamps use the stable fallback.
+    if (ordered && additions.every(row => Number.isFinite(row.at))) {
+      if (!additions.length) return rows;
+      const result = [];
+      let i = 0;
+      for (const row of rows) {
+        const at = metadata(row).at;
+        while (i < additions.length && additions[i].at < at) result.push(additions[i++].message);
+        result.push(row);
+      }
+      while (i < additions.length) result.push(additions[i++].message);
+      return result;
+    }
+    const merged = rows.map((message, order) => ({ message, order, at: metadata(message).at }));
+    for (const row of additions) merged.push(row);
     merged.sort((a, b) => (a.at - b.at) || (a.order - b.order));
     return merged.map(row => row.message);
   }
@@ -115,6 +155,7 @@ function createTermEventStore(filePath, { maxEvents = 2000 } = {}) {
     rev: () => rev,
     record,
     bindSession,
+    bindPending,
     forSession,
     mergeIntoMessages,
   };

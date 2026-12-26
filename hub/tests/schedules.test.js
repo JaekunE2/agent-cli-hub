@@ -121,6 +121,22 @@ test('an agent completion chain cannot feed its own source',async t=>{
   await assert.rejects(link('c','a'),/같은 세션/);
 });
 
+test('project pause retains one queued schedule across restart without resubmitting', async t=>{
+  const f=fixture(t);
+  const engine=f.open({resolveTarget:()=>({paused:true})});
+  const first=await activate(engine);
+  const {run}=await engine.runNow(first.id,first.revision,randomUUID());
+  assert.equal(f.started.length,0);
+  assert.equal(engine.snapshot().runs[0].reason,'PROJECT_PAUSED');
+  f.set(1);
+  const resumed=f.open();
+  await resumed.tick();
+  await resumed.tick();
+  assert.equal(f.started.length,1);
+  assert.equal(f.started[0].runId,run.id);
+  assert.equal(resumed.snapshot().runs[0].recheckAt,undefined);
+});
+
 test('follow-up event fires only after the selected schedule succeeds', async t => {
   const f = fixture(t), engine = f.open();
   const first = await activate(engine);

@@ -144,14 +144,18 @@ function parseLinesChunk(text, consume, prefilter) {
 
 function readEvents(file, cursor, consume, limit = 2_000_000, fromStart = false, opts = {}) {
   if (!file) return;
+  const unchanged = st => st?.isFile() && cursor.size === st.size && cursor.mtime === st.mtimeMs
+    && cursor.ctime === st.ctimeMs && cursor.ino === st.ino && cursor.dev === st.dev;
+  if (cursor.ino != null && unchanged(fs.lstatSync(file, {throwIfNoEntry:false}))) return false;
+  if (opts.verifyPath && !existing(file)) return;
   let fd;
   try { fd = fs.openSync(file, 'r'); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   try {
     const st = fs.fstatSync(fd);
     if (cursor.size > st.size || cursor.ino !== st.ino) cursor.offset = 0;
-    if (cursor.size === st.size && cursor.mtime === st.mtimeMs && cursor.ino === st.ino) return;
-    Object.assign(cursor, { ino: st.ino, size: st.size, mtime: st.mtimeMs });
+    if (unchanged(st)) return false;
+    Object.assign(cursor, { ino: st.ino, dev: st.dev, size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs });
     if (opts.fastScan && !fromStart && !cursor.offset && st.size > limit) {
       const CHUNK = 1024 * 1024;
       const MAX_FAST_SCAN = 80 * 1024 * 1024;
@@ -186,7 +190,7 @@ function readEvents(file, cursor, consume, limit = 2_000_000, fromStart = false,
         }
         pos += n;
       }
-      return;
+      return true;
     }
     const start = fromStart ? 0 : Math.max(cursor.offset || 0, st.size - limit);
     const bytes = Buffer.alloc(fromStart ? Math.min(limit, st.size) : st.size - start);
@@ -204,6 +208,7 @@ function readEvents(file, cursor, consume, limit = 2_000_000, fromStart = false,
       if (row && typeof row === 'object') for (const event of transcriptEvents(row)) consume(event);
     }
     cursor.offset = start + from;
+    return true;
   } finally { fs.closeSync(fd); }
 }
 

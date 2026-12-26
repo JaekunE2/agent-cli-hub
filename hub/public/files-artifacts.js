@@ -29,6 +29,7 @@ function hydrateSessionReferenceLinks(host) {
     });
   }
 }
+const failedAttachmentHint = '실패한 첨부를 다시 시도하거나 제거한 뒤 보내세요.';
 function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pathThumbnail } = {}) {
   let items = [];
   let seq = 0;
@@ -63,7 +64,7 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
         : it.failed
           ? (it.isDir && typeof openFolderPickerDialog === 'function'
             ? `<button type="button" class="linkbtn" data-att-pick="${it.id}" style="font-size:11px">폴더 지정</button>`
-            : it.retry ? `<button type="button" class="ghost btn-sm" data-att-retry="${it.id}" aria-label="${esc(it.name)} 업로드 실패, 다시 시도">${ICO.refresh} 재시도</button>` : '<span class="att-chip-sz" style="color:var(--danger)">실패</span>')
+            : it.retry ? `<button type="button" class="ghost btn-sm" data-att-retry="${it.id}" aria-label="${esc(it.name)} 업로드 실패, 다시 시도">${ICO.refresh} 실패 · 재시도</button>` : '<span class="att-chip-sz" style="color:var(--danger)">실패</span>')
           : (it.size ? `<span class="att-chip-sz">${esc(fmtSize(it.size))}</span>` : '');
       const rmLbl = it.isDir ? '첨부 폴더 제거' : '첨부 파일 제거';
       const check = ready ? `<span class="att-chip-ready" role="img" aria-label="첨부 완료" title="첨부 완료">${ICO.check}</span>` : '';
@@ -79,7 +80,7 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
     const arrived = stripEl.querySelector('.attachment-arrived');
     if (arrived) {
       arrived.dataset.bytes = items.find(it => String(it.id) === arrived.dataset.attReady)?.size || 0;
-      window.hubSakuga?.feedback?.(arrived, 'attachment');
+      window.hubStyleFx?.feedback?.(arrived, 'attachment');
     }
     stripEl.querySelectorAll('[data-att-progress]').forEach(meter => {
       const entry = items.find(item => item.id === Number(meter.dataset.attProgress));
@@ -248,6 +249,32 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
         items.push({ id: ++seq, name, ext, isDir, path: p, thumbUrl: pathThumbnail?.(p) });
       }
       paint();
+    },
+    // An upload belongs to the draft that started it, even after its view is gone.
+    mount(el, notify) {
+      if (stripEl && stripEl !== el) {
+        stripEl.replaceChildren();
+        stripEl.hidden = true;
+        for (const item of items) if (item.thumbUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(item.thumbUrl);
+          item.thumbUrl = '';
+        }
+      }
+      stripEl = el;
+      onChange = notify;
+      if (el) paint();
+    },
+    readyToSend() {
+      if (items.some(item => item.failed)) {
+        toast(failedAttachmentHint, 5000, 'danger');
+        const button = stripEl?.querySelector('.att-failed button');
+        button?.scrollIntoView({block:'nearest',inline:'nearest'});
+        button?.focus({preventScroll:true});
+        return false;
+      }
+      if (!items.some(item => item.loading)) return true;
+      toast('첨부 파일을 준비하는 중입니다…');
+      return false;
     },
     hasItems: () => items.length > 0,
     isLoading: () => items.some((x) => x.loading),
@@ -525,7 +552,7 @@ const ART_ICON = {
 const artUrl = (sid, p, termId = '') => hubAuthUrl(`/api/artifact-file?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}&path=${encodeURIComponent(p)}`);
 window.artUrl = artUrl;
 const rRawUrl = (slug, rel) => hubAuthUrl(`/api/research/raw?slug=${encodeURIComponent(slug)}&path=${encodeURIComponent(rel)}`);
-const fmtSize = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)}GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+const fmtSize = (n) => !Number.isFinite(Number(n)) || n == null ? '—' : (n > 1e9 ? `${(n / 1e9).toFixed(1)}GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 // wrap Windows / git-bash paths with a viewable extension (already HTML-escaped text) as compact clickable file chips
 function linkPaths(html) {
   const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx?|xlsx?|pptx?|hwpx?|mmd|mermaid|mp3|wav|m4a|ogg|gltf|stl|tsv|jsonl|xml|ipynb|sqlite3?|db|zip|epub|ods';
@@ -725,9 +752,34 @@ function currentSessionId() {
   return null;
 }
 
+function artifactTermTarget(term) {
+  return {kind:'term', id:String(term.id), startedAt:term.startedAt, sessionId:term.sessionId || undefined};
+}
+
+function artifactTermFor(target) {
+  if (target?.kind !== 'term' || !target.startedAt) return;
+  return state.terms.find(t => t.exited === null && !t.restoring && String(t.id) === String(target.id)
+    && t.startedAt === target.startedAt && (!target.sessionId || t.sessionId === target.sessionId));
+}
+
+function artifactTargetChanged() {
+  return Object.assign(new Error('세션 상태가 변경되었습니다. 보낼 세션을 확인해 주세요.'),{code:'SESSION_CHANGED',delivery:'not-sent'});
+}
+
 function artifactChatTarget() {
   const { kind, id } = state.sel;
+  if (kind === 'term') {
+    const term = state.terms.find(t => String(t.id) === String(id));
+    if (term) return artifactTermTarget(term);
+  }
   return id != null && ['term', 'recent', 'console'].includes(kind) ? { kind, id } : null;
+}
+
+function artifactReviewTarget(target) {
+  if (target?.kind !== 'recent') return target;
+  const matches = state.terms.filter(t => t.exited === null && t.sessionId === target.id);
+  if (!matches.length) return target;
+  return matches.length === 1 ? artifactTermTarget(matches[0]) : null;
 }
 
 function askArtifactQuestion(items, target = artifactChatTarget()) {
@@ -759,32 +811,12 @@ async function inferChatArtifacts(text, { chatHost, sid, termId } = {}) {
   return chatResultArtifacts(output, '', items).map(item => item.path);
 }
 
-async function loadChatArtifactItems(sid, termId) {
+async function loadChatArtifactItems(sid, termId, signal = AbortSignal.timeout(1800)) {
   const { items = [] } = await api(`/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}`, {
     requireOk: true,
-    signal: AbortSignal.timeout(1800),
+    signal,
   });
   return items;
-}
-
-function matchChatArtifacts(output, items) {
-  const normalize = value => String(value || '').replace(/\\/g, '/').toLowerCase();
-  const text = normalize(output);
-  const mentions = (value, basename) => {
-    const name = normalize(value);
-    if (!name) return false;
-    const index = text.indexOf(name);
-    if (index < 0 || (basename && /[\p{L}\p{N}_.\/\-]/u.test(text[index - 1] || ''))) return false;
-    return !/^(?:[a-z0-9_/\-]|\.[a-z0-9])/i.test(text.slice(index + name.length));
-  };
-  const names = new Map();
-  for (const { name } of items) {
-    if (!name) continue;
-    const key = normalize(name);
-    names.set(key, (names.get(key) || 0) + 1);
-  }
-  return items.filter(item => item.path && (mentions(item.path, false)
-    || (names.get(normalize(item.name)) === 1 && mentions(item.name, true))));
 }
 
 const chatCodeFile = /\.(?:[cm]?[jt]sx?|css|[sa]css|sass|less|vue|svelte|py[wi]?|rb|php|java|kt[s]?|swift|go|rs|c|cc|cpp|cxx|h|hh|hpp|cs|csproj|sln|dart|lua|scala|sql|sh|bash|zsh|ps1|bat|cmd|toml|ini|ya?ml)$/i;
@@ -795,17 +827,30 @@ function isChatImplementationPath(file) {
     || /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig(?:\.[^/]+)?\.json|composer\.json|(?:pnpm-lock|yarn)\.(?:yaml|lock))$/i.test(path);
 }
 
-function chatResultArtifacts(output, request, items) {
-  // Match links against session files only. A link label is not a file type.
+const normalizeChatFile = value => String(value || '').replace(/\\/g, '/').toLowerCase();
+
+// Deduplicate once per response. A bare name is safe only if one session file owns it.
+function indexChatArtifacts(items) {
   const unique = new Map();
   for (const item of items) {
     if (!item.path) continue;
-    const key = pathKey(item.path);
-    if (!unique.has(key) || item.source === 'pinned') unique.set(key,item);
+    const path = normalizeChatFile(item.path);
+    if (!unique.has(path) || item.source === 'pinned') unique.set(path, item);
   }
-  items = [...unique.values()];
+  const names = new Map();
+  const files = [];
+  for (const [path, item] of unique) {
+    const name = normalizeChatFile(item.name);
+    names.set(name, (names.get(name) || 0) + 1);
+    files.push({ item, path, name });
+  }
+  for (const file of files) file.uniqueName = names.get(file.name) === 1;
+  return files;
+}
+
+function chatResultEvidence(output, request) {
   const links = [];
-  for (const m of output.matchAll(/\[([^\]\r\n]*)\]\(\s*<?((?:[^()<>\r\n]|\([^()\r\n]*\))+)>?\)/g)) {
+  if (output.includes('](')) for (const m of output.matchAll(/\[([^\]\r\n]*)\]\(\s*<?((?:[^()<>\r\n]|\([^()\r\n]*\))+)>?\)/g)) {
     const label = m[1].trim().replace(/^`|`$/g,'');
     let dest = m[2].replace(/^file:\/\/\//i, '').replace(/[?#].*$/, '');
     if (/^[a-z]+:\/\//i.test(dest)) continue;
@@ -813,32 +858,54 @@ function chatResultArtifacts(output, request, items) {
     if (pathKey(label) === pathKey(dest) || /^(?:경로|위치|참고|path|location)$/i.test(label)) continue;
     links.push(dest.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase());
   }
-  const linked = new Set();
-  for (const dest of links) {
-    if (!dest) continue;
-    const files = items.filter(it => {
-      const file = it.path?.replace(/\\/g, '/').toLowerCase();
-      return file === dest || file?.endsWith('/' + dest);
-    });
-    if (files.length === 1 && (files[0].source === 'pinned' || !chatCodeFile.test(files[0].path))) linked.add(files[0]);
-  }
   // A session file can be an input or an old build. Require delivery evidence in this answer.
   const delivery = /(?:산출물|결과물|내보낸|내보냈|다운로드|만들었|만들어\s*두|생성(?:했|된|한|\s*결과|\s*완료)|저장(?:했|된|한|\s*완료)|작성(?:했|된|한|\s*완료)|첨부했|\b(?:deliverable|artifact|exported|download|saved|created|generated|attached)\b)/i;
   const lines = String(output).split('\n').filter(line => {
-    const prose = line.replace(/`[^`]*`|(?:[a-z]:|file:)\S+|\S+\.\w+\b/gi, ' ');
+    // Try a filename only at a token boundary, not at every byte of a long log line.
+    const prose = line.replace(/`[^`]*`|(?:[a-z]:|file:)\S+|(?<![^\s`])\S+\.\w+\b/gi, ' ');
     return delivery.test(prose) && !/(?:경로만|생성하지|저장하지|실패|not (?:created|saved))/i.test(prose);
   });
-  const results = matchChatArtifacts(output, items).filter(item => {
-    if (item.source !== 'pinned' && isChatImplementationPath(item.path)) return false;
-    if (lines.some(line => matchChatArtifacts(line, [item]).length)) return true;
-    return /(?:완료했습니다|완성했습니다|\bcompleted\b)/i.test(output)
-      && /(?:만들|작성|생성|내보내|저장|렌더링|\b(?:create|generate|export|save|render)\b)/i.test(request)
-      && matchChatArtifacts(request, [item]).length > 0;
-  });
-  return [...new Set([...linked, ...results])];
+  const completed = /(?:완료했습니다|완성했습니다|\bcompleted\b)/i.test(output)
+    && /(?:만들|작성|생성|내보내|저장|렌더링|\b(?:create|generate|export|save|render)\b)/i.test(request);
+  if (!links.length && !lines.length && !completed) return null;
+  return { links, lines: lines.map(normalizeChatFile), output: normalizeChatFile(output),
+    request: completed ? normalizeChatFile(request) : '' };
 }
 
-async function showChatArtifactPreviews(rows, sid, termId, scroller) {
+function mentionsChatFile(text, name, basename = false) {
+  if (!name) return false;
+  const index = text.indexOf(name);
+  if (index < 0 || (basename && /[\p{L}\p{N}_.\/\-]/u.test(text[index - 1] || ''))) return false;
+  return !/^(?:[a-z0-9_/\-]|\.[a-z0-9])/i.test(text.slice(index + name.length));
+}
+
+function matchChatArtifacts(evidence, files) {
+  if (!evidence) return [];
+  const { links, lines, output, request } = evidence;
+  const results = new Set();
+  for (const dest of links) {
+    if (!dest) continue;
+    const matches = files.filter(file => file.path === dest || file.path.endsWith('/' + dest));
+    if (matches.length !== 1) continue;
+    const { item } = matches[0];
+    if (item.source === 'pinned' || !chatCodeFile.test(item.path)) results.add(item);
+  }
+  if (lines.length || request) {
+    for (const { item, path, name, uniqueName } of files) {
+      if (!mentionsChatFile(output, path) && !(uniqueName && mentionsChatFile(output, name, true))) continue;
+      if (item.source !== 'pinned' && isChatImplementationPath(item.path)) continue;
+      const mentions = text => mentionsChatFile(text, path) || mentionsChatFile(text, name, true);
+      if (lines.some(mentions) || (request && mentions(request))) results.add(item);
+    }
+  }
+  return [...results];
+}
+
+function chatResultArtifacts(output, request, items) {
+  return matchChatArtifacts(chatResultEvidence(output, request), indexChatArtifacts(items));
+}
+
+async function showChatArtifactPreviews(rows, sid, termId, scroller, readItems = () => loadChatArtifactItems(sid, termId)) {
   if (!rows.length || (!sid && !termId)) return;
   // Restore existing cards before the transcript render finishes calculating its scroll position.
   const scope = `${sid || ''}:${termId || ''}`;
@@ -851,14 +918,21 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
     } else row.previous = null;
   }
   const current = Symbol();
-  for (const row of rows) if (row.bubble) row.bubble._previewRequest = current;
-  const items = await loadChatArtifactItems(sid, termId).catch(() => null);
-  if (!items) return;
-  const stick = scroller?.isConnected && ChatFeed.atEnd(scroller) && !scroller._editingPrompt?.();
-  let layoutChanged = false;
+  const evidence = new Map();
+  for (const { bubble, output, request } of rows) {
+    if (!bubble?.isConnected) continue;
+    bubble._previewRequest = current;
+    const hint = chatResultEvidence(output, request);
+    if (hint) evidence.set(bubble, hint);
+  }
+  // Plain source references need neither a file listing nor card layout.
+  const items = evidence.size ? await readItems().catch(() => null) : [];
+  if (!items || !rows.some(({ bubble }) => bubble?.isConnected && bubble._previewRequest === current)) return;
+  const files = indexChatArtifacts(items);
+  const changes = [];
   for (const { bubble, output, observation, outcome, latest, request, verification, previous } of rows) {
     if (!bubble?.isConnected || bubble._previewRequest !== current) continue;
-    const matches = chatResultArtifacts(output, request, items);
+    const matches = matchChatArtifacts(evidence.get(bubble), files);
     if (observation && !matches.some(item => item.path === observation.item.path)) matches.unshift(observation.item);
     bubble._chatArtifactPaths = [...new Set(matches.map(item => item.path))];
     const visible = matches.filter(item => item.path !== observation?.item.path || !observation.thumbnail);
@@ -884,20 +958,23 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller) {
         : null;
       group.append(createChatArtifactCard(sid, item, url, { termId, autoOpen, count, publish }));
     }
-    const anchor = outcome || bubble;
-    const scrollerTop = scroller?.isConnected ? scroller.getBoundingClientRect().top : 0;
-    const aboveViewport = !stick && scroller?.isConnected && (previous || anchor).getBoundingClientRect().bottom <= scrollerTop + 2;
-    const hBefore = aboveViewport ? scroller.scrollHeight : 0;
-    if (!visible.length) previous.remove();
+    changes.push({ anchor: outcome || bubble, previous, group: visible.length ? group : null });
+  }
+  if (!changes.length) return;
+
+  // Keep the visible message still. Never read layout between card changes.
+  const host = scroller?.isConnected && scroller.querySelector('#chatMsgsHost');
+  const stick = host && ChatFeed.atEnd(scroller) && !scroller._editingPrompt?.();
+  const reading = host && !stick && ChatFeed.anchor(scroller, host);
+  // The live answer can occupy the whole viewport, below the last transcript row.
+  const gap = host && !stick && !reading ? scroller.scrollHeight - scroller.scrollTop : 0;
+  for (const { anchor, previous, group } of changes) {
+    if (!group) previous.remove();
     else if (previous) previous.replaceWith(group);
     else anchor.after(group);
-    if (aboveViewport) {
-      const dh = scroller.scrollHeight - hBefore;
-      if (dh) scroller.scrollTop += dh;
-    }
-    layoutChanged = true;
   }
-  if (layoutChanged && stick) scroller.scrollTop = scroller.scrollHeight;
+  if (reading) ChatFeed.restore(scroller, host, reading, scroller.scrollTop);
+  else if (host) scroller.scrollTop = scroller.scrollHeight - gap;
 }
 
 function onHubFileHost() {
@@ -1040,7 +1117,7 @@ function createChatArtifactCard(sid, item, url, { termId = '', autoOpen = false,
       itemUrl: url,
       target,
       onPreview: () => openArtifact(sid, item, url, target),
-    }));
+    }), document.body, card);
   });
   const content = card.querySelector('.chat-result-content');
   let loaded = false;
@@ -1108,10 +1185,9 @@ async function readChatArtifactSnippet(url) {
   return snippet + (lines.length > 5 || size >= 2048 ? '\n…' : '');
 }
 
-function currentReviewTerminal() {
-  const sid = currentSessionId();
-  return state.terms.find(t => t.exited === null && (state.sel.kind === 'term'
-    ? String(t.id) === String(state.sel.id) : sid && t.sessionId === sid));
+function artifactRecipients() {
+  return state.terms.filter(t => t.exited === null && !t.restoring && t.startedAt)
+    .map(t => ({...artifactTermTarget(t),label:termLabel(t),agent:t.agent}));
 }
 
 // research outputs are listed relative to the project folder
@@ -1120,37 +1196,51 @@ const rAbs = (dir, rel) => `${String(dir || '').replace(/[\\/]+$/, '')}\\${Strin
 // A PC file (session output, research output) → a running dashboard terminal: the path goes into its
 // input (with a message: sent). Sessions open the path themselves — nothing is copied.
 function sendPathDialog(abs, { message = '', attachment = '', onSent, sendReview, ...drawerOptions } = {}) {
-  const targets = state.terms.filter((t) => t.exited === null).map((t) => ({ id: t.id, label: termLabel(t) }));
-  const active = currentReviewTerminal();
-  const cur = active ? String(active.id) : null;
+  const targets = artifactRecipients();
+  const active = artifactReviewTarget(artifactChatTarget());
+  const cur = active?.kind === 'term' && artifactTermFor(active) ? active.id : targets.length === 1 ? targets[0].id : '';
   const body = `
     <div class="mono" style="word-break:break-all">${esc(abs)}</div>
-    <label>보낼 세션<br>${targets.length ? `<select id="spT" style="width:100%">${targets.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === cur ? 'selected' : ''}>t:${esc(t.id)} ${esc(t.label)}</option>`).join('')}</select>` : '<div class="empty">열려 있는 대시보드 터미널이 없습니다</div>'}</label>
-    <label>함께 보낼 말 (비우면 경로만 입력칸에 넣고 전송하지 않음)<br><textarea id="spM" rows="3" style="width:100%" placeholder="예: 이 결과 보고 다음 실험 계획 세워줘"></textarea></label>`;
+    <label>보낼 세션<br>${targets.length ? `<select id="spT" style="width:100%">${cur ? '' : '<option value="">보낼 세션 선택</option>'}${targets.map((t) => `<option value="${esc(t.id)}" ${String(t.id) === cur ? 'selected' : ''}>t:${esc(t.id)} ${esc(t.label)}</option>`).join('')}</select>` : '<div class="empty">열려 있는 대시보드 터미널이 없습니다</div>'}</label>
+    <label>함께 보낼 말 (비우면 경로만 입력칸에 넣고 전송하지 않음)<br><textarea id="spM" rows="3" style="width:100%" placeholder="예: 이 결과 보고 다음 실험 계획 세워줘"></textarea></label><div id="spStatus" role="status"></div>`;
   const d = openDrawer({ title: '세션에 보내기', bodyHTML: body, footerHTML: `<button data-drw-close>취소</button><button class="primary" id="spOk" ${targets.length ? '' : 'disabled'}>보내기</button>`, width: 440, ...drawerOptions });
-  $('#spM', d).value = message;
-  let uncertain = false;
-  $('#spOk', d).onclick = async () => {
-    if (uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
-    const button = $('#spOk', d);
-    button.disabled = true;
-    const msg = $('#spM', d).value.trim();
+  const input = $('#spM', d), picker = $('#spT', d), button = $('#spOk', d), status = $('#spStatus', d);
+  input.value = message;
+  let uncertain = false, busy = false;
+  const sync = () => {
+    button.disabled = busy || !picker?.value;
+    button.textContent = busy ? '전달 중…' : input.value.trim() ? '보내기' : '경로 넣기';
+    input.readOnly = busy;
+    if (picker) picker.disabled = busy;
+  };
+  input.oninput = sync;
+  if (picker) picker.onchange = () => { status.textContent = ''; sync(); };
+  sync();
+  button.onclick = async () => {
+    if (busy || button.disabled) return;
+    const target = targets.find(t => t.id === picker.value);
+    const msg = input.value.trim();
     const text = [msg, quotePath(abs), attachment ? quotePath(attachment) : ''].filter(Boolean).join('\n') + (msg ? '' : ' ');
+    busy = true;
+    sync();
+    let result;
     try {
-      const id = $('#spT', d).value;
-      if (sendReview && msg) await sendReview(id, text);
-      else {
-        const r = await api('/api/term/send', { method: 'POST', body: { id, text, submit: !!msg } });
-        if (!r.ok) throw Object.assign(new Error(r.error || '터미널 입력을 확인하지 못했습니다.'), { delivery: r.delivery });
-      }
-      d.close();
-      await onSent?.();
-      toast(msg ? '세션에 보냈습니다' : '경로를 세션 입력칸에 넣었습니다');
+      if (uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+      if (!button.isConnected) return;
+      status.textContent = '';
+      result = sendReview && msg ? await sendReview(target,text) : await sendArtifactReviewToTerm(target,text,!!msg);
     } catch (error) {
       uncertain = error.delivery !== 'not-sent';
-      toast(uncertain ? `전달 여부 확인 필요 · ${error.message}` : error.message, 6000, 'danger');
-      button.disabled = false;
+      status.textContent = uncertain ? `전달 여부 확인 필요 · ${error.message}` : error.message;
+      if (!button.isConnected) toast(status.textContent,6000,'danger');
+      return;
+    } finally {
+      busy = false;
+      sync();
     }
+    d.close();
+    toast(result?.queued ? '전송 대기열에 추가했습니다.' : msg ? '세션에 보냈습니다' : '경로를 세션 입력칸에 넣었습니다');
+    try { await onSent?.(); } catch (error) { toast(error.message,4000,'danger'); }
   };
 }
 
@@ -1305,7 +1395,7 @@ window.addEventListener('message', e => {
     clientY: rect.top + y * rect.height / frame.offsetHeight,
   }));
 });
-function openArtifactContextMenu(x, y, entries, host = document.body) {
+function openArtifactContextMenu(x, y, entries, host = document.body, origin = null) {
   closeArtifactContextMenu();
   const menu = document.createElement('div');
   menu.className = 'art-ctx-menu';
@@ -1323,11 +1413,19 @@ function openArtifactContextMenu(x, y, entries, host = document.body) {
   const onKeyDown = (e) => {
     const btns = [...menu.querySelectorAll('.art-ctx-item')];
     const cur = btns.indexOf(document.activeElement);
-    if (e.key === 'Escape') { e.preventDefault(); closeArtifactContextMenu(); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeArtifactContextMenu();
+      if (origin?.isConnected) origin.focus?.({preventScroll:true});
+    }
     else if (e.key === 'ArrowDown') { e.preventDefault(); btns[(cur + 1) % btns.length]?.focus(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); btns[(cur - 1 + btns.length) % btns.length]?.focus(); }
   };
-  const onScroll = () => closeArtifactContextMenu();
+  const onScroll = event => {
+    const source = event.target;
+    if (source === window || source === document || !origin?.isConnected || source.contains?.(origin)) closeArtifactContextMenu();
+  };
   document.addEventListener('pointerdown', onPointerDown, true);
   document.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('scroll', onScroll, true);
@@ -1348,7 +1446,7 @@ function openArtifactContextMenu(x, y, entries, host = document.body) {
       window.removeEventListener('resize', onScroll);
     },
   };
-  menu.querySelector('.art-ctx-item')?.focus();
+  menu.querySelector('.art-ctx-item')?.focus({preventScroll:true});
 }
 async function canLeaveArtifact(dialog) {
   return !dialog?.querySelector('iframe[data-office][data-unsaved]') ||
@@ -1510,7 +1608,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
       const cancel = $('[data-art-cancel]',host);
       selectResults.onclick = () => {
         selecting = true; syncSelection(); cancel.focus();
-        window.hubSakuga?.reveal?.($('[data-select-bar]',host),':scope > *');
+        window.hubStyleFx?.reveal?.($('[data-select-bar]',host),':scope > *');
       };
       cancel.onclick = () => { selecting = false; selected.clear(); syncSelection(); selectResults.focus(); };
       askSelected.onclick = () => {
@@ -1523,7 +1621,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
       selectAll.onclick = () => {
         host.querySelectorAll('[data-ai]:not([hidden])').forEach(row => selected.add(items[Number(row.dataset.ai)].path));
         syncSelection();
-        window.hubSakuga?.feedback?.($('[data-art-count]',host),'count');
+        window.hubStyleFx?.feedback?.($('[data-art-count]',host),'count');
       };
       host.querySelectorAll('[data-art-choose]').forEach((box) => {
         box.onchange = () => {
@@ -1531,7 +1629,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
           if (box.checked) selected.add(file);
           else selected.delete(file);
           syncSelection();
-          window.hubSakuga?.feedback?.($('[data-art-count]',host),'count');
+          window.hubStyleFx?.feedback?.($('[data-art-count]',host),'count');
         };
       });
       syncSelection();
@@ -1556,7 +1654,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
     };
     $('.session-artifacts', host).insertAdjacentHTML('beforeend', '<p id="artNoMatch" class="empty" hidden>일치하는 파일이 없습니다</p>');
     $('#artSearch', host).oninput = (e) => { query = e.target.value; filterRows();
-      if (!e.isComposing) window.hubSakuga?.reveal?.($('.session-artifacts',host),'[data-ai]:not([hidden])',0,140); };
+      if (!e.isComposing) window.hubStyleFx?.reveal?.($('.session-artifacts',host),'[data-ai]:not([hidden])',0,140); };
     $('#artGroupBtn', host).onclick = (e) => {
       artGroup = artGroup === 'folder' ? 'time' : 'folder';
       try { localStorage.setItem('ccd.artGroup', artGroup); } catch {}
@@ -1568,14 +1666,14 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
       optionsOpen = !optionsOpen;
       e.currentTarget.setAttribute('aria-expanded',String(optionsOpen));
       $('#artOptionsBar', host).hidden = !optionsOpen;
-      if (optionsOpen) window.hubSakuga?.reveal?.($('#artOptionsBar',host),':scope > *');
+      if (optionsOpen) window.hubStyleFx?.reveal?.($('#artOptionsBar',host),':scope > *');
     };
     $('#artPinned', host).onchange = e => { pinnedOnly = e.target.checked; paint(false,true); };
     $('[data-art-refresh]',host).onclick = () => paint(true);
     filterRows();
     const results = $('.session-artifacts',host);
     results.scrollTop = top;
-    if (fresh || transition) window.hubSakuga?.reveal?.(results,'[data-ai]:not([hidden])',showCards ? 1 : -1);
+    if (fresh || transition) window.hubStyleFx?.reveal?.(results,'[data-ai]:not([hidden])',showCards ? 1 : -1);
     if (active?.id) document.getElementById(active.id)?.focus({preventScroll:true});
     if (active?.dataset.artScope) $('[data-art-scope][aria-selected=true]',host)?.focus();
     host.querySelectorAll('[data-art-scope]').forEach((b) => (b.onclick = () => { artShowAll = b.dataset.artScope === 'all'; paint(false,true); }));
@@ -1612,7 +1710,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
           onPreview: () => openArtifact(sid, item, itemUrl, target),
           onHide: () => hideArtifactItem(item),
           refresh: () => paint(true),
-        }));
+        }), document.body, el);
       };
     });
   };
@@ -1852,6 +1950,7 @@ function renderArtifactUnavailable(body, { badgeClass = 'warn', badgeText, title
 const AV_DRAG_HINT = '끌어서 바탕화면·다른 프로그램·다른 채팅에 놓을 수 있습니다';
 async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? artifactChatTarget() : null, edit = false) {
   const reviewable = canReviewArtifactArea(it);
+  const reviewSource = target || (reviewable && artifactChatTarget());
   const diagramId = it.kind === 'html' && /[\\/]floorplan-diagrams[\\/]([0-9a-f-]{36})[\\/]architecture\.html$/i.exec(it.path)?.[1];
   const filePath = it.abs || it.path || '';
   let termId = '';
@@ -1900,7 +1999,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   const more = $('[data-av-more]',d), extra = $('#avExtra',d);
   more.onclick = () => {
     extra.hidden = !extra.hidden;
-    if (!extra.hidden) window.hubSakuga?.reveal?.(extra,':scope > *');
+    if (!extra.hidden) window.hubStyleFx?.reveal?.(extra,':scope > *');
     more.setAttribute('aria-expanded',String(!extra.hidden));
   };
   d.addEventListener('cancel', e => {
@@ -1928,7 +2027,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
   box.oncontextmenu = (e) => {
     if (e.target.closest('input, textarea, select')) return;
     e.preventDefault();
-    openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target, dialog: d }), d);
+    openArtifactContextMenu(e.clientX, e.clientY, buildArtifactContextEntries(it, { sid, termId, itemUrl: url, target, dialog: d }), d, e.target);
   };
   d.onclick = async (e) => {
     if ((e.target === d || e.target.closest('#avClose,#avConvert,[data-av-ask]')) && !await canLeaveArtifact(d)) return;
@@ -1960,7 +2059,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
     }
   };
   d.showModal();
-  window.hubSakuga?.reveal?.(box,'.avhead,.av-primary,#avBody',1);
+  window.hubStyleFx?.reveal?.(box,'.avhead,.av-primary,#avBody',1);
   if (edit && it.ext === 'pdf' && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
   if (/^(csv|tsv|xlsx|docx|pptx|hwpx?|mmd|mermaid|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i.test(it.ext) && window.openOfficeSheet) return window.openOfficeSheet(body,url,it);
   if (it.kind === 'video') body.innerHTML = `<video controls autoplay playsinline src="${url}" style="max-width:100%;max-height:72vh;background:#000"></video>`;
@@ -2040,7 +2139,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       detail: onHubFileHost() ? '허브 PC에서 원본을 확인하세요.' : '다운로드한 뒤 기기에서 확인하세요.',
     });
   }
-  if (reviewable) bindArtifactReview(d, body, url, it);
+  if (reviewable) bindArtifactReview(d, body, url, it, reviewSource);
   $('[data-av-review-history]', d)?.addEventListener('click', () => openArtifactReviews(url, it, target, () => $('[data-av-review]',d).click()));
   if (diagramId) bindFloorplanDiagramSource(d, diagramId);
 }
@@ -2515,7 +2614,8 @@ function startArtifactRegionReview({ initial: media, slot, item, isActive, onSub
   return dispose;
 }
 
-function bindArtifactReview(dialog, body, url, item) {
+function bindArtifactReview(dialog, body, url, item, current) {
+  const target = artifactReviewTarget(current);
   const slot = $('[data-av-review-slot]', dialog);
   const trigger = $('[data-av-review]', dialog);
   const refreshButton = $('[data-av-refresh]', dialog);
@@ -2530,16 +2630,16 @@ function bindArtifactReview(dialog, body, url, item) {
   let active = false, revision = '', watching = false, refreshTimer, disposeReview, uncertain = false;
   const file = quotePath(item.abs || item.path);
   const sendReview = async (message, attachment, onSent, regions, comment, hasOtherRegions = false) => {
-    const term = currentReviewTerminal();
+    const term = artifactTermFor(target);
+    if (target?.kind === 'term' && !term) throw artifactTargetChanged();
     if (term?.agent) {
       if (uncertain && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
       const text = [message, file, attachment ? quotePath(attachment) : ''].filter(Boolean).join('\n');
+      let result;
       try {
-        const target = { kind: 'term', id: term.id };
-        const send = message => sendWithRegionCheck(initial, item, regions, target, message,
-          () => sendArtifactReviewToTerm(term.id, message), comment);
-        if (comment !== undefined) await sendTrackedArtifactReview(url, target, text, comment, send);
-        else await send(text);
+        const send = message => sendWithRegionCheck(initial, item, regions, current, message,
+          () => sendArtifactReviewToTerm(target, message), comment);
+        result = comment !== undefined ? await sendTrackedArtifactReview(url, target, text, comment, send) : await send(text);
       } catch (error) {
         if (comment !== undefined) throw error;
         uncertain = error.delivery !== 'not-sent';
@@ -2547,25 +2647,24 @@ function bindArtifactReview(dialog, body, url, item) {
       }
       uncertain = false;
       await onSent();
-      toast('세션에 보냈습니다');
+      toast(result?.queued ? '전송 대기열에 추가했습니다.' : '세션에 보냈습니다');
       return;
     }
-    const current = artifactChatTarget();
-    if (comment !== undefined && current?.kind === 'recent') {
+    if (comment !== undefined && target?.kind === 'recent') {
       await sendTrackedArtifactReview(url, current, `${message}\n${file}`, comment,
         text => sendAreaReviewInChat(text, current));
       await onSent();
       return;
     }
-    if (comment === undefined && !hasOtherRegions && typeof stageReviewInChat === 'function' && stageReviewInChat(`${message}\n${file}`, attachment)) {
+    if (comment === undefined && !hasOtherRegions && typeof stageReviewInChat === 'function' && stageReviewInChat(`${message}\n${file}`, attachment, current)) {
       dialog.close();
       return;
     }
     const box = $('.aview', dialog);
     sendPathDialog(item.abs || item.path, {
       parent: dialog, focus: true, attachment, message, onSent,
-      sendReview: comment === undefined ? undefined : (id, text) => sendTrackedArtifactReview(url,
-        { kind: 'term', id }, text, comment, prompt => sendArtifactReviewToTerm(id, prompt)),
+      sendReview: comment === undefined ? undefined : (target, text) => sendTrackedArtifactReview(url,
+        target, text, comment, prompt => sendArtifactReviewToTerm(target, prompt)),
       onClose: () => { box.inert = false; ($('textarea', slot) || capture || trigger).focus(); },
     });
     box.inert = true;

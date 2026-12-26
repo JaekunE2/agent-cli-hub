@@ -52,4 +52,19 @@ function summarizeSessionTokens(agent, tokens) {
   };
 }
 
-module.exports = { summarizeSessionTokens, formatTokCount, RATES_PER_M };
+// Project rollups already deduplicate session ids. Never add parent and child scopes together.
+function projectEstimate(scope){
+  let usd=0,covered=0;
+  for(const [agent,t] of Object.entries(scope?.byAgent||{})){
+    if(!Object.hasOwn(RATES_PER_M,agent)||agent==='default')continue;
+    for(const [k,rate] of Object.entries(RATES_PER_M[agent])){
+      const n=Number(t[k]);
+      if(!(n>0&&Number.isFinite(n)))continue;
+      usd+=n*rate/1e6;
+      covered+=n;
+    }
+  }
+  const missing=Math.max(0,(scope?.total?.total||0)-covered);
+  return {...(covered && {estimateUsd:+usd.toFixed(6)}),...(missing && {unpricedTokens:missing})};
+}
+module.exports = { summarizeSessionTokens, formatTokCount, RATES_PER_M, projectEstimate };

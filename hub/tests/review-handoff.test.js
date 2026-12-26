@@ -46,6 +46,7 @@ test('area review retains both versions, waits for its reply, and links a follow
   messages.push({ role: 'user', text: 'Review-ID: ' + review.id }, { role: 'assistant', text: 'Updated.' });
   assert.equal((await call()).items[0].state, 'ready');
   assert.equal((await call({ operation: 'complete' }, review.id)).review.state, 'done');
+  assert.equal((await call({ operation: 'sent' }, review.id)).review.state, 'done');
   handle = createArtifactReviews(root, deps);
   fs.writeFileSync(file, '<h1>Changed again</h1>');
   assert.equal(await call(undefined, review.id, 'before'), '<h1>Before</h1>');

@@ -4,7 +4,7 @@ function scheduleRunBadge(run) {
     queued: '대기 중', starting: '시작 중', running: '실행 중', succeeded: '실행 완료',
     failed: '실패', skipped: '건너뜀', cancelled: '취소됨', interrupted: '중단됨',
   };
-  const status = run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요' : run.recheckAt
+  const status = run.reason==='PROJECT_PAUSED' ? '프로젝트 재개 대기' : run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요' : run.recheckAt
     ? '사용 중 · 자동 재확인' : labels[run.status] || run.status;
   const tone = { succeeded: 'ok', failed: 'danger', interrupted: 'danger', running: 'ok' }[run.status] || 'warn';
   return `<span class="schedule-badge ${tone}">${esc(status)}</span>`;

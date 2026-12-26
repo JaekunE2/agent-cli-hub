@@ -8,6 +8,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
+const { addAll, exclude, internal, checkedStaged, stagedNames } = require('./git-internal-paths');
 
 const MAX_CHECKPOINTS_PER_REPO = 30;
 const AUTO_DEDUPE_MS = 4000;
@@ -47,7 +48,8 @@ function assertSafeRelPath(topLevel, relPath) {
   if (full !== root && !full.startsWith(root + path.sep)) {
     throw new Error('저장소 밖의 경로는 수정할 수 없습니다.');
   }
-  return { clean, full };
+  if (full === root) throw Error('저장소 전체를 파일로 선택할 수 없습니다.');
+  return { clean:path.relative(root,full).split(path.sep).join('/'), full };
 }
 
 function createStore(dataDir) {
@@ -55,9 +57,13 @@ function createStore(dataDir) {
   function load() {
     try {
       const parsed = JSON.parse(fs.readFileSync(storePath, 'utf8'));
-      return parsed && typeof parsed === 'object' ? parsed : { repos: {} };
-    } catch {
-      return { repos: {} };
+      if (!parsed?.repos || typeof parsed.repos!=='object' || Array.isArray(parsed.repos) ||
+          !Object.values(parsed.repos).every(Array.isArray)) throw new SyntaxError();
+      return parsed;
+    } catch (err) {
+      if (err.code==='ENOENT') return {repos:{}};
+      if (err instanceof SyntaxError) throw new Error('체크포인트 목록을 읽지 못했습니다.');
+      throw err;
     }
   }
   function save(data) {
@@ -106,19 +112,17 @@ function createGitCheckpoints({ dataDir } = {}) {
         if (headSha) {
           await gitExec(root, ['read-tree', headSha], { env });
         }
-        await gitExec(root, ['add', '-A'], { env });
+        await gitExec(root, addAll, { env });
         const treeSha = (await gitExec(root, ['write-tree'], { env })).trim();
 
-        const statusRaw = await gitExec(root, ['status', '--porcelain=v1']).catch(() => '');
+        const statusRaw = await gitExec(root, ['status', '--porcelain=v1', '--', '.', exclude]).catch(() => '');
         const dirtyCount = statusRaw ? statusRaw.split(/\r?\n/).filter(Boolean).length : 0;
 
         // Deduplicate against latest checkpoint with identical treeSha + headSha when auto-capturing
-        const data = store.load();
-        data.repos ||= {};
-        const existing = Array.isArray(data.repos[key]) ? data.repos[key] : [];
-        if (dedupe && existing[0] && existing[0].treeSha === treeSha && existing[0].headSha === headSha) {
+        const latest = store.load().repos[key]?.[0];
+        if (dedupe && latest?.treeSha === treeSha && latest.headSha === headSha) {
           lastAutoAtByRepo.set(key, Date.now());
-          return { ok: true, skipped: true, reason: 'unchanged', checkpoint: existing[0] };
+          return { ok: true, skipped: true, reason: 'unchanged', checkpoint: latest };
         }
 
         const commitArgs = ['commit-tree', treeSha, ...(headSha ? ['-p', headSha] : []), '-m', `hub-checkpoint: ${label || source}`];
@@ -149,7 +153,9 @@ function createGitCheckpoints({ dataDir } = {}) {
           createdAt: Date.now(),
         };
 
-        const next = [record, ...existing];
+        // Other repositories share this file and may have finished during the Git commands.
+        const data = store.load();
+        const next = [record, ...(data.repos[key] || [])];
         const pruned = next.slice(MAX_CHECKPOINTS_PER_REPO);
         data.repos[key] = next.slice(0, MAX_CHECKPOINTS_PER_REPO);
         store.save(data);
@@ -189,40 +195,22 @@ function createGitCheckpoints({ dataDir } = {}) {
       throw new Error('체크포인트 스냅샷이 만료되었거나 찾을 수 없습니다.');
     });
 
-    // Always capture an automatic safety backup of current state before restoring
-    const backup = await createCheckpoint(root, { label: `복원 전 자동 백업 (${target.label})`, source: 'backup' });
+    checkedStaged(await gitExec(root, stagedNames));
+    const backup = await createCheckpoint(root, { label: `복원 전 자동 백업 (${target.label})`, source: 'backup', distinct:true });
+    await require('./git-restore-guard')(root, gitExec, backup.checkpoint.treeSha, target.treeSha);
+    const removed = (await gitExec(root, ['diff','--name-only','--no-renames','--diff-filter=D','-z',
+      backup.checkpoint.treeSha, target.treeSha, '--', '.', exclude])).split('\0').filter(Boolean);
 
-    // List files in the target checkpoint tree
-    const targetFilesRaw = await gitExec(root, ['ls-tree', '-r', '-z', '--name-only', target.treeSha]);
-    const targetFiles = new Set(targetFilesRaw.split('\0').filter(Boolean));
-
-    // List current tracked + untracked (non-ignored) files
-    const currentTrackedRaw = await gitExec(root, ['ls-files', '-z']).catch(() => '');
-    const currentUntrackedRaw = await gitExec(root, ['ls-files', '-z', '--others', '--exclude-standard']).catch(() => '');
-    const currentFiles = new Set([
-      ...currentTrackedRaw.split('\0').filter(Boolean),
-      ...currentUntrackedRaw.split('\0').filter(Boolean),
-    ]);
-
-    // Remove files that exist now (tracked or non-ignored untracked) but did NOT exist in target checkpoint
-    const removed = [];
-    for (const rel of currentFiles) {
-      if (targetFiles.has(rel)) continue;
-      const { full } = assertSafeRelPath(root, rel);
-      try {
-        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-          fs.unlinkSync(full);
-          removed.push(rel);
-        }
-      } catch {}
+    // Limit removal to files captured in the backup. Never reset the user's index.
+    const index = path.join(os.tmpdir(), 'ach-restore-' + crypto.randomUUID());
+    const env = { GIT_INDEX_FILE:index };
+    try {
+      await gitExec(root, ['read-tree', backup.checkpoint.treeSha], { env });
+      if (backup.checkpoint.treeSha !== target.treeSha)
+        await gitExec(root, ['restore', '--worktree', '--source=' + target.treeSha, '--', '.', exclude], { env });
+    } finally {
+      await fs.promises.unlink(index).catch(()=>{});
     }
-
-    // Restore all files from target tree into working tree (without moving HEAD branch)
-    if (targetFiles.size > 0) {
-      await gitExec(root, ['checkout', target.treeSha, '--', '.']);
-    }
-    // Reset index back to HEAD so staged view matches working diff cleanly
-    await gitExec(root, ['reset', '--mixed', 'HEAD']).catch(() => {});
 
     return {
       ok: true,
@@ -236,36 +224,49 @@ function createGitCheckpoints({ dataDir } = {}) {
   async function stageFile(cwd, relPath, { all = false } = {}) {
     const root = await resolveRepoRoot(cwd);
     if (all) {
-      await gitExec(root, ['add', '-A']);
+      await gitExec(root, addAll);
       return { ok: true, root, all: true };
     }
     const { clean } = assertSafeRelPath(root, relPath);
-    await gitExec(root, ['add', '--', clean]);
+    if (internal(clean)) throw Error('Hub 내부 작업 폴더는 스테이지할 수 없습니다.');
+    await gitExec(root, ['add', '--', ':(literal)' + clean, exclude]);
     return { ok: true, root, file: clean };
   }
 
   async function unstageFile(cwd, relPath) {
     const root = await resolveRepoRoot(cwd);
     const { clean } = assertSafeRelPath(root, relPath);
-    await gitExec(root, ['restore', '--staged', '--', clean]).catch(() => gitExec(root, ['reset', 'HEAD', '--', clean]));
+    const spec = ':(literal)' + clean;
+    await gitExec(root, ['restore', '--staged', '--', spec]).catch(() => gitExec(root, ['reset', 'HEAD', '--', spec]));
     return { ok: true, root, file: clean };
   }
 
   async function revertFile(cwd, relPath, { untracked = false } = {}) {
     const root = await resolveRepoRoot(cwd);
     const { clean, full } = assertSafeRelPath(root, relPath);
-    // Create a safety backup checkpoint before discarding any file change
-    const backup = await createCheckpoint(root, { label: `파일 되돌리기 전 백업 (${path.basename(clean)})`, source: 'backup' });
+    if (internal(clean)) throw Error('Hub 내부 작업 폴더는 되돌릴 수 없습니다.');
+    const spec = ':(literal)' + clean;
+    const stat = await fs.promises.lstat(full).catch(err=>{ if (err.code !== 'ENOENT') throw err; });
+    if (stat && !stat.isFile()) throw Error('일반 파일 하나만 선택하세요.');
     if (untracked) {
-      if (fs.existsSync(full)) {
-        const st = fs.lstatSync(full);
-        if (st.isDirectory()) fs.rmSync(full, { recursive: true, force: true });
-        else fs.unlinkSync(full);
-      }
-      return { ok: true, root, file: clean, untracked: true, backup: backup.checkpoint || null };
+      const others = await gitExec(root, ['ls-files','-z','--others','--exclude-standard','--',spec]);
+      if (others !== clean+'\0') throw Error('추적하지 않는 파일인지 다시 확인하세요.');
+    } else if ((await gitExec(root, ['ls-tree','-z','--name-only','HEAD','--',spec])) !== clean+'\0'
+        || (await gitExec(root, ['cat-file','-t','HEAD:'+clean])).trim() !== 'blob') {
+      throw Error('현재 커밋에 있는 파일 하나만 선택하세요.');
     }
-    await gitExec(root, ['checkout', 'HEAD', '--', clean]);
-    return { ok: true, root, file: clean, untracked: false, backup: backup.checkpoint || null };
+    const backup = await createCheckpoint(root, { label: `파일 되돌리기 전 백업 (${path.basename(clean)})`, source: 'backup', distinct:true });
+    if (untracked) {
+      const oid = await gitExec(root, ['rev-parse','--verify',backup.checkpoint.treeSha+':'+clean]);
+      if (oid !== await gitExec(root, ['hash-object','--',clean])) throw Error('백업 후 파일이 변경되었습니다.');
+      await fs.promises.unlink(full);
+    } else {
+      const state = await gitExec(root, ['status','--porcelain=v1','-z','--no-renames','--',spec]);
+      if (state && state[0] !== ' ' && state[1] !== ' ')
+        throw Error('스테이지와 작업 파일이 서로 다릅니다. 두 변경을 확인한 뒤 다시 시도하세요.');
+      await gitExec(root, ['checkout', 'HEAD', '--', spec]);
+    }
+    return { ok:true, root, file:clean, untracked, backup:backup.checkpoint };
   }
 
   // Each call spawns ~2 git processes per worktree, and on Windows spawn blocks the Hub's event loop.
@@ -276,10 +277,15 @@ function createGitCheckpoints({ dataDir } = {}) {
     const key = `${path.resolve(cwd || '').toLowerCase()}|${(opts.activeCwds || []).join(';').toLowerCase()}|${(opts.referencedNames || []).join(';').toLowerCase()}`;
     const hit = worktreeCache.get(key);
     if (hit && (hit.promise || Date.now() - hit.at < WORKTREE_CACHE_MS)) return hit.promise || Promise.resolve(hit.value);
-    const promise = inspectWorktreesUncached(cwd, opts).then(
-      (value) => { worktreeCache.set(key, { at: Date.now(), value }); return value; },
-      (err) => { worktreeCache.delete(key); throw err; },
+    if (!require('node:worker_threads').isMainThread) return inspectWorktreesUncached(cwd,opts);
+    const promise = require('./session-isolation').inspect(cwd,opts).then(
+      (value) => {
+        if (worktreeCache.get(key)?.promise === promise) worktreeCache.set(key, { at: Date.now(), value });
+        return value;
+      },
+      (err) => { if (worktreeCache.get(key)?.promise === promise) worktreeCache.delete(key); throw err; },
     );
+    if (worktreeCache.size >= 32) worktreeCache.delete(worktreeCache.keys().next().value);
     worktreeCache.set(key, { promise, at: Date.now() });
     return promise;
   }
@@ -306,24 +312,36 @@ function createGitCheckpoints({ dataDir } = {}) {
     if (cur) entries.push(cur);
 
     const mainRootLower = entries[0]?.path ? entries[0].path.toLowerCase() : root.toLowerCase();
+    const mainHead = entries[0]?.head;
+    const aheadByHead = new Map();
+    function ahead(head) {
+      if (!head || !mainHead) return null;
+      if (head === mainHead) return '0';
+      if (!aheadByHead.has(head)) aheadByHead.set(head,
+        gitExec(root, ['rev-list', '--count', mainHead+'..'+head], {timeout:5000}).catch(()=>null));
+      return aheadByHead.get(head);
+    }
     const inspectOne = async (wt) => {
       const wtLower = wt.path.toLowerCase();
       const isMain = wtLower === mainRootLower;
       const exists = fs.existsSync(wt.path);
       const contains = value => value === wtLower || value.startsWith(wtLower + path.sep);
       const hasActiveTerm = [...activeSet].some(contains);
+      const current = wtLower === root.toLowerCase();
       const baseName = path.basename(wt.path).toLowerCase();
       const inProjects = refSet.has(baseName) || [...refSet].some(contains);
 
       let unknown = false;
       let dirtyCount = 0;
+      let ignored = false;
       let aheadCount = 0;
       if (!isMain && exists && !wt.prunable) {
         const [st, ah] = await Promise.all([
-          gitExec(wt.path, ['status', '--porcelain=v1', '--untracked-files=normal'], { timeout: 5000 }).catch(() => null),
-          wt.head ? gitExec(root, ['rev-list', '--count', `HEAD..${wt.head}`], { timeout: 5000 }).catch(() => null) : null,
+          gitExec(wt.path, ['status', '--porcelain=v1', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=none'], { timeout: 5000 }).catch(() => null),
+          ahead(wt.head),
         ]);
-        dirtyCount = st ? st.split(/\r?\n/).filter(Boolean).length : 0;
+        ignored = /^!! /m.test(st || '');
+        dirtyCount = st ? st.split(/\r?\n/).filter(line=>line && !line.startsWith('!! ')).length : 0;
         unknown = st === null || !/^\d+$/.test(ah?.trim());
         aheadCount = Number(ah?.trim()) || 0;
       }
@@ -331,6 +349,8 @@ function createGitCheckpoints({ dataDir } = {}) {
       let safety = 'main';
       const reasons = [];
       if (!isMain) {
+        if (current) reasons.push('현재 Git 작업 폴더');
+        if (ignored) reasons.push('Git 무시 파일 포함');
         if (unknown) reasons.push('작업 폴더 상태 확인 실패');
         if (hasActiveTerm) reasons.push('실행 중인 터미널');
         if (wt.locked) reasons.push('잠김');
@@ -391,7 +411,7 @@ function createGitCheckpoints({ dataDir } = {}) {
     if (!wt) throw new Error('해당 워크트리를 찾을 수 없습니다.');
     if (wt.isMain) throw new Error('메인 저장소 워크트리는 삭제할 수 없습니다.');
     if (wt.hasActiveTerm) throw new Error('실행 중인 터미널이 사용 중인 워크트리는 삭제할 수 없습니다.');
-    if (wt.unknown || wt.locked) throw new Error(wt.reasons.join(', '));
+    if (wt.unknown || wt.locked || !path.relative(wt.path,info.root)) throw new Error(wt.reasons.join(', '));
     if (wt.safety === 'protected' && !force) {
       throw new Error(`보호된 워크트리입니다 (${wt.reasons.join(', ')}). 강제 삭제가 필요합니다.`);
     }
@@ -430,41 +450,33 @@ function createGitCheckpoints({ dataDir } = {}) {
 
   async function draftCommitMessage(cwd) {
     const root = await resolveRepoRoot(cwd);
-    let stat = await gitExec(root, ['diff', '--cached', '--name-status']).catch(() => '');
-    let scope = 'staged';
-    if (!stat.trim()) {
-      stat = await gitExec(root, ['status', '--porcelain=v1']).catch(() => '');
-      scope = 'working';
-    }
-    const lines = stat.split(/\r?\n/).filter(Boolean);
+    const stat = await gitExec(root, ['status', '--porcelain=v1', '-z', '--no-renames', '--', '.', exclude]);
+    const all = stat.split('\0').filter(Boolean);
+    const staged = all.filter(line => ![' ', '?', '!'].includes(line[0]));
+    const scope = staged.length ? 'staged' : 'working';
+    const lines = staged.length ? staged : all;
     if (!lines.length) return { ok: true, root, message: '', scope };
-    const names = lines.map((l) => {
-      const parts = scope === 'staged' ? l.split(/\t+/) : [l.slice(0, 2).trim(), l.slice(3).trim()];
-      return path.basename(parts[parts.length - 1] || '');
-    }).filter(Boolean);
-    const hasFeat = lines.some((l) => /^A|\?\?/.test(l.trim()));
+    const names = lines.map(line => path.basename(line.slice(3)));
+    const hasFeat = lines.some(line => line[0] === 'A' || line.startsWith('??'));
     const prefix = hasFeat ? 'feat' : 'chore';
     const preview = [...new Set(names)].slice(0, 3).join(', ');
     const more = names.length > 3 ? ` 외 ${names.length - 3}개` : '';
     return { ok: true, root, scope, message: `${prefix}: update ${preview}${more}` };
   }
 
-  async function commitChanges(cwd, message, { stageAll = false, expectedStaged } = {}) {
+  async function commitChanges(cwd, message, { stageAll = false, expectedStaged, review } = {}) {
     const root = await resolveRepoRoot(cwd);
     const msg = String(message || '').trim();
     if (!msg) throw new Error('커밋 메시지를 입력하세요.');
+    checkedStaged(await gitExec(root, stagedNames));
     if (expectedStaged !== undefined) {
-      const files = (await gitExec(root,['diff','--cached','--name-only','-z'])).split('\0').filter(Boolean);
       const allowed = new Set(Array.isArray(expectedStaged) ? expectedStaged : []);
+      const files = checkedStaged(await gitExec(root, ['diff','--cached','--name-only','-z']));
       if (stageAll || !files.length || files.length!==allowed.size || files.some(file=>!allowed.has(file)))
         throw Error('스테이지 목록이 바뀌었습니다. 전체 변경을 확인하세요.');
     }
-    if (stageAll) {
-      await gitExec(root, ['add', '-A']);
-    }
-    const staged = (await gitExec(root, ['diff', '--cached', '--name-only']).catch(() => '')).trim();
-    if (!staged) throw new Error('스테이징된 변경 파일이 없습니다. 파일을 스테이지하거나 전체 스테이지 후 커밋하세요.');
-    const out = await gitExec(root, ['commit', '-m', msg], { timeout: 20000 });
+    const stamp = review === undefined ? await require('./git-review-stamp')(root,gitExec,stageAll) : review;
+    const out = await require('./git-reviewed-commit')(root,gitExec,stamp,stageAll,msg);
     const hash = (await gitExec(root, ['rev-parse', '--short', 'HEAD']).catch(() => '')).trim();
     return { ok: true, root, hash, summary: out.trim() };
   }
@@ -490,6 +502,7 @@ function createGitCheckpoints({ dataDir } = {}) {
     unstageFile,
     revertFile,
     draftCommitMessage,
+    reviewStamp:root=>require('./git-review-stamp')(root,gitExec),
     commitChanges,
     pushChanges,
     inspectWorktrees,

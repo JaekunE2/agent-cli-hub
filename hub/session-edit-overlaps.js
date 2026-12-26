@@ -71,4 +71,4 @@ async function editOverlaps(hub, agents, cwd, root = cwd, sessions) {
     .map(([path, owners]) => ({ path, agents: [...owners.values()] }));
 }
 
-module.exports = { editOverlaps };
+module.exports = { editOverlaps, edits };

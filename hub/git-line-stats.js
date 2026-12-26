@@ -17,24 +17,35 @@ function attach(files, output) {
   }
 }
 
+// Only cache counts for untracked files. Never reuse status, staging or review decisions.
+const counts=new Map();
 async function newFile(root, file) {
   if (file.path.endsWith('/')) return;
   const full = path.resolve(root, file.path);
   if (path.relative(root, full).startsWith('..'+path.sep)) return;
   const stat = await fs.lstat(full);
   if (!stat.isFile() || stat.size > 512 * 1024) return;
+  const key=[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
+  const prior=counts.get(full);
+  if (prior?.key===key) return Object.assign(file,prior.value);
+  const remember = value => {
+    Object.assign(file,value);
+    counts.delete(full);
+    counts.set(full,{key,value});
+    if (counts.size>320) counts.delete(counts.keys().next().value);
+  };
   const handle = await fs.open(full, 'r');
   try {
     const data = Buffer.alloc(stat.size + 1);
     const {bytesRead} = await handle.read(data);
     if (bytesRead !== stat.size) return;
     if (data.subarray(0, Math.min(bytesRead, 8000)).includes(0)) {
-      file.binary = true;
+      remember({binary:true});
       return;
     }
     let added = bytesRead && data[bytesRead-1] !== 10 ? 1 : 0;
     for (let i = 0; i < bytesRead; i++) if (data[i] === 10) added++;
-    Object.assign(file, {added, removed: 0});
+    remember({added,removed:0});
   } finally { await handle.close(); }
 }
 

@@ -12,6 +12,8 @@ function isAllowedRuleRel(rel) {
   return /^\.cursor\/rules\/[A-Za-z0-9._-]+\.(?:md|mdc)$/i.test(norm);
 }
 
+const UI_THEMES = ['system', 'light', 'dark', 'black', 'matrix'];
+const UI_STYLES = ['default', 'sakuga'];
 function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, overviewStale, onError }) {
   const logErr = (scope, err) => {
     if (err?.code === 'ENOENT') return;
@@ -38,14 +40,38 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
   }
   function saveTermSeen(map) {
     try {
-      const entries = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 400);
+      // Keep recent decisions first, even when the completion itself is old.
+      const updated=[], retained=[];
+      for (const entry of map) {
+        const [key,value]=entry;
+        (termSeenCache?.get(key)===value ? retained : updated).push(entry);
+      }
+      const entries=updated.concat(retained).slice(0,Math.max(400,3*(hub.terms?.size || 0)));
+      if (termSeenFile) {
+        fs.mkdirSync(path.dirname(termSeenFile), { recursive: true });
+        const tmp = `${termSeenFile}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)), 'utf8');
+        fs.renameSync(tmp, termSeenFile);
+      }
       termSeenCache = new Map(entries);
-      if (!termSeenFile) return;
-      fs.mkdirSync(path.dirname(termSeenFile), { recursive: true });
-      const tmp = `${termSeenFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)), 'utf8');
-      fs.renameSync(tmp, termSeenFile);
-    } catch (err) { logErr('term-seen:write', err); }
+      return true;
+    } catch (err) {
+      logErr('term-seen:write', err);
+      return false;
+    }
+  }
+
+  function commitRead(map, event, res, send) {
+    if (map && !saveTermSeen(map)) {
+      send(res,500,{error:'읽음 상태를 저장하지 못했습니다.'});
+      return true;
+    }
+    if (map) {
+      overviewStale();
+      hub.publishEvent?.('term-seen',event);
+    }
+    send(res,200,{ok:true,...event,seenAt:event.at});
+    return true;
   }
 
   const uiPrefsFile = baseDir ? path.join(baseDir, 'data', 'ui-prefs.json') : '';
@@ -59,11 +85,16 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
         if (raw && typeof raw === 'object' && !Array.isArray(raw)) obj = raw;
       } catch (err) { logErr('ui-prefs:read', err); }
     }
+    if (obj.style === 'ascii') {
+      obj.theme = 'matrix';
+      obj.style = 'default';
+    }
     uiPrefsCache = obj;
     return obj;
   }
   function saveUiPrefs(patch) {
-    const cur = { ...loadUiPrefs() };
+    const previous = loadUiPrefs();
+    const cur = { ...previous };
     if (patch && typeof patch === 'object') {
       if (patch.sideStaleDays !== undefined) {
         const n = Number(patch.sideStaleDays);
@@ -86,10 +117,12 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
         }
         cur.sideStaleGroupDays = clean;
       }
-      if (typeof patch.theme === 'string' && ['system', 'light', 'dark', 'black'].includes(patch.theme)) {
+      if (typeof patch.theme === 'string' && UI_THEMES.includes(patch.theme)) {
         cur.theme = patch.theme;
       }
-      if (typeof patch.style === 'string' && ['default', 'sakuga'].includes(patch.style)) {
+      if (['auto', 'soft', 'still', 'off'].includes(patch.matrixRain)) cur.matrixRain = patch.matrixRain;
+      if (patch.style === 'ascii') cur.theme = 'matrix';
+      if (UI_STYLES.includes(patch.style)) {
         cur.style = patch.style;
       }
       if (['plain', 'ink', 'full'].includes(patch.navEffect)) cur.navEffect = patch.navEffect;
@@ -105,29 +138,42 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
       if (typeof patch.topRightApp === 'string' && /^[a-z0-9._-]{1,64}$/i.test(patch.topRightApp)) {
         cur.topRightApp = patch.topRightApp;
       }
-      cur.updatedAt = Date.now();
     }
-    uiPrefsCache = cur;
+    if (JSON.stringify(cur) === JSON.stringify(previous)) return previous;
+    cur.updatedAt = Math.max(Date.now(), (Number(previous.updatedAt) || 0) + 1);
     if (uiPrefsFile) {
+      const tmp = `${uiPrefsFile}.${process.pid}.tmp`;
       try {
         fs.mkdirSync(path.dirname(uiPrefsFile), { recursive: true });
-        const tmp = `${uiPrefsFile}.${process.pid}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(cur, null, 2), 'utf8');
         fs.renameSync(tmp, uiPrefsFile);
-      } catch (err) { logErr('ui-prefs:write', err); }
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch {}
+        logErr('ui-prefs:write', err);
+        throw err;
+      }
     }
+    uiPrefsCache = cur;
     return cur;
   }
 
   async function handle(p, url, req, res, body, send) {
     if (p === '/api/ui-prefs' && req.method === 'GET') {
-      send(res, 200, { ok: true, prefs: loadUiPrefs() });
+      send(res, 200, { ok: true, prefs: loadUiPrefs(), themes: UI_THEMES, styles: UI_STYLES });
       return true;
     }
     if (p === '/api/ui-prefs' && req.method === 'POST') {
       const b = await body(req);
-      const prefs = saveUiPrefs(b);
-      try { hub?.publishEvent?.('ui-prefs', { prefs }); } catch {}
+      const previous = loadUiPrefs();
+      let prefs;
+      try { prefs = saveUiPrefs(b); }
+      catch {
+        send(res, 503, { ok:false, error:'설정을 저장하지 못했습니다.' });
+        return true;
+      }
+      if (prefs !== previous) {
+        try { hub?.publishEvent?.('ui-prefs', { prefs }); } catch {}
+      }
       send(res, 200, { ok: true, prefs });
       return true;
     }
@@ -181,43 +227,80 @@ function createWorkspacePrefs({ hub, baseDir, parentSession, validSessionId, ove
       return true;
     }
 
-    if (p === '/api/term/seen' && req.method === 'POST') {
-      const b = await body(req);
-      const seenMap = loadTermSeen();
-      const now = Date.now();
-      let changed = false;
-      if (b?.all === true) {
-        const at = Math.max(now, Number(b?.at) || now);
-        for (const t of hub.terms.values()) {
-          if (t.exited !== null) continue;
-          const stamp = Math.max(at, Number(t.turnEndedAt || t.lastOutputAt || 0) + 1);
-          const tk = `term:${t.id}`;
-          if (stamp > (seenMap.get(tk) || 0)) { seenMap.set(tk, stamp); changed = true; }
-          const sid = parentSession(hub, t);
-          if (sid && validSessionId(sid)) {
-            const sk = `sid:${sid}`;
-            if (stamp > (seenMap.get(sk) || 0)) { seenMap.set(sk, stamp); changed = true; }
-          }
-        }
-        if (changed) { saveTermSeen(seenMap); overviewStale(); }
-        send(res, 200, { ok: true, all: true, seenAt: at });
+    if (p === '/api/term/unread' && req.method === 'POST') {
+      const b=await body(req);
+      const id=String(b?.id||'');
+      const term=hub.terms.get(id);
+      const item=term?.exited===null && hub.termInfo(term);
+      const sessionId=item && (item.sessionId || parentSession(hub,term) || '');
+      const done=Number(item?.turnEndedAt||item?.lastOutputAt);
+      if(!item || !['claude','codex','agy'].includes(item.agent) || item.startedAt!==b.startedAt ||
+        sessionId!==(b.sessionId||'') || item.status!=='idle' || item.needsInput ||
+        item.startupBlock || item.turnAborted || item.turnStoppedAt || !(item.lastInputAt>0) ||
+        done!==b.doneAt || done<=item.lastInputAt || done<=item.startedAt){
+        send(res,409,{error:'완료 상태가 바뀌었습니다. 세션을 다시 확인하세요.'});
         return true;
       }
-      const id = b?.id != null ? String(b.id).trim() : '';
-      const sid = typeof b?.sessionId === 'string' ? b.sessionId.trim() : '';
-      const at = Number(b?.at) || now;
-      if (!id && !sid) { send(res, 400, { error: 'id or sessionId required' }); return true; }
-      if (id && /^\d+$/.test(id)) {
-        const k = `term:${id}`;
-        if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }
+      const map=new Map(loadTermSeen());
+      map.set('unread:'+(sessionId?'sid:'+sessionId:'term:'+id),done);
+      return commitRead(map,{id,sessionId,manual:done,startedAt:item.startedAt},res,send);
+    }
+    if (p === '/api/term/seen' && req.method === 'POST') {
+      const b = await body(req);
+      const map = new Map(loadTermSeen());
+      const now = Date.now();
+      const at = Math.min(now, Number(b?.at) || now);
+      let changed = false;
+      function mark(key, stamp) {
+        const manual = 'unread:' + key;
+        if (map.get(manual) <= stamp && map.delete(manual)) changed = true;
+        if (stamp > (map.get(key) || 0)) { map.set(key,stamp); changed = true; }
       }
-      if (sid && validSessionId(sid)) {
-        const k = `sid:${sid}`;
-        if (at > (seenMap.get(k) || 0)) { seenMap.set(k, at); changed = true; }
+      function record({id,sessionId,at}) {
+        if (id) mark('term:'+id,at);
+        if (sessionId && validSessionId(sessionId)) mark('sid:'+sessionId,at);
       }
-      if (changed) { saveTermSeen(seenMap); overviewStale(); }
-      send(res, 200, { ok: true, seenAt: at });
-      return true;
+      function reject(status, error) {
+        send(res,status,{error});
+        return true;
+      }
+      if (b?.all === true && b.items === undefined) {
+        for (const t of hub.terms.values()) {
+          if (t.exited === null) record({id:t.id,sessionId:parentSession(hub,t),at});
+        }
+        return commitRead(changed && map,{all:true,at},res,send);
+      }
+      const batch=b?.items !== undefined;
+      const rows=batch ? b.items : [b];
+      if (!Array.isArray(rows) || !rows.length || (batch && rows.length>hub.terms.size)) {
+        return reject(400,'확인할 세션 목록이 올바르지 않습니다.');
+      }
+      const items=[];
+      const ids=new Set();
+      for (const row of rows) {
+        const id=String(row?.id ?? '').trim();
+        const sessionId=typeof row?.sessionId==='string' ? row.sessionId.trim() : '';
+        if ((id && !/^\d+$/.test(id)) || (!id && (batch || !sessionId)) || ids.has(id) ||
+            (batch && (!Number.isFinite(row.startedAt) || !Number.isFinite(row.doneAt)))) {
+          return reject(400,'확인할 세션 정보가 올바르지 않습니다.');
+        }
+        ids.add(id);
+        const item={id,sessionId,at};
+        if (row.startedAt!=null || row.doneAt!=null) {
+          const t=hub.terms.get(id);
+          const info=t && hub.termInfo(t);
+          const done=Number(info?.turnEndedAt||info?.lastOutputAt||0);
+          if (!info || info.startedAt!==row.startedAt || (info.sessionId || parentSession(hub,t) || '')!==sessionId ||
+              (row.doneAt!=null && row.doneAt!==done)) {
+            return reject(409,'완료 상태가 바뀌었습니다. 세션을 다시 확인하세요.');
+          }
+          item.startedAt=info.startedAt;
+          if (row.doneAt!=null) item.at=item.doneAt=done;
+        }
+        record(item);
+        items.push(item);
+      }
+      return commitRead(changed && map,batch ? {items} : items[0],res,send);
     }
 
     return false;

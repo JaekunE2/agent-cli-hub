@@ -221,11 +221,23 @@ function createServerHost(hub, opts = {}) {
       return out;
     },
     /** <script>/<link> tags for the page: enabled plugins only */
-    pageTags() {
-      return active().flatMap((e) => [
-        ...(e.man.styles || []).map((f) => `<link rel="stylesheet" href="/plugins/${e.man.id}/${f}">`),
-        ...(e.man.scripts || []).map((f) => `<script src="/plugins/${e.man.id}/${f}"></script>`),
-      ]).join('\n');
+    pageTags(files, excluded) {
+      const tags = [];
+      for (const {man} of active()) {
+        if (excluded?.has(man.id)) continue;
+        function add(list, pattern, tag) {
+          if (!Array.isArray(list)) return;
+          for (const file of list) {
+            if (typeof file !== 'string' || !pattern.test(file)) continue;
+            const url = '/plugins/' + man.id + '/' + file;
+            files?.set(url, path.join(man.dir, file));
+            tags.push(tag(url));
+          }
+        }
+        add(man.styles, /^[\w.-]+\.css$/, url => `<link rel="stylesheet" href="${url}">`);
+        add(man.scripts, /^[\w.-]+\.js$/, url => `<script src="${url}"></script>`);
+      }
+      return tags.join('\n');
     },
   };
 }

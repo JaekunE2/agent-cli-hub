@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
 (async()=>{
   const site=await require('./web-push-site')();
+  const relay=process.argv.includes('--relay')?'/h/alpha/':'';
   const ctx=await chromium.launchPersistentContext('',{channel:'chrome',headless:true,
     args:['--disable-gpu','--disable-features=NativeNotifications']});
   try{
@@ -14,13 +15,14 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     ctx.on('weberror',e=>errors.push(e.error().name));
     controller.on('ServiceWorker.workerVersionUpdated',({versions})=>{
       for(const v of versions){
-        if(v.scriptURL!==site.url+'/plugins/mobile-web/sw.js'||v.status!=='activated')continue;
+        if(v.scriptURL!==site.url+(relay||'/plugins/mobile-web/')+'sw.js'||v.status!=='activated')continue;
         if(v.controlledClients?.length)id=v.registrationId;
         else if(id===v.registrationId)detached=true;
       }
     });
     await controller.send('ServiceWorker.enable');
-    await page.goto(site.url+'/?t=fixture');
+    await page.goto(site.url+(relay||'/')+'?t=fixture');
+    if(relay)await page.evaluate(async()=>{await hubNotificationWorker();});
     await page.waitForFunction(()=>booted && navigator.serviceWorker.controller);
     // Don't query Chrome's notification store during showNotification.
     const worker=ctx.serviceWorkers()[0];
@@ -58,7 +60,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       });
       if(!notice)await new Promise(resolve=>setTimeout(resolve,100));
     }
-    assert.deepEqual(notice,{title:'결제 검증',body:'Codex · 작업이 중단됐습니다.',tag:'hub-term:7',data:{target:'term:7'}});
+    assert.deepEqual(notice,{title:'결제 검증',body:'Codex · 작업이 중단됐습니다.',tag:'hub-'+relay+'term:7',data:{target:'term:7'}});
     assert.deepEqual(errors,[]);
     console.log('PASS stop notification with all Hub tabs closed');
   }finally{await ctx.close();await site.close();}

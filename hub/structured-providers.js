@@ -28,8 +28,8 @@ function cliLaunch(executable, args, cwd, env) {
   return { cmd, args, cwd, env, ownedWorker: true };
 }
 
-function cursorLaunch(executable, cwd, env) {
-  const launcher = cliLaunch(executable, ['acp'], cwd, env);
+function cursorLaunch(executable, cwd, env, args=['acp']) {
+  const launcher = cliLaunch(executable, args, cwd, env);
   if (launcher.cmd !== 'cmd.exe') return launcher;
   const dir = path.dirname(launcher.args[3]);
   const versions = path.join(dir, 'versions');
@@ -38,7 +38,7 @@ function cursorLaunch(executable, cwd, env) {
     .map(entry => path.join(versions, entry.name)).sort().reverse() : [];
   for (const root of [dir, ...dirs]) {
     const cmd = path.join(root, 'node.exe'), index = path.join(root, 'index.js');
-    if (fs.existsSync(cmd) && fs.existsSync(index)) return { cmd, args: [index, 'acp'], cwd, env, ownedWorker: true };
+    if (fs.existsSync(cmd) && fs.existsSync(index)) return { cmd, args: [index, ...args], cwd, env, ownedWorker: true };
   }
   return launcher;
 }
@@ -59,7 +59,7 @@ function providers(hub) {
   }
   async function run(chat, text, control) {
     const { agent, account, cwd } = chat;
-    if (agent === 'local' && chat.messages.at(-1)?.origin === 'operator') {
+    if (agent === 'local' && (chat.projectReadOnly || chat.messages.at(-1)?.origin === 'operator')) {
       const { localDirectTarget, runLocalDirect } = require('./structured-local-direct');
       const controller = new AbortController();
       control.onStop(() => controller.abort());
@@ -103,4 +103,4 @@ function providers(hub) {
   return { accounts, run, localAvailable: () => servers.list().some(server => server.models.length > 0) };
 }
 
-module.exports = { agents, providers };
+module.exports = { agents, providers, cursorLaunch };

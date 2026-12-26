@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
-const { normalizeRoot, assertInsideRoot, SKIP_DIRS } = require('./code-workspace');
+const { normalizeRoot, assertInsideRoot, checkWorkspaceVersion, SKIP_DIRS } = require('./code-workspace');
 
 function target(root, name) {
   const item = assertInsideRoot(root, name);
@@ -50,7 +50,7 @@ function createCodeOperations(dataDir) {
     return trash;
   }
 
-  function mutate(cwd, { action, path: name, destination, id }) {
+  function mutate(cwd, { action, path: name, destination, id, expectedHash, expectedMtimeMs }) {
     const root = normalizeRoot(cwd);
     const { rel, full } = target(root, name);
     if (action === 'file') fs.closeSync(fs.openSync(full, 'wx'));
@@ -78,10 +78,15 @@ function createCodeOperations(dataDir) {
       fs.rmdirSync(dir);
     } else if (action === 'restore') {
       const snapshot = version(root, rel, id);
-      backup(root, rel, full);
+      const current=checkWorkspaceVersion(full,{expectedHash,expectedMtimeMs});
       const tmp = `${full}.${crypto.randomUUID()}.tmp`;
+      // Saving the current version may evict the oldest selected snapshot.
       fs.copyFileSync(snapshot, tmp, fs.constants.COPYFILE_EXCL);
-      try { fs.renameSync(tmp, full); } finally { fs.rmSync(tmp, { force: true }); }
+      try {
+        backup(root,rel,full);
+        checkWorkspaceVersion(full,current);
+        fs.renameSync(tmp,full);
+      } finally { fs.rmSync(tmp,{force:true}); }
     } else throw new Error('알 수 없는 파일 작업입니다.');
     return { ok: true, path: rel };
   }

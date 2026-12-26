@@ -1,0 +1,43 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+(async()=>{
+  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
+  const browser=await chromium.launch({args:['--disable-gpu']});
+  try{
+    const p=await browser.newPage({viewport:{width:320,height:720},isMobile:true,hasTouch:true});
+    const errors=[],id='aaaaaaaa-bbbb-cccc-dddd-000000000002';
+    const start=Date.now()-180000;
+    const row={agent:'codex',startedAt:start,requestId:'g',channel:'terminal',history:[],status:'running',percent:35};
+    const msg=(s,text='⚙ exec',role='assistant')=>({role,text,ts:new Date(start+s*1000).toISOString()});
+    const messages=[msg(0),{...msg(1,'작업','user'),smartRequestId:'g'},msg(4),msg(9,'⚙ [설정 변경]'),msg(120)];
+    p.setDefaultTimeout(5500);
+    p.on('pageerror',e=>errors.push(e.message));
+    p.on('console',m=>{if(m.type()==='error'&&/^\[ui\]/.test(m.text()))errors.push(m.text())});
+    await p.addInitScript(()=>Object.assign(localStorage,{'ach-style':'sakuga','ach-theme':'light','ach-vfx':'vivid'}));
+    const mock=(path,json)=>p.route('**/api/'+path+'*',r=>r.fulfill({json}));
+    await mock('overview',{terms:[{id:'2',agent:'codex',sessionId:id,title:'Requests',exited:null}],consoles:[],live:[]});
+    await mock('chat-progress?',{key:id,available:true,enabled:true,currentId:'g',recent:[row]});
+    await mock('term/read?',{ok:true,lines:[]});
+    await mock('transcript?',{messages,total:messages.length,base:0});
+    await p.goto(app.url+'/?open=t:2&tab=chat');
+    const meter=p.locator('.chat-progress-host .smart-meter[aria-valuenow="35"]');
+    await meter.waitFor();
+    const chart=p.locator('.smart-tool-chart');
+    const toggle=p.locator('.chat-progress-host > button');
+    await chart.locator('i span').first().waitFor({state:'attached'});
+    assert.equal(await chart.isVisible(),false);
+    await toggle.click();
+    await chart.waitFor();
+    assert.equal(await chart.locator('i span').count(),2);
+    assert.equal(await chart.locator(':scope > span:last-child').textContent(),'총 2회');
+    await p.evaluate(()=>sessionRefresh.run());
+    assert.equal(await chart.locator('i span:visible').count(),2);
+    messages.push({...msg(155,'추가 요청','user'),smartRequestId:'new'},msg(160));
+    await p.evaluate(()=>document.querySelector('.chat-scroll')._refreshSession());
+    assert.equal(await chart.isVisible(),false);
+    assert.ok(await meter.isVisible());
+    assert.deepEqual(errors,[]);
+    console.log('PASS terminal tool activity scoped to latest SMART request');
+  }finally{await browser.close();await app.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -7,9 +7,18 @@ window.HubEvidence=(()=>{
     let turn;
     messages.forEach((m,i)=>{
       const checks=(m.workResult?.checks||[]).map(c=>{
-        const regression=!!(c.failed && c.command && previous.get(c.command));
-        if(c.command)previous.set(c.command,!c.failed);
-        return {...c,regression};
+        const key=c.checkKey||c.command;
+        if(!key)return c;
+        const prior=previous.get(key);
+        const failed=new Map();
+        for(const name of c.failureNames||[])failed.set(name,(prior?.failed.get(name)||0)+1);
+        const recovered=(c.passedNames||[]).filter(name=>prior?.failed.has(name));
+        const streak=c.failed?(prior?.streak||0)+1:0;
+        const metric=['runMs','durationMs'].find(k=>Number.isFinite(c[k])&&Number.isFinite(prior?.check[k]));
+        const delta=metric?c[metric]-prior.check[metric]:undefined;
+        previous.set(key,{check:c,failed,streak});
+        return {...c,regression:!!(c.failed && prior && !prior.streak),streak,delta,metric,
+          failures:[...failed],recovered};
       });
       if (m.role==='user') {
         turn=null;
@@ -18,6 +27,7 @@ window.HubEvidence=(()=>{
         turns.set(m.smartRequestId,turn);
       } else if (turn && m.role==='assistant') {
         if (m.workResult?.plan) turn.plan=m.workResult.plan;
+        if (m.workResult?.moreChecks) turn.moreChecks=true;
         if (m.workResult?.moreFiles) turn.moreFiles=true;
         turn.answers.push(m.text);
         for (const f of m.workResult?.files||[]) turn.files.push({...f,id:m.workResult.id});
@@ -43,24 +53,37 @@ window.HubEvidence=(()=>{
       block.style.cssText='flex-wrap:wrap;gap:var(--sp-1)';
       log.querySelector('.smart-picker')?.after(block);
     }
-    if (block.turn===turn && block.row===row) return;
-    block.turn=turn;block.row=row;
-    block.replaceChildren();
+    const checks=turn?.checks?.length?turn.checks:row.activity?.checks||[];
+    const failures=checks.filter(c=>c.failed).length;
+    // Keep focus and in-progress clicks on the same request, with fresh data at click time.
+    if (block.row?.requestId !== row.requestId) block.replaceChildren();
+    block.turn=turn;
+    block.row=row;
     const add=(label,action,failed=false)=>{
-      const b=document.createElement('button');
-      b.dataset.action=action;
-      if(failed)b.dataset.failed='';
-      b.type='button';b.className='btn-sm ghost';b.textContent=label;
-      b.onclick=()=>window.smartActions(row,turn,action,plannedPhases(log,row.requestId));
-      block.append(b);
+      let b=block.querySelector('[data-action="'+action+'"]');
+      if(!b){
+        b=document.createElement('button');
+        b.dataset.action=action;
+        b.type='button';
+        b.className='btn-sm ghost';
+        b.onclick=()=>{
+          if(!b.isConnected || block.row!==log.smartRow)return;
+          window.smartActions(block.row,block.turn,action,plannedPhases(log,block.row.requestId),log.smartRecent,log.readSmartTerm?.());
+        };
+        block.insertBefore(b,action==='files'?block.querySelector('[data-action="checks"]'):null);
+      }
+      if(b.textContent!==label)b.textContent=label;
+      b.toggleAttribute('data-failed',!!failed);
     };
     add('작업 상세','details');
-    if (turn) {
-      if(turn.files.length) add('변경 비교 · '+turn.files.length,'files');
-      const failed=turn.checks.filter(c=>c.failed).length+turn.runs.filter(r=>r.status==='fail').length;
-      const total=turn.checks.length+turn.runs.length;
+    if(turn?.files.length)add('변경 비교 · '+turn.files.length,'files');
+    else block.querySelector('[data-action="files"]')?.remove();
+    if (turn || checks.length) {
+      const runs=turn?.runs||[];
+      const failed=failures+runs.filter(r=>r.status==='fail').length;
+      const total=checks.length+runs.length;
       add(failed?'실패 '+failed+'건':total?'검증 결과 · '+total:'검증 기록 없음','checks',failed);
-    }
+    } else block.querySelector('[data-action="checks"]')?.remove();
   }
   // Only use plans belonging to the exact SMART turn, never a session-wide checklist.
   function plannedPhases(log,id){
@@ -82,3 +105,33 @@ window.HubEvidence=(()=>{
   }
   return {capture,attach,plannedPhases};
 })();
+
+// Partition reported time once. Approval and reply waits can span several stages.
+function smartTiming(row,now=Date.now()){
+  const start=row.startedAt, end=row.endedAt??now;
+  if(!Number.isFinite(start)||!(end>start))return [];
+  const marks=(row.history||[]).filter(h=>h.at>=start && h.at<=end && h.percent!==100)
+    .sort((a,b)=>a.at-b.at);
+  const first=marks[0]?.at??end;
+  const intervals=[];
+  if(row.deliveredAt>=start && row.deliveredAt<=first)
+    intervals.push([start,'CLI 전달 전'],[row.deliveredAt,'첫 보고 전']);
+  else intervals.push([start,'첫 보고 전']);
+  for(const m of marks) intervals.push([m.at,phaseLabel(progressPhase(m.message,m.percent))]);
+  const waits=[...(row.waits||[])];
+  if(row.waitingSince)waits.push({kind:row.status,start:row.waitingSince,end});
+  const totals=new Map();
+  function add(name,ms){if(ms>0)totals.set(name,(totals.get(name)||0)+ms);}
+  intervals.forEach(([at,name],i)=>{
+    const until=intervals[i+1]?.[0]??end;
+    for(const wait of waits){
+      const from=Math.max(at,wait.start), to=Math.min(until,wait.end);
+      if(to<=from)continue;
+      add(name,from-at);
+      add(wait.kind==='approval'?'승인 대기':'답변 대기',to-from);
+      at=to;
+    }
+    add(name,until-at);
+  });
+  return [...totals].sort((a,b)=>b[1]-a[1]);
+}

@@ -22,15 +22,16 @@ test('Git review counts index, worktree, untracked text and commit separately',a
   write('empty','');
   write('fresh','a\nb');
   write('binary',Buffer.from([0,1,2]));
-  const route=require('../routes-git-review').createGitReviewRoutes({
-    hub:{},projects:{list:()=>[]},inspectGit:require('../git-inspector').inspectGit,
+  const hub={};
+  const route=()=>require('../routes-git-review').createGitReviewRoutes({
+    hub,projects:{list:()=>[]},inspectGit:require('../git-inspector').inspectGit,
     local:()=>true,authed:()=>true,send:(r,status,data)=>Object.assign(r,data)
   });
   async function read(p,q){
     const url=new URL('http://localhost/api/git/'+p);
     url.search=new URLSearchParams({cwd,...q});
     const res={};
-    await route.handle(url.pathname,url,{method:'GET'},res);
+    await route().handle(url.pathname,url,{method:'GET'},res);
     assert.ok(res.ok,res.error);
     return res;
   }
@@ -44,6 +45,19 @@ test('Git review counts index, worktree, untracked text and commit separately',a
   assert.equal(r.untracked.find(f=>f.path==='binary').binary,true);
   const c=await read('commit-files',{hash:git('rev-parse','HEAD')});
   assert.deepEqual(counts(c.files,'예시.txt'),[2,0]);
+  const first=await read('review',{view:'changes',rows:'new'});
+  write('fresh','a\nb\nc');
+  const next=await read('review',{view:'changes',rows:first.rowRevision});
+  assert.equal(next.rowBase,first.rowRevision);
+  assert(next.staged.every(Number.isInteger));
+  assert.equal(next.untracked.find(f=>f.path==='fresh').added,3);
+  assert(next.untracked.some(Number.isInteger));
+  const log=await read('history',{scope:'local',rows:'new'});
+  git('branch','another');
+  const graph=await read('history',{scope:'local',rows:log.rowRevision});
+  assert.equal(graph.rowBase,log.rowRevision);
+  assert(graph.branches.some(b=>b.name==='another'));
+  assert(graph.branches.some(Number.isInteger));
   const quick=await read('review',{view:'changes',summary:1});
   assert.equal(quick.staged[0].added,undefined);
 });

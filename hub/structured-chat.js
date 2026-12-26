@@ -111,6 +111,7 @@ function createStructuredChat(hub, service = providers(hub)) {
       title: source?.title || '', messages: source?.messages || [], status: 'idle',
       ...(source?.branch ? { branch: source.branch, effort: source.effort, workspaceDirs: source.workspaceDirs, fullFolderAccess: source.fullFolderAccess } : {}), updatedAt: Date.now(),
       ...(agent === 'local' ? { serverId, ...(effort ? { effort } : {}) } : {}),
+      ...(source?.projectReadOnly && {projectReadOnly:true}),
       ...(agent === 'claude' && source?.projectModel ? { model: source.projectModel } : {}),
       ...(agent === 'claude' && source?.projectEffort ? { effort: source.projectEffort } : {}) };
     save(chat);
@@ -345,7 +346,7 @@ function createStructuredChat(hub, service = providers(hub)) {
     const prompt = edited ? prepare(chat, { text, effort: chat.effort, imagePaths: message.imagePaths, quote: message.quote }) : null;
     const branch = { isBranch: true, parentSessionId: chat.id, rootSessionId: chat.branch?.rootSessionId || chat.id,
       parentTitle: chat.title, atIndex: index, ...(edited ? { editedText: prompt.text.slice(0, 140) } : {}) };
-    const source = { title: '분기 · ' + (chat.title || '로컬 LLM 대화').slice(0, 90),
+    const source = { projectReadOnly:chat.projectReadOnly, title: '분기 · ' + (chat.title || '로컬 LLM 대화').slice(0, 90),
       messages: structuredClone(chat.messages.slice(0, edited ? index : index + 1)), effort: chat.effort, workspaceDirs: chat.workspaceDirs, fullFolderAccess: chat.fullFolderAccess, branch };
     const result = create(chat, source);
     if (!edited) return result;

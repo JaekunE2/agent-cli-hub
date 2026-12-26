@@ -149,7 +149,14 @@ test('HTTP writes require local authenticated requests and reject invalid folder
   const route = endpoint(sessionKey);
   await request('GET', registry, 401, undefined, { 'x-token': 'wrong' });
   await request('GET', registry, 401, undefined, { origin: 'http://unrelated.test' });
+  const relay = { 'x-hub-relay-internal': 'fixture' };
+  await request('GET', registry, 403, undefined, relay);
+  await request('PUT', route, 403, {}, relay);
   const remote = { host: 'remote.test' };
+  const summary = await request('GET', route, 200, undefined, remote);
+  for (const headers of [relay, {'x-forwarded-for':'192.0.2.1'}, {'forwarded':'for=192.0.2.1'}]) {
+    assert.deepEqual(await request('GET', route, 200, undefined, headers), summary);
+  }
   await request('GET', registry, 403, undefined, remote);
   await request('PUT', route, 403, {}, remote);
   assert.deepEqual(await request('GET', route, 200, undefined, remote), {

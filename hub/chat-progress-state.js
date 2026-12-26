@@ -5,7 +5,7 @@ const { redactSecrets } = require('./ai-delegation');
 const settled = row => ['done','failed','stopped','unverified','no-report'].includes(row.status);
 function newRequest(agent, channel, source) {
   return { requestId: randomBytes(12).toString('hex'), agent, channel, source,
-    startedAt: Date.now(), status: 'sending', percent: null, message: '', history: [] };
+    startedAt: Date.now(), status: 'sending', percent: null, message: '', history: [], waits: [] };
 }
 
 function record(row, at) {
@@ -52,12 +52,23 @@ function transition(row, status, info = {}) {
     }
   }
   if (row.status !== status) {
-    if (status==='approval' || status==='waiting') row.waitingSince=Date.now();
+    const now = Date.now();
+    if (row.waitingSince && now > row.waitingSince) {
+      if (!row.waits) { row.waits=[]; row.partialWaits=true; }
+      row.waits.push({kind:row.status, start:row.waitingSince, end:now});
+      if (row.waits.length>64) { row.waits.shift(); row.partialWaits=true; }
+    }
+    if (status==='approval' || status==='waiting') row.waitingSince=now;
     else delete row.waitingSince;
-    if (status==='running' && !row.deliveredAt) row.deliveredAt=Date.now();
+    if (status==='running' && !row.deliveredAt && !row.history.length) row.deliveredAt=now;
   }
   row.status = status;
   if (settled(row)) {
+    if(info.checks?.length || info.plan || info.contextPct!=null)row.activity={
+      ...row.activity,...(info.plan && {plan:info.plan}),...(info.contextPct!=null && {contextPct:info.contextPct}),
+      ...(info.moreChecks && {moreChecks:true}),
+      ...(info.checks?.length && {checks:require('./check-metrics').checkSummary(info.checks)})
+    };
     row.endedAt = Date.now();
     delete row.candidate;
   }
@@ -67,7 +78,7 @@ function transition(row, status, info = {}) {
 // A failed attempt does not veto a later successful check of the same command.
 function unresolved(items = []) {
   const latest = new Map();
-  for (const item of items) latest.set(item.command || item.name, item.failed || ['running','failed','stopped'].includes(item.outcome));
+  for (const item of items) latest.set(item.checkKey || item.command || item.name, item.failed || ['running','failed','stopped'].includes(item.outcome));
   return [...latest.values()].some(Boolean);
 }
 

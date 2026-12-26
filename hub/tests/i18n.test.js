@@ -35,7 +35,25 @@ test('session folder controls and trust settings are fully translated', () => {
   assert.equal(dict['신뢰 폴더'], 'Trusted folders');
 });
 
-test('en.json covers all extractable Korean UI/server strings without leaving broken tag pieces', () => {
+test('English actions preserve warnings, counters and markup', () => {
+  for (const [k,v] of Object.entries(dict)) {
+    assert.doesNotMatch(v, /^_Other Organiser$|Cannot initialise Evolution's mail|^Can not open message$/, k);
+    if (!k.includes('%s')) assert.doesNotMatch(v, /%s\b/, k);
+    if (k.startsWith('개')) assert.doesNotMatch(v, /\bdogs?\b/i, k);
+  }
+  assert.match(dict['재인증 필요'], /sign in again/i);
+  assert.match(dict['커밋 메시지 덮어쓰기'], /replace.*commit message/i);
+  assert.ok(dict['상세 보기"'].endsWith('"'));
+  for (const [file,warning] of [
+    ['sidebar-ui.js', /Closing idle terminals may discard unsaved work/],
+    ['hub-update-ui.js', /interrupt .* running GPU jobs/],
+  ]) {
+    const source = fs.readFileSync(path.join(HUB_DIR,'public',file),'utf8');
+    assert.match(i18n.translateJs(source),warning);
+  }
+});
+
+test('en.json covers all extractable Korean UI/server strings without leaving broken tag pieces', async () => {
   const files = [...walkFiles(HUB_DIR), ...walkFiles(path.join(ROOT_DIR, 'ai-usage'))];
   const missing = [];
   const brokenTags = [];
@@ -52,6 +70,10 @@ test('en.json covers all extractable Korean UI/server strings without leaving br
       }
     }
     const out = kind === 'html' ? i18n.translateHtml(src) : i18n.translateJs(src);
+    // Check translated string delimiters with the same parser used to bundle the UI.
+    if (kind === 'js' && out !== src) {
+      await require('esbuild').transform(out, {loader:'js', sourcefile:path.relative(ROOT_DIR, f)});
+    }
     for (const rem of i18n.extract(out, kind)) {
       if (!ALLOWED_REMAINING_HANGUL.has(rem)) {
         leftoverHangul.push(`${path.relative(ROOT_DIR, f)}: ${rem}`);

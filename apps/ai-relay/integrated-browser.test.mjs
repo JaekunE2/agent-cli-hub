@@ -76,7 +76,33 @@ try{
         assert(sizes[0]<=sizes[1]+1,selector+' '+sizes)
       }
 
+      const continuous=frame.locator('[name=continuous]')
+      const cap=frame.locator('[name=reviewCap]')
+      await continuous.check()
+      await cap.fill('3')
+      assert.match(await frame.locator('#flowCost').textContent(),/최대 9개/)
+      await goal.fill('사용자가 겪는 문제를 계속 개선')
+      page.once('dialog',d=>d.accept())
+      await frame.locator('#flowForm .primary').click()
+      await frame.getByText('이 결과에서 계속 개선',{exact:true}).waitFor()
+      const id=flow().id
+      assert.equal(flow().steps.length,7)
+      assert.equal(flow().review.round,2)
+      assert.match(await frame.locator('#flowCycle').textContent(),/같은 수정안과 검토 반복/)
+      await cap.fill('1')
+      page.once('dialog',d=>d.accept())
+      await frame.getByText('이 결과에서 계속 개선',{exact:true}).click()
+      await frame.locator('#flowSteps details').nth(8).waitFor()
+      await frame.getByText('최종본 승인 · 완료',{exact:true}).waitFor()
+      assert.equal(flow().id,id)
+      assert.equal(flow().steps.length,9)
+      assert.equal(flow().review.limit,1)
+      assert(await frame.locator('#flowSteps details').nth(7).evaluate(e=>e.open))
+      for(const selector of ['#flowRepeat','#flowControls','#flowWork']){
+        assert(await frame.locator(selector).evaluate(e=>e.scrollWidth<=e.clientWidth+1),selector+' '+width)
+      }
       await frame.locator('#flowTalk').click()
+      assert(await frame.locator('#flowRepeat').isHidden())
       assert(await preset.isHidden())
       assert(await frame.locator('#flowRoles').isHidden())
       const people=frame.locator('#flowPeople input')

@@ -27,7 +27,7 @@ const {chromium}=require('playwright');
     p.on('pageerror',e=>errors.push(e.message));
     await p.addInitScript(()=>{
       const interval=window.setInterval;
-      window.setInterval=(fn,ms,...args)=>interval(fn,ms===10000&&fn.name==='probe'?250:ms,...args);
+      window.setInterval=(fn,ms,...args)=>interval(fn,ms===10000 && document.querySelector('#termwrap') ? 250 : ms,...args);
     });
     await p.goto(app.url+'/?t=fixture&open=t:2&tab=screen');
     const wait=async done=>{

@@ -33,15 +33,32 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT || 'playwright');
       // Measure after the initial message entrance transform has settled.
       await page.locator('.msg[data-gi="1"].hub-msg-enter').waitFor({state:'detached'});
       const before=await position();
+      await input.evaluate(el=>{
+        window.delays=[];
+        el.addEventListener('input',e=>{
+          const at=e.timeStamp;
+          requestAnimationFrame(()=>delays.push(performance.now()-at));
+        });
+      });
       for(const key of '한글입력계속합니다'){
         await page.keyboard.insertText(key);
         busy=key!=='다';
-        messages.push({role:'assistant',text:'결과 '+key,ts:new Date().toISOString(),codexTurnId:'turn'});
+        messages.push({role:'assistant',text:'결과 '+key+' 응답'.repeat(2048),ts:new Date().toISOString(),codexTurnId:'turn'});
         assert.deepEqual(await position(),before);
       }
       assert.equal(await input.inputValue(),'한글입력계속합니다');
+      const delays=await page.evaluate(()=>window.delays);
+      console.log('input to frame ms',width,delays);
+      assert.equal(delays.length,9);
+      assert.ok(Math.max(...delays)<250);
       await page.locator('.chat-bottom-float button').click();
       await page.locator('.msg[data-gi="10"]').waitFor();
+      assert.equal(await input.inputValue(),'한글입력계속합니다');
+      await page.locator('[data-chat-tools]').first().click();
+      const more=page.getByRole('menuitem',{name:'더 보기',exact:true});
+      if(await more.isVisible())await more.click();
+      await page.getByRole('menuitem',{name:'최근 작업 요약'}).click();
+      await page.getByRole('menuitem',{name:/결과 다/}).first().click();
       assert.equal(await input.inputValue(),'한글입력계속합니다');
       await page.close();
     }

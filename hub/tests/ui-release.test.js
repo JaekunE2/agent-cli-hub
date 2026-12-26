@@ -33,6 +33,9 @@ test('last good UI stays available across missing routes, bad scripts and versio
   assert.equal(state.issue,'');
   assert.equal(ui.text('/app.js'), 'start(2)');
   assert.equal(ui.text('/app.js',id), 'start()');
+  assert.equal(ui.snapshot(id).html, old);
+  assert.equal(ui.snapshot('unknown').revision, state.revision);
+  assert.equal(ui.snapshot().assets.get('/app.js').text, 'start(2)');
 });
 
 test('each production script and stylesheet is served by a registered route', () => {

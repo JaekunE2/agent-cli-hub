@@ -39,7 +39,7 @@ function goalProgress(p) {
 }
 
 async function refreshResearch() {
-  let r; try { r = await api('/api/research', { requireOk:true }); } catch { return; }
+  let r; try { r = await api('/api/research', { requireOk:true }); } catch { return false; }
   const rows = projects => JSON.stringify(projects?.map(p => [p.slug, p.name, p.phase, p.status, p.director?.busy]));
   const changed = rows(state.research) !== rows(r.projects || []);
   state.researchEnabled = Array.isArray(r.projects);

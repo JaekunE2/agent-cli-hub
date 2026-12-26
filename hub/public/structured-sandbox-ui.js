@@ -271,7 +271,7 @@ function mountSandboxSetup(dialog, info) {
       command.focus();
       command.select();
       const ok = document.execCommand('copy');
-      if (ok) window.hubSakuga?.copied?.(window.hubSakuga.copyPoint($('[data-sandbox-copy]', setup)));
+      if (ok) window.hubStyleFx?.copied?.(window.hubStyleFx.copyPoint($('[data-sandbox-copy]', setup)));
       toast(ok ? '설치 명령을 복사했습니다.' : '선택된 명령을 직접 복사하세요.');
     }
   };

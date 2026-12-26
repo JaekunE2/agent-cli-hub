@@ -25,6 +25,9 @@ const fixture=require('./chat-session-fixture');
         return [el.scrollTop,top('#chatMsgsHost .msg.assistant .msg-bubble'),top('[data-chat-prompt]')];
       });
       const before=await position();
+      // A long first message grows from its estimated height after streaming begins.
+      assert.ok(await feed.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<=2),
+        'opening a live conversation must show its newest message');
       const reply={role:'assistant',text:'작업 중'};
       data.messages.push(reply);
       for(let i=0;i<5;i++){

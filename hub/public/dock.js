@@ -96,51 +96,202 @@
     document.body.append(dlg);
     shellDialog = dlg;
     $('[data-win-close]', dlg).onclick = () => dlg.close();
+    const owner = mountedWindows;
+    owner?.pause(true);
     dlg.showModal();
     const screen = mountManagedTermScreen($('[data-win-term-screen]', dlg), { t: term, gen, embedded: true });
     if (!IS_MOBILE) screen.focus();
-    dlg.onclose = () => { screen.dispose(); dlg.remove(); if (shellDialog === dlg) shellDialog = null; };
+    dlg.onclose = () => {
+      screen.dispose();
+      dlg.remove();
+      if (shellDialog === dlg) {
+        shellDialog = null;
+        if (mountedWindows === owner) owner?.resume();
+      }
+    };
+  }
+
+  function releaseWindowImage(img) {
+    if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+    img.removeAttribute('src');
+    img._frameTag = null;
+    img.nextElementSibling.hidden = false;
+    img.nextElementSibling.textContent = '불러오는 중…';
+  }
+
+  async function readWindowImage(img, signal) {
+    const {hwnd,pid,width} = img.dataset;
+    const note = img.nextElementSibling;
+    try {
+      const query = new URLSearchParams({hwnd, pid, w:width});
+      const frame = await api('/api/window/shot?' + query, {responseAsBlob:'frame', requireOk:true,
+        headers:img._frameTag ? {'if-none-match':img._frameTag} : {},
+        cache:'no-store', signal:AbortSignal.any([signal,AbortSignal.timeout(12000)])});
+      if (signal.aborted || !img.isConnected) return;
+      if (!frame && img.hasAttribute('src')) { note.hidden = true; return; }
+      if (!frame?.blob.type.startsWith('image/')) throw new Error('창을 캡처하지 못했습니다.');
+      const old = img.src;
+      img.src = URL.createObjectURL(frame.blob);
+      img._frameTag = frame.etag;
+      if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+      note.hidden = true;
+    } catch (error) {
+      if (signal.aborted || !img.isConnected) return;
+      note.textContent = error.message || '창을 캡처하지 못했습니다.';
+      note.hidden = false;
+    }
+  }
+
+  function watchWindowGrid(root, active) {
+    const tracked = new Set(), visible = new Set(), waiting = new Set();
+    const pending = new Map(), mirrors = new Map();
+    const sizes = new ResizeObserver(entries => {
+      for (const {target} of entries) if (mirrors.has(target)) fitMini(mirrors.get(target));
+    });
+    function drain() {
+      if (!active()) return;
+      for (const img of waiting) {
+        if (pending.size >= 2) break;
+        waiting.delete(img);
+        if (pending.has(img) || !visible.has(img)) continue;
+        const req = new AbortController();
+        pending.set(img, req);
+        readWindowImage(img, req.signal).finally(() => {
+          if (pending.get(img) === req) pending.delete(img);
+          drain();
+        });
+      }
+    }
+    const release = (el, keep = false) => {
+      visible.delete(el);
+      waiting.delete(el);
+      pending.get(el)?.abort();
+      pending.delete(el);
+      if (mirrors.has(el)) {
+        sizes.unobserve(el);
+        unmountMini(mirrors.get(el));
+        mirrors.delete(el);
+      }
+      if (!keep && el.tagName === 'IMG' && el.hasAttribute('src')) releaseWindowImage(el);
+    };
+    const observer = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting, intersectionRect} of entries) {
+        if (!tracked.has(target)) continue;
+        if (!active() || !isIntersecting || !intersectionRect.height || !intersectionRect.width) {
+          release(target);
+          continue;
+        }
+        if (visible.has(target)) continue;
+        visible.add(target);
+        if (target.tagName === 'IMG') {
+          if (!target.hasAttribute('src')) waiting.add(target);
+        }
+        else {
+          mirrors.set(target, mountMini(target._windowTerm, target, false));
+          sizes.observe(target);
+        }
+      }
+      drain();
+    }, {threshold:[0,0.001]});
+    return {
+      sync() {
+        for (const el of tracked) if (!root.contains(el)) {
+          release(el);
+          observer.unobserve(el);
+          tracked.delete(el);
+        }
+        for (const el of root.querySelectorAll('[data-win-term-preview],img[data-hwnd]')) {
+          tracked.add(el);
+          observer.observe(el);
+        }
+      },
+      update() {
+        for (const el of visible) if (el.tagName === 'IMG' && !pending.has(el)) waiting.add(el);
+        drain();
+      },
+      pause(keep) {
+        observer.disconnect();
+        for (const el of tracked) release(el, keep);
+        if (!keep) tracked.clear();
+      }
+    };
+  }
+
+  function updateWindowRows(host, rows) {
+    const previous = new Map([...host.children].map(el => [el._windowKey, el]));
+    const next = [];
+    for (const [key, markup] of rows) {
+      const old = previous.get(key);
+      previous.delete(key);
+      if (old?._windowMarkup === markup) { next.push(old); continue; }
+      const template = document.createElement('template');
+      template.innerHTML = markup.trim();
+      const el = template.content.firstElementChild;
+      el._windowKey = key;
+      el._windowMarkup = markup;
+      const shot = old?.querySelector('.win-shot');
+      const replacement = el.querySelector('.win-shot');
+      if (shot && replacement && shot.querySelector('img')?.dataset.width === replacement.querySelector('img')?.dataset.width
+          && (shot.querySelector('img') || shot.querySelector('[data-win-term-preview]'))) {
+        replacement.replaceWith(shot);
+        const img = shot.querySelector('img');
+        if (img) img.alt = $('.win-card-title', el).textContent;
+      }
+      old?.replaceWith(el);
+      next.push(el);
+    }
+    for (const old of previous.values()) old.remove();
+    let cursor = host.firstElementChild;
+    for (const el of next) {
+      if (el !== cursor) host.insertBefore(el,cursor);
+      else cursor = cursor.nextElementSibling;
+    }
   }
 
   function mountWindowsPane({ rootEl, termId = null, sessionId = '', consolePid = null, cwd = '', gen, isOpen = () => true, onCount = null }) {
     if (!rootEl) return;
+    mountedWindows?.dispose();
+    const life = new AbortController();
+    let request, lightbox, lastCount;
     let winList = [];
     let managedTerms = [];
     let selectedHwnd = 'all';
     let closingWindow = false;
-    let previews = [];
-    const previewSizes = new ResizeObserver(() => previews.forEach(fitMini));
     let winAuto = true;
-    let snapNonce = Date.now();
     let winPollTimer = null;
     let snapTimer = null;
 
     rootEl.innerHTML = `<div class="win-bar">
         <div class="win-tabs" data-w-tabs></div>
-        <div class="row" style="gap:6px;flex:none">
+        <div class="row win-actions">
           <button type="button" class="btn-sm primary" data-w-new title="새 창 · 터미널 · PowerShell · cmd · Ubuntu 열기">${UI_ICO.plus}<span>새 창 열기</span></button>
           <label class="win-auto-lbl"><input type="checkbox" data-w-auto checked> 자동 갱신</label>
           <button type="button" class="btn-sm" data-w-refresh title="창 목록 · 스냅샷 새로고침">${UI_ICO.refresh}<span>새로고침</span></button>
         </div>
       </div>
+      <div data-w-error class="win-error" role="status" hidden></div>
       <div class="win-body"><div class="win-grid">
         <div data-w-terminals></div>
         <div data-w-body><div class="empty">열린 창을 확인하는 중…</div></div>
       </div></div>`;
 
-    const clearPreviews = () => {
-      previewSizes.disconnect();
-      previews.forEach(unmountMini);
-      previews = [];
-    };
+    const shotMarkup = (w, width) => `<img data-hwnd="${esc(w.hwnd)}" data-pid="${esc(w.pid)}" data-width="${width}" alt="${esc(w.title)}"><span class="win-shot-status">불러오는 중…</span>`;
+    async function focusWindow(w) {
+      try {
+        const r = await api('/api/window/focus', {method:'POST', requireOk:true, body:{hwnd:w.hwnd, pid:w.pid}});
+        if (!r?.ok) throw new Error(r?.error || '창을 찾을 수 없습니다.');
+        return true;
+      } catch (err) {
+        if (current()) toast(err.message, 5000, 'danger');
+        return false;
+      }
+    }
 
     const openLightbox = (w) => {
       const dlg = document.createElement('dialog');
-      dlg.className = 'pj-dialog';
+      dlg.className = 'pj-dialog win-lightbox';
       dlg.style.width = 'min(1040px, 95vw)';
       dlg.setAttribute('aria-label', w.title || '창 미리보기');
-      const authTok = () => (typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || ''));
-      const shotUrl = () => hubAuthUrl(`/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=1280&ts=${Date.now()}`);
       dlg.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px">
         <div class="dlg-head">
           <div style="min-width:0"><h3 style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(w.title)}</h3><small class="ums" style="margin:0">${esc(w.exe)} · ${w.rect.width}×${w.rect.height}</small></div>
@@ -150,22 +301,44 @@
             <button type="button" class="ghost icon-btn btn-sm" data-lb-close aria-label="닫기">${UI_ICO.close}</button>
           </div>
         </div>
-        <div class="win-shot" style="max-height:74vh;aspect-ratio:auto"><img id="lbImg" src="${shotUrl()}" alt="${esc(w.title)}"></div>
+        <div class="win-shot">${shotMarkup(w, 1280)}</div>
       </div>`;
       document.body.append(dlg);
-      dlg.onclose = () => dlg.remove();
+      pause(true);
+      lightbox = dlg;
+      const img = $('img', dlg);
+      let preview;
+      dlg._pause = () => preview?.abort();
+      dlg._refresh = () => {
+        preview?.abort();
+        preview = new AbortController();
+        void readWindowImage(img, preview.signal);
+      };
+      dlg.onclose = () => {
+        dlg._pause();
+        releaseWindowImage(img);
+        dlg.remove();
+        lightbox = null;
+        resume();
+      };
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
       $('[data-lb-close]', dlg).onclick = () => dlg.close();
-      $('#lbRefresh', dlg).onclick = () => { $('#lbImg', dlg).src = shotUrl(); };
-      $('#lbFocus', dlg).onclick = () => api('/api/window/focus', { method: 'POST', body: { hwnd: w.hwnd } });
+      $('#lbRefresh', dlg).onclick = dlg._refresh;
+      $('#lbFocus', dlg).onclick = () => focusWindow(w);
       dlg.showModal();
+      dlg._refresh();
     };
 
     const renderWindows = () => {
-      onCount?.(winList.length + managedTerms.length);
-      if (!isOpen()) return;
+      if (!active()) return;
+      const count = winList.length + managedTerms.length;
+      if (lastCount !== count) {
+        lastCount = count;
+        onCount?.(count);
+      }
       const managed = $('[data-w-terminals]', rootEl);
       const onlyTerminal = managedTerms.length === 1 && !winList.length;
-      const termRows = managedTerms.map(t =>
+      const termRows = managedTerms.map(t => [t.id + ':' + t.startedAt,
         `<article class="win-card${onlyTerminal ? ' win-single' : ''}">
           <div class="win-card-hd"><span class="badge">터미널</span><span class="win-card-title" title="${esc(t.cwd || '')}">${esc(termLabel(t))}</span>
             <button type="button" class="ghost icon-btn btn-sm" data-win-end-term="${esc(t.id)}" title="터미널 종료" aria-label="터미널 종료">${UI_ICO.close}</button>
@@ -175,44 +348,30 @@
           </div>
           <div class="win-card-ft"><span></span><button type="button" class="btn-sm" data-win-term="${esc(t.id)}">크게 보기</button></div>
         </article>`
-      ).join('');
-      if (managed._markup !== termRows) {
-        clearPreviews();
-        managed.innerHTML = termRows;
-        managed._markup = termRows;
-        for (const host of managed.querySelectorAll('[data-win-term-preview]')) {
-          const term = managedTerms.find(t => String(t.id) === host.dataset.winTermPreview);
-          previews.push(mountMini(term, host, false));
-          previewSizes.observe(host);
-        }
+      ]);
+      updateWindowRows(managed, termRows);
+      for (const host of managed.querySelectorAll('[data-win-term-preview]')) {
+        host._windowTerm = managedTerms.find(t => String(t.id) === host.dataset.winTermPreview);
       }
       const tabsEl = $('[data-w-tabs]', rootEl);
       const bodyEl = $('[data-w-body]', rootEl);
-      if (!tabsEl || !bodyEl) return;
-
-      if (selectedHwnd !== 'all' && !winList.some((w) => String(w.hwnd) === String(selectedHwnd))) {
-        selectedHwnd = winList.length === 1 ? String(winList[0].hwnd) : 'all';
-      }
+      if (!winList.some(w => String(w.hwnd) === selectedHwnd)) selectedHwnd = 'all';
+      const tabs = [];
       if (winList.length > 1) {
-        tabsEl.innerHTML = `<button type="button" class="btn-sm${selectedHwnd === 'all' ? ' on' : ''}" data-win-sel="all">전체 (${winList.length})</button>`
-          + winList.map((w, idx) => `<button type="button" class="btn-sm${String(w.hwnd) === String(selectedHwnd) ? ' on' : ''}" data-win-sel="${esc(w.hwnd)}" title="${esc(w.title)}">${idx + 1}. ${esc(w.title)}</button>`).join('');
-      } else {
-        tabsEl.innerHTML = winList.length
-          ? `<span class="badge">${esc(winList[0].exe)}</span><span style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(winList[0].title)}</span>`
-          : '';
+        tabs.push(['all', `<button type="button" class="btn-sm" data-win-sel="all">전체 (${winList.length})</button>`]);
+        winList.forEach((w,i) => tabs.push([String(w.hwnd),
+          `<button type="button" class="btn-sm" data-win-sel="${esc(w.hwnd)}" title="${esc(w.title)}">${i+1}. ${esc(w.title)}</button>`]));
       }
-
-      if (!winList.length) {
-        if (managedTerms.length) { bodyEl.replaceChildren(); return; }
-        bodyEl.innerHTML = `<div class="h-empty-card win-empty" style="margin:12px auto">
-          <b>이 세션에서 제어 중인 창이 없습니다</b>
-        </div>`;
-        return;
+      updateWindowRows(tabsEl, tabs);
+      for (const tab of tabsEl.children) {
+        const selected = tab.dataset.winSel === selectedHwnd;
+        if (tab.getAttribute('aria-pressed') === String(selected)) continue;
+        tab.classList.toggle('on', selected);
+        tab.setAttribute('aria-pressed', selected);
       }
-
       const targets = selectedHwnd === 'all' ? winList : winList.filter((w) => String(w.hwnd) === String(selectedHwnd));
       const singleMode = targets.length === 1 && !managedTerms.length;
-      const widthParam = singleMode ? 1080 : 620;
+      const widthParam = Math.max(240, Math.min(singleMode ? 1080 : 620, Math.round(rootEl.clientWidth * devicePixelRatio)));
       const cardsHTML = targets.map((w) => {
         const originBadge = w.linked ? '<span class="badge c">세션 제어</span>'
           : w.controlled ? '<span class="badge c">자동 제어</span>'
@@ -221,59 +380,125 @@
                 : w.cliApp ? '<span class="badge">앱 · CLI</span>'
                   : '<span class="badge">실행 창</span>';
         const sz = w.minimized ? '최소화됨' : `${w.rect.width}×${w.rect.height}`;
-        const authTok = typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || '');
         const shotHtml = w.minimized
-          ? `<div class="win-shot-empty"><span>창이 최소화되어 있어 화면을 캡처할 수 없습니다.</span><button type="button" class="btn-sm" data-win-focus="${esc(w.hwnd)}">${UI_ICO.external} 창 복원 · 앞으로</button></div>`
-          : `<img src="${esc(hubAuthUrl(`/api/window/shot?hwnd=${encodeURIComponent(w.hwnd)}&w=${widthParam}&ts=${snapNonce}`))}" alt="${esc(w.title)}" loading="lazy">`;
-        return `<article class="win-card${singleMode ? ' win-single' : ''}">
+          ? '<div class="win-shot-empty">창을 복원하면 미리보기가 표시됩니다.</div>'
+          : shotMarkup(w, widthParam);
+        return [w.hwnd + ':' + w.pid, `<article class="win-card${singleMode ? ' win-single' : ''}">
           <div class="win-card-hd">${originBadge}<span class="win-card-title" title="${esc(w.title)}">${esc(w.title)}</span><span class="badge">${esc(w.exe)}</span>
             ${w.closable ? `<button type="button" class="ghost icon-btn btn-sm" data-win-end-hwnd="${esc(w.hwnd)}" title="창 종료" aria-label="창 종료">${UI_ICO.close}</button>` : ''}
           </div>
-          <div class="win-shot" data-win-zoom="${esc(w.hwnd)}">${shotHtml}</div>
+          <div class="win-shot" ${w.minimized ? '' : `data-win-zoom="${esc(w.hwnd)}"`}>${shotHtml}</div>
           <div class="win-card-ft">
             <span>${esc(sz)}</span>
             <div class="row" style="gap:4px">
               ${targets.length === 1 && winList.length > 1 ? `<button type="button" class="ghost btn-sm" data-win-sel="all">전체 보기</button>` : ''}
-              <button type="button" class="btn-sm" data-win-zoom="${esc(w.hwnd)}">크게 보기</button>
-              <button type="button" class="btn-sm" data-win-focus="${esc(w.hwnd)}" title="이 창을 화면 맨 앞으로 가져오기">${UI_ICO.external} 앞으로</button>
+              ${w.minimized ? '' : `<button type="button" class="btn-sm" data-win-zoom="${esc(w.hwnd)}">크게 보기</button>`}
+              <button type="button" class="btn-sm" data-win-focus="${esc(w.hwnd)}" title="이 창을 화면 맨 앞으로 가져오기">${UI_ICO.external} ${w.minimized ? '창 복원 · 앞으로' : '앞으로'}</button>
             </div>
           </div>
-        </article>`;
-      }).join('');
-      bodyEl.innerHTML = cardsHTML;
+        </article>`];
+      });
+      if (!count && $('[data-w-error]', rootEl).hidden) {
+        cardsHTML.push(['empty','<div class="h-empty-card win-empty"><b>이 세션에서 제어 중인 창이 없습니다</b></div>']);
+      }
+      updateWindowRows(bodyEl, cardsHTML);
+      grid.sync();
     };
 
     const currentViewGen = () => (typeof viewGen === 'number' ? viewGen : window.viewGen);
-    const windowsUrl = () => `/api/term/windows?${new URLSearchParams({ id: termId || '', sid: sessionId, pid: consolePid || '' })}`;
-    const refreshWindows = async (refreshSnaps = true) => {
-      if (gen !== currentViewGen() || !rootEl.isConnected) return;
-      const r = await api(windowsUrl()).catch(() => null);
-      if (!r || r.ok === false || gen !== currentViewGen() || !rootEl.isConnected) return;
-      winList = r.windows || [];
-      managedTerms = r.terminals || [];
-      if (refreshSnaps) snapNonce = Date.now();
-      renderWindows();
-    };
+    const ownerStart = termId && state.terms.find(t => String(t.id) === String(termId))?.startedAt;
+    const windowsUrl = () => '/api/term/windows?' + new URLSearchParams({
+      id:termId || '', sid:sessionId, pid:consolePid || '', ...(ownerStart && {expectedStartedAt:ownerStart})
+    });
+    const current = () => !life.signal.aborted && gen === currentViewGen() && rootEl.isConnected;
+    const active = () => current() && !document.hidden && isOpen() && !lightbox?.open && !shellDialog?.open;
+    const grid = watchWindowGrid(rootEl, active);
+    function scheduleShots() {
+      clearTimeout(snapTimer);
+      snapTimer = null;
+      if (!active() || !winAuto || !winList.some(w => !w.minimized)) return;
+      snapTimer = setTimeout(() => {
+        snapTimer = null;
+        if (active()) grid.update();
+        scheduleShots();
+      }, hubReadPace.delay(3500));
+    }
+    function pause(keep = !winAuto) {
+      clearTimeout(winPollTimer);
+      clearTimeout(snapTimer);
+      request?.abort();
+      request = null;
+      snapTimer = null;
+      $('[data-w-refresh]', rootEl)?.removeAttribute('aria-busy');
+      lightbox?._pause();
+      grid.pause(keep);
+    }
+    function resume() {
+      if (!active()) return;
+      if (winAuto || lastCount === undefined) void refreshWindows(true);
+      else grid.sync();
+    }
+    async function refreshWindows(refreshSnaps = true) {
+      if (!active()) return;
+      clearTimeout(winPollTimer);
+      request?.abort();
+      const read = request = new AbortController();
+      const error = $('[data-w-error]', rootEl);
+      const button = $('[data-w-refresh]', rootEl);
+      if (refreshSnaps) button.setAttribute('aria-busy','true');
+      try {
+        const r = await api(windowsUrl(), {requireOk:true, signal:AbortSignal.any([read.signal,AbortSignal.timeout(15000)])});
+        if (!active() || read.signal.aborted) return;
+        if (!r || (r.ok === false && !r.terminals?.length)) throw new Error(r?.error || '창 목록을 불러오지 못했습니다.');
+        error.hidden = r.ok !== false;
+        if (!error.hidden) error.textContent = r.error || '창 목록을 불러오지 못했습니다.';
+        winList = r.windows || [];
+        managedTerms = r.terminals || [];
+        renderWindows();
+        if (refreshSnaps) grid.update();
+        if (refreshSnaps || !snapTimer || !winList.length) scheduleShots();
+      } catch (err) {
+        if (read.signal.aborted || !active()) return;
+        error.textContent = err.message;
+        error.hidden = false;
+        if ([401,403,409].includes(err.status) || (!winList.length && !managedTerms.length)) {
+          clearTimeout(snapTimer);
+          snapTimer = null;
+          winList = managedTerms = [];
+          renderWindows();
+          grid.pause();
+        }
+      } finally {
+        if (request === read) {
+          request = null;
+          button.removeAttribute('aria-busy');
+          if (active() && winAuto) winPollTimer = setTimeout(() => refreshWindows(false), hubReadPace.delay(5000));
+        }
+      }
+    }
     function dispose() {
-      clearInterval(winPollTimer);
-      clearInterval(snapTimer);
-      clearPreviews();
+      life.abort();
+      pause(false);
+      lightbox?.close();
       if (mountedWindows?.dispose === dispose) mountedWindows = null;
     }
-    mountedWindows = { refreshWindows, dispose };
+    mountedWindows = { refreshWindows, dispose, pause, resume };
 
     rootEl.addEventListener('click', async (e) => {
+      if (!active()) return;
       const endButton = e.target.closest('[data-win-end-term], [data-win-end-hwnd]');
       if (endButton) {
         if (closingWindow) return;
         const term = managedTerms.find(t => String(t.id) === endButton.dataset.winEndTerm);
         const win = winList.find(w => w.closable && String(w.hwnd) === endButton.dataset.winEndHwnd);
-        if ((!term && !win) || !await confirmHubMessage(`“${term ? termLabel(term) : win.title}”을(를) 종료할까요?`)) return;
+        if (!term && !win) return;
         closingWindow = true;
-        endButton.disabled = true;
         try {
+          if (!await confirmHubMessage(`“${term ? termLabel(term) : win.title}”을(를) 종료할까요?`)) return;
+          if (!active() || !rootEl.contains(endButton)) return;
+          endButton.disabled = true;
           const result = await api(windowsUrl(), { method: 'POST', requireOk: true,
-            body: term ? { termId: term.id } : { hwnd: win.hwnd, pid: win.pid } });
+            body: term ? { termId: term.id, expectedStartedAt: term.startedAt } : { hwnd: win.hwnd, pid: win.pid } });
           if (!result.closeRequested) throw new Error('Hub 서버를 다시 시작하면 창 종료를 사용할 수 있습니다.');
           await refreshWindows(false);
         } catch (error) { toast(error.message, 5000, 'danger'); }
@@ -289,14 +514,20 @@
       const selBtn = e.target.closest('[data-win-sel]');
       if (selBtn) {
         selectedHwnd = selBtn.dataset.winSel;
-        snapNonce = Date.now();
         renderWindows();
+        const selected = $('[data-w-tabs] .on', rootEl);
+        selected?.focus({preventScroll:true});
+        selected?.scrollIntoView({block:'nearest',inline:'nearest'});
         return;
       }
       const focusBtn = e.target.closest('[data-win-focus]');
       if (focusBtn) {
-        await api('/api/window/focus', { method: 'POST', body: { hwnd: Number(focusBtn.dataset.winFocus) } });
-        setTimeout(() => refreshWindows(true), 350);
+        const w = winList.find(x => String(x.hwnd) === focusBtn.dataset.winFocus);
+        if (!w || focusBtn.disabled) return;
+        focusBtn.disabled = true;
+        try {
+          if (await focusWindow(w)) setTimeout(() => refreshWindows(true), 350);
+        } finally { focusBtn.disabled = false; }
         return;
       }
       const zoomEl = e.target.closest('[data-win-zoom]');
@@ -304,33 +535,27 @@
         const w = winList.find((x) => String(x.hwnd) === String(zoomEl.dataset.winZoom));
         if (w && !w.minimized) openLightbox(w);
       }
-    });
+    }, {signal:life.signal});
 
     $('[data-w-new]', rootEl).onclick = () => {
       const owner = termId || sessionId ? { termId: termId ? String(termId) : '', sessionId } : null;
       openNewTermDrawer(cwd, owner ? () => refreshWindows(false) : null, null, '', owner);
     };
     $('[data-w-refresh]', rootEl).onclick = () => refreshWindows(true);
-    $('[data-w-auto]', rootEl).onchange = (e) => { winAuto = !!e.target.checked; };
+    $('[data-w-auto]', rootEl).onchange = e => {
+      winAuto = e.target.checked;
+      clearTimeout(winPollTimer);
+      clearTimeout(snapTimer);
+      if (winAuto) void refreshWindows(true);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) pause();
+      else if (lightbox?.open) lightbox._refresh();
+      else resume();
+    }, {signal:life.signal});
 
-    if (isOpen()) refreshWindows(false);
-    winPollTimer = setInterval(() => {
-      if (gen !== currentViewGen() || !rootEl.isConnected) return dispose();
-      if (isOpen()) refreshWindows(false);
-    }, 5000);
-    snapTimer = setInterval(() => {
-      if (gen !== currentViewGen() || !rootEl.isConnected) return;
-      if (isOpen() && winAuto && winList.some((w) => !w.minimized)) {
-        snapNonce = Date.now();
-        const imgs = [...rootEl.querySelectorAll('[data-w-body] img[src*="/api/window/shot"]')];
-        const batch = imgs.slice(0, 6);
-        batch.forEach((img) => {
-          img.src = img.src.replace(/ts=\d+/, `ts=${snapNonce}`);
-        });
-      }
-    }, 3500);
-
-    return { refreshWindows, renderWindows };
+    if (isOpen()) void refreshWindows(false);
+    return {refreshWindows, pause, resume};
   }
 
   // Create a composable, drag-reorderable, multi-resizer docking workspace
@@ -424,6 +649,7 @@
         const el = paneEls.get(id);
         if (!el) continue;
         const vis = openSet.has(id);
+        if (!vis && !el.hidden) panelsMeta[id]?.onHide?.();
         el.hidden = !vis;
         el.classList.toggle('single', visibleIds.length === 1 && vis);
         if (vis) {

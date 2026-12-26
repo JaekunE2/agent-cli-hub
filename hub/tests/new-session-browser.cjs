@@ -19,6 +19,16 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       await p.goto(app.url+'/#home');
       await p.waitForFunction(()=>booted);
       await p.evaluate(()=>{
+        const recent=state.recent;
+        state.recent=[{cwd:'D:/old/.hub-worktrees/task-12345678'}];
+        openNewTermDrawer('',null,'codex');
+        state.recent=recent;
+      });
+      assert.equal(await p.inputValue('#nCwd'),'');
+      assert.equal(await p.isChecked('#nWorktree'),false);
+      await p.keyboard.press('Escape');
+      await p.locator('#nCwd').waitFor({state:'detached'});
+      await p.evaluate(()=>{
         state.features.localLlm=true;
         state.usage={accounts:[{provider:'Claude'},{provider:'ChatGPT'}]};
         openNewTermDrawer('D:/new draft',null,'codex');

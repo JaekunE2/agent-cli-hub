@@ -1,4 +1,5 @@
 import {advance} from './discussion.mjs'
+import {settle} from './integrated-review.mjs'
 import {verdict} from './improve.mjs'
 import {instruction,clean} from './integrated-plan.mjs'
 
@@ -34,11 +35,8 @@ export async function run(job,ask,save){
     while(!job.stop){
       const row=job.steps.find(r=>!r.result)
       if(!row){
-        if(job.mode==='discussion'){job.status='토의 완료';return}
-        const gate=job.steps.at(-1)
-        if(gate.decision==='목표 충족'){job.status='승인 대기';return}
-        if(job.steps.length>=7){job.status='보완 필요';return}
-        job.steps.push({title:'추가 수정',by:job.steps.at(-2).by},{title:'G2 재검수',by:gate.by})
+        const status=settle(job)
+        if(status){job.status=status;return}
         continue
       }
       if(job.pause){job.status='일시정지';return}

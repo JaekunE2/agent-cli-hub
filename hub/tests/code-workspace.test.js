@@ -76,6 +76,9 @@ test('code-workspace lists tree, reads/writes safely, blocks traversal & binary,
     fs.writeFileSync(path.join(dir, 'ignored.txt'), 'uniqueUntrackedToken\n');
     const sNew = await searchWorkspaceCode(dir, 'uniqueUntrackedToken');
     assert.equal(sNew.engine, 'git-grep');
+    const filtered=await searchWorkspaceCode(dir,'uniqueUntrackedToken',{matchFile:f=>f.endsWith('.txt')});
+    assert.deepEqual(filtered.matches,[]);
+    await assert.rejects(searchWorkspaceCode(dir,'hello',{signal:AbortSignal.abort()}),{name:'AbortError'});
     assert.equal(sNew.matches.length, 1);
     assert.equal(sNew.matches[0].file, 'src/brand-new.js');
 
@@ -110,6 +113,9 @@ test('code-workspace lists tree, reads/writes safely, blocks traversal & binary,
     assert.match(fs.readFileSync(path.join(sub, 'app.js'), 'utf8'), /hello hub/);
 
     fs.writeFileSync(path.join(sub, 'app.js'), 'const greeting = "hello v2";\n');
+    assert.equal(git(dir, ['diff','--cached','--name-only','-z']),name+'\0');
+    assert.match((await gc.draftCommitMessage(dir)).message, /한글 파일\.js/);
+    await gc.unstageFile(dir,name);
     const draft = await gc.draftCommitMessage(dir);
     assert.match(draft.message, /app\.js/);
     const committed = await gc.commitChanges(dir, 'feat: update app', { stageAll: true });

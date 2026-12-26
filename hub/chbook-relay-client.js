@@ -38,6 +38,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
   let retries = 0;
   let lastError = '';
   const localSockets = new Map();
+  const forwardedReads = new Set();
 
   function loadCfg() {
     try {
@@ -93,7 +94,10 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     }
   }
 
-  function cleanupLocalSockets() {
+  function cleanupForwarding() {
+    // The old tunnel cannot receive a reply. Never cancel a submitted command or write.
+    for (const read of forwardedReads) read.destroy();
+    forwardedReads.clear();
     for (const entry of localSockets.values()) {
       try { (entry.ws || entry).close(); } catch {}
     }
@@ -138,11 +142,15 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
       headers: { 'content-type': 'application/json; charset=utf-8' },
       body: Buffer.from(JSON.stringify({ error: err.message })).toString('base64'),
     });
-    const up = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout: 25_000 }, (res) => {
+    // Input readiness can take 45s. Leave time for verification and the browser's receipt lookup.
+    const lookup = /^POST$/i.test(method) && /^\/api\/(?:term\/(?:delivery|launch)|console\/delivery)(?:\?|$)/.test(reqPath);
+    const timeout = lookup || /^\/api\/(?:term\/(?:send|new|chat-queue)|console\/send)(?:\?|$)/.test(reqPath) ? 55_000 : 25_000;
+    const up = http.request({ hostname: '127.0.0.1', port, path: reqPath, method, headers, timeout }, (res) => {
       const chunks = [];
       res.on('error', fail);
-      res.on('data', (c) => chunks.push(c));
+      res.on('data', (c) => { if (tunnelWs === source) chunks.push(c); });
       res.on('end', () => {
+        if (completed || tunnelWs !== source) return;
         const outHeaders = {};
         for (const [k, v] of Object.entries(res.headers)) {
           if (['connection', 'transfer-encoding', 'set-cookie'].includes(k.toLowerCase())) continue;
@@ -157,6 +165,10 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         });
       });
     });
+    if (lookup || /^(GET|HEAD)$/i.test(method)) {
+      forwardedReads.add(up);
+      up.once('close', () => forwardedReads.delete(up));
+    }
     up.on('timeout', () => up.destroy(new Error('허브 응답 시간 초과')));
     up.on('error', fail);
     if (bodyBuf.length) up.write(bodyBuf);
@@ -176,14 +188,14 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         'x-hub-relay-role': role,
       },
     });
-    const entry = { ws: localWs, queue: [] };
+    const entry = { ws: localWs, queue: [], bytes:0 };
     localSockets.set(sockId, entry);
     localWs.on('open', () => {
       if (localSockets.get(sockId) !== entry) return;
       for (const frame of entry.queue) {
         if (localWs.readyState === WebSocket.OPEN) localWs.send(frame);
       }
-      entry.queue.length = 0;
+      entry.queue.length = entry.bytes = 0;
     });
     localWs.on('message', (data, isBinary) => {
       if (localSockets.get(sockId) !== entry) return;
@@ -286,11 +298,24 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         } else if (msg.type === 'ws_open') {
           handleWsOpen(msg);
         } else if (msg.type === 'ws_msg') {
-          const entry = localSockets.get(String(msg.sockId || ''));
+          const sockId = String(msg.sockId || '');
+          const entry = localSockets.get(sockId);
           if (entry) {
             const payload = msg.binary ? Buffer.from(String(msg.data || ''), 'base64') : String(msg.data || '');
             if (entry.ws.readyState === WebSocket.OPEN) entry.ws.send(payload);
-            else if (entry.ws.readyState === WebSocket.CONNECTING && entry.queue.length < 64) entry.queue.push(payload);
+            else if (entry.ws.readyState === WebSocket.CONNECTING) {
+              const bytes=Buffer.byteLength(payload);
+              if (entry.bytes+bytes>2*1024*1024 || entry.queue.length>=4096) {
+                // Never start a terminal with a truncated sequence of input.
+                lastError='터미널 연결 대기 중 입력 한도를 초과했습니다. 다시 연결하고 입력을 확인하세요.';
+                localSockets.delete(sockId);
+                sendJson({type:'ws_close',sockId,code:1013,reason:'INPUT_QUEUE_FULL'});
+                entry.ws.close();
+              } else {
+                entry.bytes+=bytes;
+                entry.queue.push(payload);
+              }
+            }
           }
         } else if (msg.type === 'ws_close') {
           const sockId = String(msg.sockId || '');
@@ -303,7 +328,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
         if (tunnelWs !== ws) return;
         connected = false;
         serverSupportsGzip = false;
-        cleanupLocalSockets();
+        cleanupForwarding();
         if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
         tunnelWs = null;
         scheduleReconnect();
@@ -326,7 +351,7 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     clearTimers();
     connected = false;
     serverSupportsGzip = false;
-    cleanupLocalSockets();
+    cleanupForwarding();
     if (tunnelWs) {
       const ws = tunnelWs;
       tunnelWs = null;
@@ -352,11 +377,13 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     return status();
   }
 
-  async function status() {
+  async function status({fallbackOnly = false} = {}) {
+    if (fallbackOnly) return fallbackStatus();
     const cfg = ensureCfg();
     const hubId = cfg.hubId || await resolveHubId();
     const fixedUrl = `${cfg.relayUrl}/h/${encodeURIComponent(hubId)}/`;
-    let remote = { online: connected, maxDevices: MAX_DEVICES, devices: [], pendingPair: null };
+    let remote = { online: false, maxDevices: MAX_DEVICES, devices: [], pendingPair: null };
+    let remoteVerified = false, devicesVerified = false;
     try {
       const res = await fetcher(`${cfg.relayUrl}/api/relay/status/${encodeURIComponent(hubId)}`, {
         headers: { 'X-Relay-Secret': cfg.secret },
@@ -364,10 +391,13 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
       });
       if (res.ok) {
         const d = await res.json();
+        if (!d || typeof d !== 'object') throw new Error('Invalid relay status');
+        remoteVerified = typeof d.online === 'boolean';
+        devicesVerified = Array.isArray(d.devices);
         remote = {
           online: Boolean(d.online),
           maxDevices: Number(d.maxDevices || MAX_DEVICES),
-          devices: Array.isArray(d.devices) ? d.devices : [],
+          devices: devicesVerified ? d.devices : [],
           pendingPair: d.pendingPair || null,
         };
       }
@@ -375,7 +405,9 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     return {
       ok: true,
       enabled: cfg.enabled,
-      connected: cfg.enabled && connected && remote.online,
+      connected: cfg.enabled && connected && remoteVerified && remote.online,
+      remoteVerified,
+      devicesVerified,
       hubId,
       relayUrl: cfg.relayUrl,
       fixedUrl,
@@ -434,15 +466,20 @@ function createCHBookRelayClient({ hub, port, internalSecret, configFile, fetche
     disconnect();
   }
 
-  function getFixedUrlSync() {
+  function fallbackStatus() {
     try {
       const cfg = loadCfg();
       const chCfg = hub?.chbook?.getConfig?.() || {};
       const hubId = String(cfg.hubId || chCfg.hubId || '').trim();
-      if (!hubId) return '';
+      if (!hubId) return {ok:true,enabled:false,fixedUrl:''};
       const base = cfg.relayUrl || normalizeRelayBase(chCfg.url || DEFAULT_RELAY_URL);
-      return `${base}/h/${encodeURIComponent(hubId)}/`;
-    } catch { return ''; }
+      return {ok:true,enabled:!!cfg.enabled,fixedUrl:`${base}/h/${encodeURIComponent(hubId)}/`};
+    } catch { return {ok:false,enabled:false,fixedUrl:''}; }
+  }
+
+  function getFixedUrlSync({enabledOnly = false} = {}) {
+    const fallback = fallbackStatus();
+    return enabledOnly && !fallback.enabled ? '' : fallback.fixedUrl;
   }
 
   return { status, toggle, createPairCode, revokeDevice, connect, disconnect, startIfEnabled, stop, getFixedUrlSync, isConnected: () => connected };

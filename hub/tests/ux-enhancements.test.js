@@ -30,6 +30,7 @@ test('classifyStallReason distinguishes approval hints, selection, auth, hooks, 
 test('interactive-ux extractPlanSteps, buildPlanChecklistHTML, and buildTurnFooterHTML work safely', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'interactive-ux.js'), 'utf8');
   const sandbox = {
+    hubRelayPrefix: '',
     window: { addEventListener: () => {}, matchMedia: () => ({ matches: false, addEventListener: () => {} }) },
     document: { addEventListener: () => {}, querySelector: () => null, querySelectorAll: () => [], body: { appendChild: () => {} }, readyState: 'loading' },
     localStorage: { getItem: () => null, setItem: () => {} },

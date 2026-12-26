@@ -38,11 +38,11 @@ test('mobile worker keeps relay navigation, sharing and push together', async ()
   assert.equal(handlers.fetch.length, 2);
 });
 
-function createSwHarness({ fetchImpl, bakedFixedUrl = '', timeoutMs } = {}) {
+function createSwHarness({ fetchImpl, bakedFixedUrl = '', timeoutMs, beforePut } = {}) {
   const listeners = new Map();
   const store = new Map();
   const mockCache = {
-    put: async (key, res) => { store.set(key, res); },
+    put: async (key, res) => { await beforePut?.(); store.set(key, res); },
     match: async (key) => store.get(key) || undefined,
   };
   const mockSelf = {
@@ -132,6 +132,26 @@ test('disabled relay respects direct failures even with a baked URL', async () =
   assert.equal(h.dispatchFetch({ mode: 'navigate', method: 'POST', url }), null);
   const res = await h.dispatchFetch({ mode: 'navigate', url });
   assert.equal(res.status, 503);
+  await h.postMessage({ type: 'SET_RELAY_FALLBACK', fixedUrl: VALID_FIXED, enabled: true });
+  await h.postMessage({ type: 'SET_RELAY_FALLBACK', fixedUrl: '', enabled: false });
+  assert.equal((await h.dispatchFetch({ mode: 'navigate', url })).status, 503);
+});
+
+test('a slow write cannot restore a disabled relay address', async () => {
+  const first = Promise.withResolvers(), release = Promise.withResolvers();
+  let writes = 0;
+  const h = createSwHarness({ beforePut: () => {
+    if (++writes === 1) { first.resolve(); return release.promise; }
+  } });
+  const saving = h.postMessage({ type: 'SET_RELAY_FALLBACK', fixedUrl: VALID_FIXED, enabled: true });
+  await first.promise;
+  const disabling = h.postMessage({ type: 'SET_RELAY_FALLBACK', fixedUrl: '', enabled: false });
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  await Promise.all([saving, disabling]);
+  const saved = await h.store.get('/__relay_meta__').json();
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.fixedUrl, '');
 });
 
 test('sw.js renders 3-step connection progress page when direct navigate fails', async () => {

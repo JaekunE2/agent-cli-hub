@@ -8,7 +8,7 @@ function reviewTarget(hub, project, task) {
   if (settings?.source === 'custom') return settings.target;
   if (settings?.source !== 'role' && task.apiExecution) return task.apiExecution;
   const config = resolveTaskConfig(project, settings?.source === 'role' ? { kind: 'review', role: 'review' }
-    : { ...task, kind: 'review', role: 'review' }, hub.projectHarness?.get?.(), { preferProject: settings?.source !== 'role' });
+    : { ...task, kind: 'review', role: 'review' }, hub.projectHarness?.get?.(), { preferProject: settings?.source !== 'role', hub });
   const account = /^(?:default|__cli__:.*)$/.test(config.account || '') ? '' : config.account || '';
   return { agent: config.agent, account, model: config.model || '', effort: config.effort || '' };
 }

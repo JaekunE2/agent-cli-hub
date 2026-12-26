@@ -16,11 +16,22 @@ const {chromium}=require('playwright');
    await p.locator('#chatMsgsHost .msg.user').first().waitFor();
    const tools=async label=>{
      await p.locator('[data-chat-tools]').first().click();
-     await p.getByText(label,{exact:true}).last().click();
+     if(width===390){
+       const menu=p.locator('.more-menu');
+       assert.ok(await menu.getByRole('menuitem').count()<=4);
+       await menu.getByText('더 보기',{exact:true}).click();
+       if(label==='채팅 미니맵'){
+         await menu.getByText('뒤로 가기',{exact:true}).click();
+         await menu.getByText('터미널 조작',{exact:true}).waitFor();
+         await menu.getByText('더 보기',{exact:true}).click();
+       }
+     }
+     const menu=p.locator('.more-menu');
+     await menu.getByRole('menuitem',{name:label,exact:true}).waitFor();
+     assert.equal(await menu.getByText(/집중 모드/).count(),0);
+     await menu.getByRole('menuitem',{name:label,exact:true}).click();
    };
-   await tools('집중 모드');
-   assert.equal(await p.locator('#bar').isVisible(),false);
-   await p.locator('[data-end-focus]').click();
+   await p.locator('#bar').waitFor();
    const prompt=p.locator('[data-chat-prompt]').first();
    await prompt.focus();
    if(width===390){

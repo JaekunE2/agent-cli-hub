@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const fingerprint = text => require('node:crypto').createHash('sha256').update(text).digest('base64url');
 const { existing, transcriptFile, readEvents, safeId, safeTermId, parentSession } = require('./subagent-files');
 const { applyEvent, finish } = require('./subagent-state');
 const { outputText } = require('./subagent-events');
@@ -28,7 +29,9 @@ function scopeFor(hub, { termId, sessionId, agent } = {}) {
   if (!scopes) monitors.set(hub, scopes = new Map());
   const key = term ? `term:${term.id}` : sid;
   let state = scopes.get(key);
-  if (!state || (state.sessionId && sid && state.sessionId !== sid)) {
+  const startedAt = term?.startedAt || term?.meta?.spawnedAt;
+  if (!state || (state.sessionId && state.sessionId !== sid)
+      || (state.term && (state.startedAt !== startedAt || (!startedAt && state.term !== term)))) {
     if (scopes.size >= 256 && !scopes.has(key)) scopes.delete(scopes.keys().next().value);
     state = (term && sid && scopes.get(sid)) || { calls: new Map(), pending: new Map(), cursor: {}, children: new Map(), hooks: new Set(), workers: new Map() };
     scopes.set(key, state);
@@ -37,28 +40,44 @@ function scopeFor(hub, { termId, sessionId, agent } = {}) {
   const keepFile = state.file && state.sessionId === sid && fs.existsSync(state.file);
   const file = keepFile ? state.file : transcriptFile(hub, sid, term);
   if (file !== state.file) state.cursor = {};
-  Object.assign(state, { sessionId: sid, file, term, agent: (term && hub.agentOf?.(term)) || hub.index?.get(sid)?.agent || agent || 'claude' });
+  Object.assign(state, { sessionId: sid, file, term, startedAt, agent: (term && hub.agentOf?.(term)) || hub.index?.get(sid)?.agent || agent || 'claude' });
   return state;
 }
 
 function claudeLogs(state) {
   if (!state.file || state.agent !== 'claude') return;
   const dir = path.join(path.dirname(state.file), path.basename(state.file, '.jsonl'), 'subagents');
-  const unmatched = [...state.calls.values()].filter(call => !call.childId && call.prompt);
-  const candidates = new Map();
-  if (unmatched.length && fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) {
+  const unmatched = new Map(), known = new Set();
+  for (const call of state.calls.values()) {
+    if (call.childId) known.add(call.childId);
+    else if (call.prompt) {
+      const key = fingerprint(call.prompt);
+      if (!unmatched.has(key)) unmatched.set(key, []);
+      unmatched.get(key).push(call);
+    }
+  }
+  // Match only unique prompts. Keep bounded fingerprints, never the other children's messages.
+  const candidates = new Map(), heads = new Map();
+  if (unmatched.size && fs.existsSync(dir)) for (const name of fs.readdirSync(dir)) {
     const id = /^agent-([\w-]+)\.jsonl$/.exec(name)?.[1];
-    if (!id || [...state.calls.values()].some(call => call.childId === id)) continue;
-    const file = existing(path.join(dir, name));
-    if (!file) continue;
+    if (!id || known.has(id)) continue;
+    const file = path.join(dir, name);
+    const head = {...state.heads?.get(file)};
     let first;
-    readEvents(file, {}, e => { if (e.type === 'user') first ??= e; }, 256_000, true);
-    const matches = unmatched.filter(call => call.prompt === first?.text && (!first.ts || first.ts >= call.startedAt - 2000));
+    const changed = readEvents(file, head, e => { if (e.type === 'user') first ??= e; }, 256_000, true, {verifyPath:true});
+    if (changed == null) continue;
+    if (changed) {
+      head.prompt = typeof first?.text === 'string' && fingerprint(first.text);
+      head.ts = first?.ts;
+    }
+    if (heads.size < 256) heads.set(file, head);
+    const matches = (unmatched.get(head.prompt) || []).filter(call => !head.ts || head.ts >= call.startedAt - 2000);
     if (matches.length === 1) {
       const call = matches[0];
       candidates.set(call, candidates.has(call) ? null : id);
     }
   }
+  state.heads = heads;
   for (const [call, id] of candidates) if (id) call.childId = id;
   for (const call of state.calls.values()) {
     if (safeId(call.childId)) call.logPath = existing(path.join(dir, `agent-${call.childId}.jsonl`));
@@ -125,9 +144,19 @@ function sync(hub, state) {
   state.parentStatus = status;
   const stoppedAt = Math.max(state.idleAt || 0, state.parentEnd || 0, term?._subagentsInterruptedAt || 0,
     status === 'exited' ? term.exitedAt || now : 0);
+  let targets;
   for (const call of calls.values()) {
     if (call.childSessionId) {
-      const target = [...hub.terms.values()].find(t => t !== term && parentSession(hub, t) === call.childSessionId);
+      // Resolve terminal identities once per poll. A later poll may see a resumed session.
+      if (!targets) {
+        targets = new Map();
+        for (const t of hub.terms.values()) {
+          if (t === term) continue;
+          const sid = parentSession(hub, t);
+          if (sid && !targets.has(sid)) targets.set(sid, t);
+        }
+      }
+      const target = targets.get(call.childSessionId);
       call.targetTermId = target ? String(target.id) : undefined;
       const indexedChild = hub.index?.get(call.childSessionId);
       const needLogLookup = !call.logPath && (indexedChild?.file || !call._logCheckAt || (call.status === 'running' ? now - call._logCheckAt > 4000 : now - call._logCheckAt > 30_000));
@@ -267,6 +296,7 @@ function createSubagentSummary(hub, read = listSubagents) {
 function listSubagents(hub, params) {
   return listCalls(hub, params).map(({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath, daemon }) =>
     ({ id, agent, tool, name, description, status, startedAt, finishedAt, targetSessionId, targetTermId, logPath,
+      ...(targetTermId && { targetStartedAt:hub.terms.get(targetTermId)?.startedAt }),
       ...(daemon ? { daemon: true } : {}) }));
 }
 
@@ -275,6 +305,15 @@ function readSubagentDetail(hub, { id, logPath, ...params }) {
   if (!call || (logPath && logPath !== call.logPath)) return {
     ok: false, ...(call && logPath ? { invalidPath: true } : {}), error: '서브에이전트를 찾을 수 없습니다.',
   };
+  const prompt = String(call.prompt || '').slice(0, 12_000);
+  let revision;
+  if (params.rows) {
+    const stat = call.logPath && fs.statSync(call.logPath, {throwIfNoEntry:false});
+    const stamp = [params.termId, params.sessionId, params.expectedStartedAt, id, call.startedAt,
+      call.status, prompt, call.lastMessage, call.logPath, stat?.ino, stat?.size, stat?.mtimeMs, stat?.ctimeMs];
+    revision = fingerprint(JSON.stringify(stamp)).slice(0,22);
+    if (revision === params.revision) return { ok:true, unchanged:true, revision };
+  }
   const events = [];
   let latest = '';
   readEvents(call.logPath, {}, e => {
@@ -286,7 +325,7 @@ function readSubagentDetail(hub, { id, logPath, ...params }) {
     if (events.length > 100) events.shift();
   }, 500_000);
   const lastMessage = (call.status !== 'running' && call.lastMessage) || latest || call.lastMessage || '';
-  return { ok: true, prompt: String(call.prompt || '').slice(0, 12_000), events, lastMessage: lastMessage.slice(0, 12_000), status: call.status };
+  return { ok: true, prompt, events, lastMessage: lastMessage.slice(0, 12_000), status: call.status, ...(revision && { revision }) };
 }
 
 function recordHook(hub, data) {

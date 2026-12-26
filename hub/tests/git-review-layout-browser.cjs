@@ -15,7 +15,7 @@ const fixture=require('./browser-fixture');
     return r.fulfill({json:{ok:true,root:'D:/demo',lazyTabs:new URL(r.request().url()).searchParams.get('view'),
      worktreeDetails:[{path:'D:/demo',branch:'dev',name:'demo',isMain:true,head:'123abcd'}],
      checkpoints:[{id:'manual',source:'manual',label:'manual'},{id:'turn',source:'turn',sessionId:'s',msgIndex:0,label:'chat'}],
-     branch:'dev',pushTarget:'mirror/side',diff:'+'+'line'.repeat(141),
+     branch:'dev',pushTarget:'mirror/side',version:'v1',diff:'@@ -1 +1 @@\n-old\n+'+'line'.repeat(141),
      staged:[{status:'M',path:'file-1',added:17,removed:4}],unstaged:[{status:'M',path:'file-2'}],untracked:[{status:'?',path:'new-3'}]}});
    });
    await p.goto(app.url);
@@ -26,6 +26,10 @@ const fixture=require('./browser-fixture');
    await p.locator('[data-gr-revert]:enabled').waitFor();
    await p.click('[data-gr-step="1"]');
    assert.match(await p.locator('[data-gr-diff-file]').textContent(),/file-2/);
+   await p.click('[data-gr-hunk-act=revert]');
+   await p.locator('dialog.hub-confirm').getByText(/백업한 뒤/).waitFor();
+   await p.click('.hub-confirm [value=cancel]');
+   assert.equal(writes.length,0);
    await p.check('[data-gr-wrap]');
    assert.equal(await p.locator('.pg-diff-pre').evaluate(e=>getComputedStyle(e).whiteSpace),'pre-wrap');
    await p.click('[data-gr-step="1"]');

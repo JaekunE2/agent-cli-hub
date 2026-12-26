@@ -1,5 +1,14 @@
 let projectId = '', projectTab = 'board';
 const projectRecentPlan = new Map();
+
+async function openProjectWiki(p) {
+  try {
+    const {showWiki} = await import(`${hubRelayPrefix}/group-wiki.js?project=1`);
+    if (state.sel.kind === 'projects' && state.sel.id === p.id) showWiki(p,document.body,true);
+  } catch (e) {
+    toast('프로젝트 위키를 열지 못했습니다. ' + e.message,4000,'danger');
+  }
+}
 const subChatSeenKey = (projectId, taskId, chatId) => `ach.subchat-seen:${projectId}:${taskId}:${chatId}`;
 const projectStages = [['planned', '대기'], ['doing', '진행'], ['review', '검토'], ['merge', '병합'], ['done', '완료']];
 const projectTaskKinds = [['plan', '설계·기획'], ['dev', '개발·구현'], ['test', '테스트·검증'], ['review', '교차 리뷰·감사'], ['ops', '배포·문서']];
@@ -54,7 +63,17 @@ async function saveProject(p, tab, version, onSaved) {
   const gen = viewGen;
   const r = await api('/api/projects', { method: 'POST', body: projectDraft(p) });
   if (r.error) throw new Error(r.error);
+  if (!r.project?.id) throw new Error('저장 결과를 확인할 수 없습니다. 프로젝트를 다시 열어 확인하세요.');
   onSaved?.(r.project);
+  if (p.snapshotVersion || p.restoreVersion) {
+    const saved = r.project;
+    state.projects = state.projects.map(row => row.id === saved.id && !(row.revision > saved.revision)
+      ? { ...row, ...saved } : row);
+    if (state.sel.kind === 'projects' && state.sel.id === saved.id && gen === viewGen) {
+      await openProject(saved.id, tab || projectTab, version);
+    }
+    return;
+  }
   if (Array.isArray(r.autoStarted) && r.autoStarted.length) {
     toast(`자동 진행: 후속 작업 ${r.autoStarted.length}개 터미널을 시작했습니다.`);
     if (typeof refreshOverview === 'function') refreshOverview();
@@ -82,6 +101,58 @@ function scopedProject(p, number) {
   const version = p.versions?.find((entry) => entry.number === number);
   return { ...p, tasks: p.tasks.filter((task) => (task.version || '') === (version?.number || '')),
     scope: { number: version?.number || '', version, allTasks: p.tasks } };
+}
+
+function projectWorkspaceReason(p,t) {
+  if(t.worktreePath)return '기존 격리 폴더 · '+t.worktreePath;
+  if(p.scope?.version?.workspace)return '버전 폴더 · '+p.scope.version.workspace;
+  if(t.writePaths?.length===0)return '원본 폴더 · 읽기 전용';
+  if(t.stage==='planned' && p.worktreeIsolation!==false && (p.autopilot||t.leaderTurnId)){
+    if(t.writePaths?.length)return 'Git 격리 폴더 생성 예정 · 담당 파일 보호';
+    if(p.tasks.some(other=>other!==t && other.stage!=='done'))return '병렬 실행 시 Git 격리 폴더 생성';
+  }
+  return '원본 폴더 · '+p.cwd;
+}
+function projectAttentionReason(t) {
+  if(t.stage==='done')return '';
+  if(t.reviewStatus==='awaiting-input')return '답변 대기';
+  if(t.reviewStatus==='merge-blocked')return '병합 차단';
+  if(t.launchBlock)return t.launchBlock.message || '실행 차단';
+  if(t.scopeAlert)return '작업 범위 확인';
+  if(t.reviewPaused || t.reviewStatus==='error')return t.reviewNote || '검토 필요';
+  return '';
+}
+function projectOverviewHTML(project) {
+  const linked=(project.linkedProjects||[]).map(id=>state.projects.find(p=>p.id===id)).filter(Boolean);
+  const tasks=project.tasks;
+  if(!tasks.length && !linked.length && !project.decisions) return '';
+  const count=(list,stage)=>list.filter(t=>t.stage===stage).length;
+  const waits=tasks.filter(projectAttentionReason).sort((a,b)=>
+    Number(b.reviewStatus==='awaiting-input')-Number(a.reviewStatus==='awaiting-input'));
+  const evidence=tasks.flatMap(t=>t.reviewRun?.verification?.items || t.checkResults || []);
+  const criteria=tasks.reduce((n,t)=>n+(t.checks?.length||0),0);
+  const estimate=typeof projectFinishEstimate==='function' && projectFinishEstimate(project);
+  const remaining=tasks.filter(t=>t.stage!=='done');
+  const delay=remaining.some(t=>t.reviewStatus==='retry-queued'||t.retryCount)?'재시도':
+    remaining.some(t=>t.reviewRun?.started && t.stage==='review')?'검증 진행 중':'';
+  const eta=project.pausedAt?'일시정지':waits.some(t=>t.reviewStatus==='awaiting-input')?'응답 대기':
+    waits.length?'확인 대기':estimate?'예상 완료 '+new Date(estimate).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):
+    remaining.some(t=>t.stage!=='planned')?'예상 시각 계산 중':'';
+  const scope=projectTokenTotals(project);
+  const hints=[scope?.total?.total && '토큰 '+tokFmt(scope.total.total),
+    scope?.unmeasured && '미집계 '+scope.unmeasured+'건',
+    Number.isFinite(scope?.estimateUsd) && '추정 비용 $'+scope.estimateUsd.toFixed(3),
+    eta,delay].filter(Boolean);
+  if(!linked.length && !waits.length && !project.decisions && !criteria && !hints.length)return '';
+  const lines=[waits.length && '확인 필요 '+waits.length, linked.length && '연결 프로젝트 '+linked.length+'개',
+    project.decisions && '결정 사항',criteria && '검증 결과',hints.length && '작업 통계'].filter(Boolean);
+  return `<details class="pj-review-target pj-overview"${linked.length||waits.length?' data-priority':''}><summary>${lines.join(' · ')}</summary>
+    ${hints.length?`<p class="ums">현재 버전 · ${esc(hints.join(' · '))}</p>`:''}
+    ${project.decisions?`<p>${esc(project.decisions)}</p>`:''}
+    ${criteria?`<p>검증 통과 ${evidence.filter(r=>r.verdict==='APPROVE').length}/${criteria}건</p>`:''}
+    ${waits.map(t=>`<button class="ghost btn-sm" type="button" data-attention-task="${esc(t.id)}">${esc(t.title)} · ${esc(projectAttentionReason(t).slice(0,100))} ↗</button>`).join('')}
+    ${linked.map(p=>`<button type="button" class="ghost btn-sm" data-linked-project="${esc(p.id)}" title="${esc(p.cwd)}">${esc(p.name)} · 전체 ${count(p.tasks,'done')}/${p.tasks.length} 완료 ↗</button>`).join('')}
+  </details>`;
 }
 
 function projectTokenTotals(p) {
@@ -154,12 +225,26 @@ function taskTokenBadgeHTML(p, task, compact = false) {
 }
 window.taskTokenBadgeHTML = taskTokenBadgeHTML;
 
+function projectCostLabel(row){
+  if(!row)return '';
+  const usd=row.estimateUsd;
+  const value=Number.isFinite(usd)?'약 $'+usd.toFixed(usd<.01?6:3):'비용 미확인';
+  return value+(row.unpricedTokens?' · 단가 미반영 '+tokFmt(row.unpricedTokens)+' 토큰':'');
+}
 function openProjectTokensDrawer(p) {
   const tk = projectTokenTotals(p);
   const t = tk.total || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
   const scope = p.versions?.length && p.scope ? (p.scope.number ? `v${p.scope.number}` : '기본 작업') : '프로젝트 전체';
   const measured = tk.sessions || 0;
-  const summary = `<div class="ums">${esc(scope)} · 하위 작업 포함 · 집계 ${measured}개${tk.unmeasured == null ? '' : ` · 미집계 ${tk.unmeasured}개`}</div>`;
+  const roles={plan:'메인 설계',execution:'작업 실행',retry:'재시도',review:'검토',mixed:'실행·재시도 합산',unknown:'역할 미확인'};
+  const breakdown=Object.entries(tk.byRole||{}).map(([role,row])=>
+    `<div class="drw-kv"><span>${roles[role]||'기타'}</span><b>${reportedTokens(row)}${row.unmeasured?' · 미집계 '+row.unmeasured+'건':''} · ${projectCostLabel(row)}</b></div>`).join('');
+  const other=(state.projects||[]).filter(x=>x.id!==p.id).flatMap(x=>x.tasks).filter(t=>t.stage==='doing').length;
+  const whole=p.tokens;
+  const summary = `<div class="drw-kv"><span>프로젝트 누적 · 재시도 포함</span><b>${projectCostLabel(whole)}</b></div>
+    <div class="ums">세션 중복 제외 · 사용량 미수신 ${whole?.unmeasured??0}건 · API 환산 추정치로 실제 청구액과 다를 수 있습니다.</div>
+    ${tk!==whole?`<div class="drw-kv"><span>${esc(scope)}</span><b>${projectCostLabel(tk)}</b></div>`:''}
+    ${breakdown}<div class="ums">다른 프로젝트 진행 카드 ${other}개 · 현재 프로젝트 동시 실행 한도 ${p.maxConcurrent||2}개</div><div class="ums">${esc(scope)} · 하위 작업 포함 · 집계 ${measured}개${tk.unmeasured == null ? '' : ` · 미집계 ${tk.unmeasured}개`}</div>`;
   const drawer = html => openDrawer({ title: `${p.name}${p.versions?.length ? ` · ${scope}` : ''} · 누적 토큰`, bodyHTML: summary + html, footerHTML: '<button data-drw-close>닫기</button>', width: 500 });
   if (!t.total) return drawer(measured
     ? '<div class="drw-kv"><span>총 토큰</span><b>0</b></div>'
@@ -188,7 +273,7 @@ function openProjectTokensDrawer(p) {
         </div>`
       : '';
     return `<div style="padding:9px 0;border-top:1px solid var(--line)">
-      <div class="row" style="justify-content:space-between"><span class="row" style="gap:6px">${kindBadgeHTML(task)}<b>${esc(task.title)}</b>${subs.length ? `<span class="badge">서브 ${subs.length}</span>` : ''}</span><b class="mono">${tokFmt(roll.total.total)}</b></div>
+      <div class="row" style="justify-content:space-between"><span class="row" style="gap:6px">${kindBadgeHTML(task)}<b>${esc(task.title)}</b>${subs.length ? `<span class="badge">서브 ${subs.length}</span>` : ''}</span><b class="mono">${tokFmt(roll.total.total)} · ${projectCostLabel(roll)}</b></div>
       ${chips ? `<div class="pj-tok-sub">${chips}</div>` : ''}
       ${subBreakdown}
     </div>`;
@@ -227,7 +312,36 @@ function projectFileRunLinksHTML(p, taskId) {
 function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onClose, replyDraft) {
   if (!task) return;
   const ico = window.UI_ICO || {};
-  const deps = task.after.map((id) => p.tasks.find((x) => x.id === id)).filter(Boolean);
+  const all = p.scope?.allTasks || p.tasks;
+  const visible = new Set(p.tasks.map(t=>t.id));
+  const byId = new Map(all.map(t=>[t.id,t]));
+  const deps = (task.prerequisites || task.after || []).map(id=>byId.get(id));
+  const followers = all.filter(t=>(t.prerequisites || t.after || []).includes(task.id));
+  // Advisory only. Existing scheduling and workspace checks remain authoritative.
+  const normal = s=>String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
+  const paths = t=>new Set((String(t.detail||'')+' '+t.title)
+    .match(/[a-zA-Z0-9_가-힣./\\-]+\.(?:[cm]?[jt]sx?|py|rs|go|css|html|json|java|cs|cpp|md|yaml|yml)\b/gi)
+    ?.map(s=>s.replace(/\\/g,'/').replace(/^\.\//,'').toLowerCase()));
+  const own=paths(task), overlaps=[], duplicates=[], parallel=[];
+  const ready=t=>t.stage==='planned' && (t.prerequisites||t.after||[]).every(id=>byId.get(id)?.stage==='done');
+  const candidate=ready(task)||task.stage==='doing';
+  for(const t of p.tasks){
+    if(t.id===task.id || t.stage==='done') continue;
+    if(normal(t.title) && normal(t.title)===normal(task.title)) duplicates.push(t);
+    else if(own.size && [...paths(t)].some(path=>own.has(path))) overlaps.push(t);
+    else if(candidate && ready(t) && !t.parentId && !task.parentId) parallel.push(t);
+  }
+  const links = (label,rows) => rows.length ? `<div class="drw-sec pj-linked-tasks">
+    <div class="drw-lbl">${label} (${rows.length})</div>
+    ${rows.map(t=>{
+      if (!t) return '<small class="err">연결된 카드를 찾을 수 없습니다.</small>';
+      const local = visible.has(t.id);
+      const owner = t.apiExecution || effectiveTaskConfig(p,t);
+      const meta = [t.version && 'v'+t.version, projectApiName(owner.agent)].filter(Boolean).join(' · ');
+      return `<button type="button" class="ghost" ${local?'data-drw-open-sub="'+esc(t.id)+'"':'disabled'}>
+        ${stageBadgeHTML(t.stage)}<span>${esc(t.title)}</span><small>${esc(meta)}</small></button>`;
+    }).join('')}
+  </div>` : '';
   const parent = task.parentId ? p.tasks.find((x) => x.id === task.parentId) : null;
   const subs = p.tasks.filter((x) => x.parentId === task.id);
   const term = projectTaskTerm(p, task);
@@ -261,6 +375,8 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
         <b>${esc(cliLine)}</b></div>
       <button type="button" class="btn-sm" data-drw-assign>실행 설정</button>
     </div>
+    ${task.worktreePath?'<button type="button" class="ghost btn-sm" data-worktree-state>격리 폴더 정리 가능 여부 확인</button>':''}
+    <div class="ums" data-workspace-reason>${esc(projectWorkspaceReason(p,task))}${task.lastRun?.decisionVersion?' · 결정 '+esc(task.lastRun.decisionVersion):''}</div>
     ${projectReplyHTML()}
     ${task.lastRun || task.launchBlock ? `<div class="drw-sec"><div class="row">${projectLastRunHTML(task)}</div></div>` : ''}
     <div data-project-run-history></div>
@@ -291,6 +407,7 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
       ${task.detail ? `<div class="pj-task-instructions">${projectTaskTextHTML(task.detail)}</div>` : '<div class="ums">아직 작성된 작업 지시가 없습니다. 아래 수정 버튼으로 추가할 수 있습니다.</div>'}
     </div>
     <div class="drw-sec">
+      ${projectAISelection(cfg.aiChoice)}
       <div data-task-checks>${projectChecksHTML(task,true)}</div>
       ${task.checks?.length ? '<div class="row"><small class="ums">세부 판정과 직접 실행한 테스트 결과는 별도로 기록됩니다.</small><button class="btn-sm" type="button" data-open-evidence>실행 근거 보기</button></div>' : ''}
       <div data-task-timing>${typeof projectTaskTimingHTML === 'function' ? projectTaskTimingHTML(task) : ''}</div>
@@ -317,6 +434,7 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
         </form>
       </div>
       <p class="ums pj-subchat-keys" id="subChatKeys">작업 폴더 공유 · 대화는 별도 저장</p>
+      <div data-sc-failures hidden></div>
       <div class="row" data-sc-recovery hidden>
         <span class="ums" role="status"></span>
         <button type="button" class="btn-sm" data-sc-check>다시 확인</button>
@@ -345,10 +463,11 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
       ${subs.length ? `<div class="drw-kv"><span>본 작업 / 하위 서브태스크(${subs.length}개)</span><b class="mono">${taskRoll.sessions > taskRoll.subSessions ? tokFmt(taskRoll.ownTotal.total) : '미집계'} / ${taskRoll.subSessions ? tokFmt(taskRoll.subTotal.total) : '미집계'}</b></div>` : ''}
       ${taskTokChips ? `<div class="pj-tok-sub">${taskTokChips}</div>` : ''}
     </div>
-    ${deps.length ? `<div class="drw-sec">
-      <div class="drw-lbl">선행 작업 (${deps.length})</div>
-      <div class="row" style="gap:6px">${deps.map((dep) => `<span class="badge st-${esc(dep.stage)}">${esc(dep.title)}</span>`).join('')}</div>
-    </div>` : ''}`;
+    ${links('선행 작업',deps)}
+    ${links('후속 작업',followers)}
+    ${links('제목 중복 확인',duplicates)}
+    ${links('동일 파일 언급',overlaps)}
+    ${links('병렬 후보',parallel.slice(0,4))}`;
   const foot = `
     <button type="button" class="danger ghost" data-drw-del>${ico.trash || ''} 삭제</button>
     <span class="sp"></span>
@@ -360,6 +479,16 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
       : task.stage === 'done' && (!p.scope?.version?.snapshotId || p.scope.version.workspace)
         ? '<button type="button" class="primary" data-drw-follow>후속 지시</button>' : ''}`;
   const d = openDrawer({ title: task.title, bodyHTML: body, footerHTML: foot, width: 600, onClose });
+  const inspectTree=$('[data-worktree-state]',d);
+  if(inspectTree)inspectTree.onclick=async()=>{
+    inspectTree.disabled=true;
+    inspectTree.textContent='격리 폴더 확인 중…';
+    try{
+      const result=await api('/api/projects/worktree-status?'+new URLSearchParams({id:p.id,task:task.id}),{requireOk:true});
+      inspectTree.textContent=result.state+' · 다시 확인';
+    }catch(e){inspectTree.textContent='다시 확인';toast(e.message,4000,'danger');}
+    finally{inspectTree.disabled=false;}
+  };
   mountProjectRunHistory($('[data-project-run-history]', d), p, task);
   mountProjectReply(d, p.id, task.id, replyDraft && { text: replyDraft, termId: task.lastRun?.termId, sessionId: task.lastRun?.apiChatId });
   mountProjectImprovement(d, p, task);
@@ -513,25 +642,40 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
   let activeTurn = null;
   let submission = null;
   let pending = savedView?.pending || null;
+  const failures = $('[data-sc-failures]', d);
+  const rejected = new Map((Array.isArray(savedView?.rejected) ? savedView.rejected : [])
+    .filter(r => r && typeof r.prompt === 'string' && typeof r.requestId === 'string').map(r => [r.requestId, r]));
+  let lastFailures = '';
   let pendingMissing = false;
   let requestReceipts = false;
   let pollTimer = null;
-  let syncing = false;
+  let syncing = false, syncAgain = false;
   let branching = false;
   let messageActions = false;
   let isolatedBranches = false;
   let managedWorkspaces = false;
   let confirmTurns = false;
-  let chatRevision = 0;
+  let chatRevision = 0, snapshotRevision = -1, snapshotTag = '', loadError = false;
   let vaultRunCount = -1;
   let lastHeader = '';
   const followMessages = ChatFeed.follow(msgsEl, inEl);
   const drafts = new Map(Object.entries(savedView?.drafts || {}).filter(([, value]) => typeof value === 'string'));
   const saveView = () => {
-    if (!d.isConnected || activeChatId === null) return;
-    if (inEl.value) drafts.set(activeChatId, inEl.value);
-    else drafts.delete(activeChatId);
-    try { sessionStorage.setItem(viewKey, JSON.stringify({ id: activeChatId, drafts: Object.fromEntries(drafts), pending })); } catch {}
+    if (!d.isConnected) return;
+    if (activeChatId !== null) {
+      if (inEl.value) drafts.set(activeChatId, inEl.value);
+      else drafts.delete(activeChatId);
+    }
+    const early = activeChatId === null ? inEl.value : undefined;
+    try { sessionStorage.setItem(viewKey, JSON.stringify({ id: activeChatId ?? savedView?.id, early, drafts: Object.fromEntries(drafts), pending, rejected: [...rejected.values()] })); } catch {}
+  };
+  // A new conversation only gets its permanent id after the first request.
+  const adoptChatId = (from, id) => {
+    if (from !== '' || !id) return;
+    const next = activeChatId === from ? inEl.value : drafts.get(from);
+    if (next && !drafts.has(id)) drafts.set(id, next);
+    drafts.delete(from);
+    if (activeChatId === from) activeChatId = id;
   };
   const progress = document.createElement('div');
   progress.className = 'pj-sc-msg assistant';
@@ -561,17 +705,30 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     const pendingHere = submission && submission.chatId === activeChatId;
     const turn = (activeTurn?.chatId && (activeTurn.chatId === activeChatId || (pendingHere && !activeChatId)))
       ? activeTurn : pendingHere ? submission : null;
-    sendBtn.disabled = !!(submission || activeTurn || branching || pending || cur?.isolation?.closed);
-    recovery.hidden = !pending || !!submission;
-    const recoveryText = pendingMissing ? '서버에 접수 기록이 없습니다.' : '요청의 접수 상태를 확인해야 합니다.';
+    sendBtn.disabled = !!(activeChatId === null || cur?.unloaded || submission || activeTurn || branching || pending || cur?.isolation?.closed);
+    const failedHere = [...rejected.values()].filter(r => r.chatId === activeChatId);
+    const failureKey = JSON.stringify([sendBtn.disabled, failedHere.map(r => r.requestId)]);
+    if (failureKey !== lastFailures) {
+      lastFailures = failureKey;
+      failures.hidden = !failedHere.length;
+      failures.innerHTML = failedHere.map(r => `<details data-sc-failed="${esc(r.requestId)}">
+        <summary>미전송 · ${esc(providerName(r.agent))} · ${esc(r.prompt.slice(0, 36))}</summary>
+        <div class="chat-queue-text">${esc(r.prompt)}</div>
+        <button type="button" class="btn-sm" data-sc-repeat ${sendBtn.disabled ? 'disabled' : ''}>이 요청만 다시 보내기</button>
+        <button type="button" class="ghost btn-sm" data-sc-forget>목록에서 지우기</button>
+      </details>`).join('');
+    }
+    recovery.hidden = !loadError && (!pending || !!submission);
+    const recoveryText = loadError ? '카드 대화를 불러오지 못했습니다.' : pendingMissing ? '서버에 접수 기록이 없습니다.' : '요청의 접수 상태를 확인해야 합니다.';
     if (recoveryStatus.textContent !== recoveryText) recoveryStatus.textContent = recoveryText;
     resend.hidden = !pendingMissing;
-    resend.disabled = !!activeTurn;
-    const boundary = cur?.isolation ? '격리 폴더 사용 · 대화는 별도 저장' : '작업 폴더 공유 · 대화는 별도 저장';
+    resend.disabled = !!activeTurn || loadError;
+    const boundary = activeChatId === null || cur?.unloaded ? (loadError ? '대화 조회 실패 · 다시 확인하세요.' : '대화 불러오는 중…') : cur?.isolation ? '격리 폴더 사용 · 대화는 별도 저장' : '작업 폴더 공유 · 대화는 별도 저장';
     const desc = $('#subChatKeys', d);
-    if (desc.textContent !== boundary) desc.textContent = boundary;
+    const detail = submission || activeTurn ? '응답 중 · 다음 요청은 초안으로 저장됩니다.' : boundary;
+    if (desc.textContent !== detail) desc.textContent = detail;
     if (cur && agPick) agPick.value = cur.agent || cfg.agent || 'codex';
-    if (agPick) agPick.disabled = !!cur || !!pendingHere;
+    if (agPick) agPick.disabled = !!cur || !!pendingHere || pending?.chatId === activeChatId;
     const query = search.value.trim().toLocaleLowerCase();
     search.parentElement.hidden = chats.length < 2;
     const tabsHTML = chats.map((c, idx) => !query || c.title.toLocaleLowerCase().includes(query) ||
@@ -580,7 +737,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
       : '').join('');
     const header = `<div class="pj-subchat-tabs">
         ${tabsHTML || (query ? '<span class="ums" role="status">일치하는 채팅이 없습니다.</span>' : '')}
-        <button type="button" class="ghost btn-sm" data-sc-new="1" aria-pressed="${activeChatId === ''}" title="이 태스크 안에 새 서브 개발 채팅 시작">${ico.plus || ''} 새 채팅</button>
+        <button type="button" class="ghost btn-sm" data-sc-new="1"${activeChatId === null ? ' disabled' : ''} aria-pressed="${activeChatId === ''}" title="이 태스크 안에 새 서브 개발 채팅 시작">${ico.plus || ''} 새 채팅</button>
       </div>
       <div class="row" style="gap:4px">
         ${cur?.isolation ? `<span class="badge">${cur.isolation.closed ? '정리된 격리 폴더' : '격리 작업 폴더'}</span>` : ''}
@@ -609,7 +766,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
       </div>`;
       const actions = index < msgs.length && m.text ? `<div class="pj-sc-actions">
         <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="copy" aria-label="${esc('메시지 복사')} #${index + 1}" title="메시지 복사">${ico.copy || '복사'}</button>
-        <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="quote" aria-label="${esc('이 메시지 참조')} #${index + 1}" title="${esc('이 메시지 참조')}"${submission ? ' disabled' : ''}>${ico.reply || '참조'}</button>
+        <button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="quote" aria-label="${esc('이 메시지 참조')} #${index + 1}" title="${esc('이 메시지 참조')}">${ico.reply || '참조'}</button>
         ${messageActions ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="branch" aria-label="${esc('이 메시지에서 분기')} #${index + 1}" title="${esc('이 메시지에서 분기')}"${submission || activeTurn || branching ? ' disabled' : ''}>${ico.branch || '분기'}</button>` : ''}
         ${isolatedBranches ? `<button type="button" class="ghost btn-sm" data-sc-message="${index}" data-sc-action="isolate"${submission || activeTurn || branching ? ' disabled' : ''}>격리 분기</button>` : ''}
         ${messageActions && m.role === 'user' ? `<button type="button" class="ghost icon-btn btn-sm" data-sc-message="${index}" data-sc-action="edit" aria-label="${esc('수정 후 재실행')} #${index + 1}" title="${esc('수정 후 재실행')}"${submission || activeTurn || branching ? ' disabled' : ''}>${ico.edit || '수정'}</button>` : ''}
@@ -636,7 +793,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     if (turn) {
       const sec = Math.max(0, Math.floor((turn.elapsedMs || 0) / 1000));
       const logs = (turn.logs || []).map((l) => `<div>${esc(l)}</div>`).join('');
-      progress.innerHTML = `<div class="pj-sc-meta"><span class="dot busy"></span><b>${esc(providerName(turn.agent || cfg.agent))}</b> · ${esc(turn.stage || '작업 중…')} (${sec}초)</div>
+      progress.innerHTML = `<div class="pj-sc-meta"><span class="dot busy"></span><b>${esc(providerName(turn.agent || cfg.agent))}</b> · ${esc(turn.stage || '작업 중…')} (<span data-chat-elapsed>${sec}</span>초)</div>
         ${turn.reply ? `<div class="pj-sc-partial">${esc(turn.reply)}</div>` : ''}
         ${logs ? `<div class="pj-plan-log" style="margin-top:4px">${logs}</div>` : ''}`;
       if (progress.parentNode !== msgsEl) msgsEl.append(progress);
@@ -690,6 +847,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     const quote = window.messageQuote.normalize(message.text);
     inEl.value = `${window.messageQuote.block({ ...quote, index: index + 1 })}\n\n${inEl.value}`;
     resizeInput();
+    saveView();
     inEl.focus();
     inEl.setSelectionRange(inEl.value.length, inEl.value.length);
     if (quote.truncated) toast('긴 메시지의 처음 2,400자를 인용했습니다.');
@@ -697,13 +855,24 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
 
   const syncFromServer = async () => {
     if (!d.isConnected) { clearTimeout(pollTimer); return; }
-    if (syncing) return;
+    if (document.hidden) return;
+    if (syncing) { syncAgain = true; return; }
     syncing = true;
     const revision = chatRevision;
     try {
       const query = new URLSearchParams({ projectId: p.id, taskId: task.id, ...(pending && { requestId: pending.requestId }) });
+      if (snapshotTag && revision === snapshotRevision && !pending && !loadError) query.set('since', snapshotTag);
       const r = await api('/api/projects/task-chat?' + query, { requireOk: true });
       if (!d.isConnected || revision !== chatRevision) return;
+      if (r.unchanged) {
+        const seconds = String(Math.max(0,Math.floor(r.elapsedMs/1000)));
+        const timer = progress.querySelector('[data-chat-elapsed]');
+        if (timer && timer.textContent !== seconds) timer.textContent = seconds;
+        return;
+      }
+      loadError = false;
+      snapshotTag = r.tag;
+      snapshotRevision = revision;
       if (Array.isArray(r.vaultRuns) && vaultRunCount !== r.vaultRuns.length) {
         vaultRunCount = r.vaultRuns.length;
         paintTaskVaultRuns(vaultHost, r.vaultRuns);
@@ -713,8 +882,9 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
         if (p.subChats) p.subChats[task.id] = chats;
         if (activeChatId === null) {
           activeChatId = chats.some(chat => chat.id === savedView?.id) ? savedView.id : chats[chats.length - 1]?.id ?? '';
-          inEl.value = drafts.get(activeChatId) || '';
+          inEl.value = [drafts.get(activeChatId), inEl.value].filter(Boolean).join('\n\n');
           resizeInput();
+          saveView();
         }
       }
       activeTurn = r.active || null;
@@ -727,19 +897,23 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
         const found = chats.find(chat => chat.id === r.receipt?.chatId || chat.messages.some(message => message.turn?.id === pending.requestId));
         if (found || r.receipt) {
           const previousId = pending.chatId;
+          rejected.delete(pending.requestId);
           pending = null;
           pendingMissing = false;
-          if (found && activeChatId === previousId && previousId !== found.id) moveToChat(found.id);
-          else saveView();
+          adoptChatId(previousId, found?.id || r.receipt?.chatId);
+          saveView();
         } else pendingMissing = true;
       }
       paint();
     } catch {
+      if (!d.isConnected || revision !== chatRevision) return;
+      if (activeChatId === null || curChat()?.unloaded || pending && !submission) { loadError = true; paint(); }
       if (vaultRunCount < 0) vaultHost.textContent = 'Vault 적용 기록을 불러오지 못했습니다.';
     } finally {
       syncing = false;
       clearTimeout(pollTimer);
-      if (d.isConnected && (submission || activeTurn)) pollTimer = setTimeout(syncFromServer, 900);
+      if (syncAgain) { syncAgain = false; void syncFromServer(); }
+      else if (d.isConnected && !document.hidden && (submission || activeTurn)) pollTimer = setTimeout(syncFromServer, 900);
     }
   };
 
@@ -871,16 +1045,15 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
 
   const submitMsg = async (retryTs = '', resendRequest = null) => {
     const prompt = resendRequest?.prompt ?? (retryTs ? curChat()?.messages?.at(-2)?.text : inEl.value.trim());
-    if (!prompt || submission || activeTurn || branching || (pending && !resendRequest) || curChat()?.isolation?.closed) return;
+    if (!prompt || activeChatId === null || curChat()?.unloaded || submission || activeTurn || branching || (pending && !resendRequest) || curChat()?.isolation?.closed) return;
     const chosenAgent = resendRequest?.agent || (agPick ? agPick.value : (cfg.agent || 'codex'));
     const current = curChat();
     if (!resendRequest && current && current.agent !== chosenAgent) return toast('다른 CLI로 작업하려면 새 채팅을 시작하세요.', 4000, 'danger');
     const chatId = resendRequest ? resendRequest.chatId : (activeChatId = current?.id || '');
     const request = resendRequest || {
       requestId: newTaskId(), chatId, prompt, ...(retryTs ? { retryTs } : {}), agent: chosenAgent,
-      ...(!chatId && chosenAgent === cfg.agent ? { account: cfg.account, model: cfg.model, effort: cfg.effort } : {}),
+      ...(!chatId && chosenAgent === cfg.agent && !cfg.autoModel ? { account: cfg.account, model: cfg.model, effort: cfg.effort } : {}),
     };
-    let completedChatId = chatId;
     submission = { chatId, prompt, lastTs: current?.messages?.findLast(msg => msg.role === 'user')?.ts, agent: chosenAgent, stage: 'CLI 실행 준비 중…' };
     if (requestReceipts) pending = request;
     pendingMissing = false;
@@ -890,7 +1063,6 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
       resizeInput();
     }
     saveView();
-    inEl.disabled = true;
     paint();
     clearTimeout(pollTimer);
     pollTimer = setTimeout(syncFromServer, 900);
@@ -910,8 +1082,8 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
         chats = r.chats;
         if (p.subChats) p.subChats[task.id] = chats;
       }
-      completedChatId = r.chat?.id || chatId;
-      if (activeChatId === chatId) activeChatId = completedChatId;
+      rejected.delete(request.requestId);
+      adoptChatId(chatId, r.chat?.id);
       saveView();
       if (r.tokens) {
         p.tokens = r.tokens;
@@ -925,42 +1097,52 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
       submission = activeTurn = null;
       if (responseReceived) pending = null;
       if (d.isConnected && !pending && !retryTs) {
-        if (activeChatId === chatId) {
-          inEl.value = prompt;
-          resizeInput();
-        }
-        else drafts.set(chatId, prompt);
+        rejected.set(request.requestId, request);
         saveView();
       }
       if (responseReceived && retryTs) saveView();
       void syncFromServer();
       toast(er.message, 5000, 'danger');
     } finally {
-      if (d.isConnected) {
-        inEl.disabled = false;
-        paint();
-        if (activeChatId === completedChatId && !ChatFeed.locked(msgsEl)) inEl.focus({ preventScroll: true });
-      }
+      paint();
     }
   };
 
+  failures.onclick = e => {
+    const item = rejected.get(e.target.closest('[data-sc-failed]')?.dataset.scFailed);
+    if (!item || item.chatId !== activeChatId) return;
+    if (e.target.closest('[data-sc-forget]')) {
+      rejected.delete(item.requestId);
+      saveView();
+      paint();
+    } else if (e.target.closest('[data-sc-repeat]') && !sendBtn.disabled) {
+      void submitMsg('', item);
+    }
+  };
   formEl.onsubmit = (e) => { e.preventDefault(); submitMsg(); };
   $('[data-sc-check]', recovery).onclick = () => void syncFromServer();
   resend.onclick = () => { if (pendingMissing && pending) void submitMsg(pending.retryTs || '', pending); };
   inEl.addEventListener('input', () => { resizeInput(); saveView(); });
   search.addEventListener('input', () => paint());
   inEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    if (!sendBtn.disabled && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       submitMsg();
     }
   });
 
-  inEl.value = drafts.get(activeChatId) || '';
+  inEl.value = [drafts.get(activeChatId), savedView?.early].filter(Boolean).join('\n\n');
   resizeInput();
   paint();
   syncFromServer();
-  d.addEventListener('close', () => clearTimeout(pollTimer), { once: true });
+  const resumeChat = () => { if (!document.hidden && d.isConnected) void syncFromServer(); };
+  document.addEventListener('visibilitychange', resumeChat);
+  window.addEventListener('online', resumeChat);
+  d.addEventListener('close', () => {
+    clearTimeout(pollTimer);
+    document.removeEventListener('visibilitychange', resumeChat);
+    window.removeEventListener('online', resumeChat);
+  }, { once: true });
   if (focusSubChat) setTimeout(() => inEl.focus(), 60);
 }
 
@@ -1131,9 +1313,6 @@ function projectResourcesView(p) {
   });
 }
 
-let _projectsFetchInflight = null;
-let _projectsLastFetchedAt = 0;
-
 async function viewProjects() {
   const gen = viewGen;
   projectTab = projectViews.some(([id]) => id === state.tab) ? state.tab : projectTab;
@@ -1148,7 +1327,7 @@ async function viewProjects() {
       const ico = window.UI_ICO || {};
       $('#view').innerHTML = `<div class="pj">
         <div class="pj-top"><div class="pj-top-left"><h1>프로젝트</h1></div></div>
-        <div class="pj-empty"><h2>첫 프로젝트를 시작하세요</h2><p>폴더와 목표를 정한 뒤 메인 채팅에 할 일을 알려주세요.</p><button id="firstProject" class="primary">${ico.plus || ''} 프로젝트 만들기</button></div>
+        <div class="pj-empty">${window.hubAscii?.emblem?.('folder') || ''}<h2>첫 프로젝트를 시작하세요</h2><p>폴더와 목표를 정한 뒤 메인 채팅에 할 일을 알려주세요.</p><button id="firstProject" class="primary">${ico.plus || ''} 프로젝트 만들기</button></div>
       </div>`;
       $('#firstProject').onclick = () => projectForm();
       return null;
@@ -1176,12 +1355,12 @@ async function viewProjects() {
     const directKey = `ach.project-direct:${p.id}`;
     let showDirect = !leaderAvailable;
     let switchRequest;
-    try { showDirect ||= sessionStorage.getItem(directKey) === '1'; } catch {}
+    try { showDirect ||= !state.sel.plan && sessionStorage.getItem(directKey) === '1'; } catch {}
     $('#view').innerHTML = `<div class="pj">
       <h1 class="sr-only">${esc(p.name)}</h1>
       <header class="pj-top">
         <div class="pj-top-left">
-          <select id="projectPick" title="${esc(p.name)}" class="pj-pick" aria-label="Project 선택">${projectList.map(x => `<option value="${esc(x.id)}" ${x.id === p.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+          <select id="projectPick" title="${esc(p.name)}" class="pj-pick" aria-label="Project 선택">${projectList.map(x => `<option value="${esc(x.id)}" ${x.id === p.id ? 'selected' : ''}>${x.archivedAt?'[보관] ':x.pausedAt?'[일시정지] ':''}${esc(x.name)}</option>`).join('')}</select>
           ${p.versions?.length ? `<select id="projectVersionPick" class="pj-version-pick" aria-label="작업 버전">
             ${[...p.versions].reverse().map((v) => `<option value="${esc(v.number)}"${v === current ? ' selected' : ''}>v${esc(v.number)}</option>`).join('')}
             <option value=""${!current ? ' selected' : ''}>기본 작업</option>
@@ -1226,19 +1405,21 @@ async function viewProjects() {
           ['구현 중 검증', early], ['검토 중', active.length], ['검증 묶음', batches], ['선행 작업 대기', queue.blocked],
           ['검토 대기', cnt.review - active.length - retry - p.tasks.filter(t => t.stage === 'review' && t.reviewPaused).length],
           ['병합', cnt.merge], ['답변 대기', waiting - answered], ['답장 접수 · 빈자리 대기', answered], ['재작업 대기', retry],
-          ['확인 필요', p.tasks.filter(t => t.reviewPaused || t.launchBlock || t.scopeAlert).length]].filter(([, n]) => n > 0);
+          ['확인 필요', p.tasks.filter(projectAttentionReason).length]].filter(([, n]) => n > 0);
         const checks = p.tasks.reduce((n, task) => n + (task.checks?.length || 0), 0);
         const passed = checks && p.tasks.reduce((n, task) => n + (task.reviewRun?.verification?.items || task.checkResults || []).filter(row => row.verdict === 'APPROVE').length, 0);
         if (!board && !activity.length && !readyN) return '';
         return `<div class="pj-activity">
-          ${board ? '<strong data-pj-running role="status"></strong>' : ''}
+          ${board ? p.tasks.some(projectAttentionReason)
+            ? '<button type="button" class="ghost btn-sm" data-pj-running aria-label="확인 필요한 작업 열기"></button>'
+            : '<strong data-pj-running role="status"></strong>' : ''}
           ${board ? `<button type="button" class="ghost btn-sm" data-pj-activity-toggle aria-expanded="false">진행 상세</button>` : ''}
           ${board && checks ? `<span>검증 통과 <b>${passed}/${checks}</b></span>` : ''}
           ${activity.map(([label, count]) => `<span>${label} <b>${count}</b></span>`).join('')}
           ${board ? `<label class="pj-limit" title="답변 대기 중에는 독립 작업이 빈자리를 사용합니다. 이미 실행 중인 작업은 계속됩니다.">동시 실행 한도
             <select id="projectLimit">${[1,2,3,4,5,6].map(n => `<option${n === (p.maxConcurrent || 2) ? ' selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}
           ${board && !current ? `<button type="button" class="btn-sm" id="projectKickoff" aria-pressed="${!!p.autopilot}" title="${p.autopilot ? '프로젝트 자동 진행 끄기' : '프로젝트 자동 진행 켜기'}">
-            ${p.autopilot ? '프로젝트 자동 진행 켜짐' : '프로젝트 자동 진행 꺼짐'} · 준비 ${queue.ready}개</button>` : !board && readyN ? `<span>시작 가능 ${readyN}개</span>` : ''}
+            ${p.autopilot ? '전체 자동 진행 켜짐' : '전체 자동 진행 꺼짐'}${queue.ready ? ' · 준비 '+queue.ready+'개' : ''}</button>` : !board && readyN ? `<span>시작 가능 ${readyN}개</span>` : ''}
           ${board ? `<div class="pj-workers" hidden></div>
             <details class="pj-times" data-pj-timeline hidden>
               <summary>실행 시간표</summary>
@@ -1250,10 +1431,15 @@ async function viewProjects() {
             </details>` : ''}
         </div>`;
       })()}
+      ${projectOverviewHTML(p)}
       ${leaderAvailable ? projectLeaderHTML() : ''}
       ${!unopened ? `<div data-project-direct-request${showDirect ? '' : ' hidden'}>${leaderAvailable ? '<button type="button" class="ghost btn-sm" data-main-mode>메인 에이전트에게 요청</button>' : ''}${projectImprovementHTML(p)}</div>` : ''}
       <div id="projectContent" ${projectTab === 'design' ? `role="region" aria-label="${esc('작업 설계')}"` : `role="tabpanel" aria-labelledby="project-tab-${projectTab}"`} tabindex="0"></div>
     </div>`;
+    for(const b of $('#projectContent').closest('.pj').querySelectorAll('[data-attention-task]'))
+      b.onclick=()=>openProjectTaskDrawer(p,p.tasks.find(t=>t.id===b.dataset.attentionTask));
+    for(const b of $('#projectContent').closest('.pj').querySelectorAll('[data-linked-project]'))
+      b.onclick=()=>openProject(b.dataset.linkedProject,'board');
     mountProjectImprovement($('#projectContent').closest('.pj'), p);
     $('#projectPick').onchange = e => openProject(e.target.value);
     $('#projectRelease')?.addEventListener('click', () => openProjectRelease(p));
@@ -1276,12 +1462,30 @@ async function viewProjects() {
         }
       };
     });
-    const togglePilot = () => saveProject({ ...p, autopilot: !p.autopilot }).catch(error => toast(error.message, 5000, 'danger'));
+    const togglePilot = async () => {
+      const all=p.scope?.allTasks||p.tasks;
+      const approved=all.filter(t=>t.leaderTurnId && !t.autoExclude && t.stage!=='done');
+      const manual=all.filter(t=>!t.leaderTurnId && !t.autoExclude && t.stage==='planned');
+      if(!p.autopilot && manual.length && (p.planFirst || approved.length)){
+        const scope=manual.slice(0,3).map(t=>t.title).join(', ')+(manual.length>3?' 외 '+(manual.length-3)+'개':'');
+        if(!await confirmHubMessage('모든 버전에 자동 진행을 켤까요?\n기존 대기 카드 '+manual.length+'개도 조건이 되면 실행됩니다.\n'+scope))return;
+      }
+      try{
+        await saveProject({...p,autopilot:!p.autopilot});
+        if(p.autopilot && approved.length)toast('이미 승인한 요청의 작업은 계속 진행됩니다.');
+      }catch(error){toast(error.message,5000,'danger')}
+    };
+    $('button[data-pj-running]')?.addEventListener('click',()=>{
+      const overview=$('.pj-overview');
+      const target=overview?.querySelector('[data-attention-task]');
+      if(target){overview.open=true;target.focus();}
+    });
     $('#projectKickoff')?.addEventListener('click', togglePilot);
     $('[data-pj-activity-toggle]')?.addEventListener('click', e => {
       const button = e.currentTarget;
       const expand = button.getAttribute('aria-expanded') !== 'true';
       button.setAttribute('aria-expanded', String(expand));
+      button.textContent=expand?'상세 접기':'진행 상세';
       const timing = button.parentElement.querySelector('[data-pj-timeline]');
       if (!expand && timing) timing.open = false;
     });
@@ -1311,18 +1515,7 @@ async function viewProjects() {
         };
         panel.querySelector('[data-leader-direct]').onclick = $('[data-main-mode]').onclick = switchRequest;
       }
-      $('#projectCreateVersion').onclick = async ({ currentTarget: button }) => {
-        button.disabled = true;
-        try {
-          const result = await api('/api/projects', { requireOk: true });
-          if (gen !== viewGen) return;
-          const latest = result.projects.find(project => project.id === p.id);
-          const source = latest?.versions?.find(version => version.number === current?.number);
-          if (!latest || (current && !source)) throw new Error('프로젝트 또는 기준 버전을 찾을 수 없습니다.');
-          projectSnapshotForm(latest, source, null, true);
-        } catch (error) { toast(error.message, 5000, 'danger'); }
-        finally { button.disabled = false; }
-      };
+      $('#projectCreateVersion').onclick = () => projectSnapshotForm(fullProject, current, null, true);
     } else {
       $('#projectImprove').onclick = () => projectFollowupForm(fullProject, !!(unopened || completedVersion), current?.number, { prompt: '', quick: true });
     }
@@ -1333,6 +1526,7 @@ async function viewProjects() {
       openMoreMenu(e.currentTarget, [
         { heading:'작업' },
         switchRequest ? { label: showDirect ? '메인 에이전트에게 요청' : '직접 작업 요청', onClick: switchRequest } : null,
+        state.features?.projectWiki ? { label:'프로젝트 위키', icon:ico.edit || '', onClick:()=>openProjectWiki(p) } : null,
         { label: '목표 · 설계 수정', icon: ico.edit || '', onClick: () => editProjectScope(p) },
         { label: '계획과 완료 기준 보기', onClick: () => openProject(p.id, 'design', p.scope.number) },
         { divider: true }, { heading: '설정 · 사용량' },
@@ -1341,7 +1535,10 @@ async function viewProjects() {
         { label: `누적 토큰 ${totalTok}`, onClick: () => openProjectTokensDrawer(p) },
         !current && projectTab !== 'board' ? { label: p.autopilot ? '프로젝트 자동 진행 끄기' : '프로젝트 자동 진행 켜기', onClick: togglePilot } : null,
         { divider: true }, { heading: '관리' },
-        { label: 'Project 삭제', icon: ico.trash || '', tone: 'danger', onClick: () => removeProject(p, $('#projectMore')) },
+        !p.archivedAt ? { label: p.pausedAt?'자동 실행 재개':'새 자동 작업 일시정지',
+          onClick:()=>changeProjectLifecycle(fullProject,p.pausedAt?'resume':'pause') } : null,
+        { label:p.archivedAt?'보관에서 복원':'프로젝트 보관', onClick:()=>changeProjectLifecycle(fullProject,p.archivedAt?'restore':'archive') },
+        p.archivedAt ? { label: '프로젝트와 원본 대화 영구 삭제', icon: ico.trash || '', tone: 'danger', onClick: () => removeProject(fullProject, $('#projectMore')) } : null,
       ]);
     };
     if (projectTab === 'design') projectDesign(p);
@@ -1374,31 +1571,29 @@ async function viewProjects() {
   // Instant SWR render when projects are already loaded (no blank "불러오는 중..." flash!)
   const cachedList = Array.isArray(state.projects) && state.projects.length ? state.projects : null;
   let paintedProject = null;
-  if (cachedList) {
+  const cachedTarget = cachedList?.find(row => row.id === (state.sel.id || projectId)) || cachedList?.[0];
+  if (cachedList && !cachedTarget?.summaryOnly) {
     paintedProject = renderWithList(cachedList);
     // If fetched very recently (< 15s) and we already have the target project, skip redundant full refetch
-    if (paintedProject && (Date.now() - _projectsLastFetchedAt < 15_000)) return;
+    if (paintedProject && (Date.now() - (projectBoardReadAt.get(paintedProject) || 0) < 15_000)) return;
   } else {
     $('#view').innerHTML = '<div class="pj"><div class="empty">프로젝트를 불러오는 중…</div></div>';
   }
 
   try {
-    if (!_projectsFetchInflight) {
-      _projectsFetchInflight = api('/api/projects').finally(() => { _projectsFetchInflight = null; });
-    }
-    const r = await _projectsFetchInflight;
+    const r = await api(projectBoardUrl());
     if (gen !== viewGen) return;
     if (r.error) throw new Error(r.error);
-    _projectsLastFetchedAt = Date.now();
     const projectList = r.projects;
+    if (projectList.length && projectList.every(p => p.summaryOnly)) {
+      return openProject(projectList[0].id, projectTab, '');
+    }
     const prevIds = (state.projects || []).map((x) => `${x.id}:${x.revision}`).join(',');
-    const nextIds = (projectList || []).map((x) => `${x.id}:${x.revision}`).join(',');
-    state.projects = projectList;
-    if (r.defaultCwd) state.defaultProjectCwd = r.defaultCwd;
-    if (r.harness) state.projectHarness = r.harness;
+    applyProjectBoard(r);
+    const nextIds = state.projects.map((x) => `${x.id}:${x.revision}`).join(',');
     // Only re-render if we didn't paint from cache yet, or if the project data actually changed
     if (!paintedProject || prevIds !== nextIds) {
-      renderWithList(projectList);
+      renderWithList(state.projects);
     }
   } catch (e) {
     if (gen !== viewGen || paintedProject) return;
@@ -1407,11 +1602,32 @@ async function viewProjects() {
   }
 }
 
+async function changeProjectLifecycle(p,action){
+  const message={
+    archive:'대화와 작업 파일을 보존하고 새 자동 실행을 멈춥니다. 실행 중인 작업은 유지됩니다. 보관할까요?',
+    restore:'자동 실행을 멈춘 상태로 복원할까요?',
+    pause:'진행 중인 작업을 유지하고 새 배정·검토·예약·CI 감시를 일시정지할까요?',
+    resume:'대기 중인 작업과 예약이 실행될 수 있습니다. 자동 실행을 재개할까요?'
+  }[action];
+  if(!await confirmHubMessage(p.name+' · '+message))return;
+  try {
+    const {project,error}=await api('/api/projects/lifecycle',{method:'POST',body:{id:p.id,revision:p.revision,action},requireOk:true});
+    if(!project)throw Error(error||'저장 상태를 확인하세요.');
+    const current=state.projects.find(x=>x.id===p.id);
+    if(current && current.revision<=project.revision)Object.assign(current,{pausedAt:null,archivedAt:null},project);
+    queueHubPaint();
+    if(state.sel.kind==='projects' && state.sel.id===p.id)await openProject(p.id);
+    toast(project.archivedAt?'프로젝트 보관됨':project.pausedAt?'새 자동 작업 일시정지됨':'자동 실행 재개됨');
+  }catch(e){toast(e.message,5000,'danger');}
+}
+
 async function removeProject(p, button) {
+  const running=(state.terms||[]).filter(t=>(t.projectTask||t.meta?.projectTask)?.projectId===p.id && t.exited===null).length;
+  const counts=`카드 ${p.tasks.length}개 · 전용 터미널 실행 중 ${running}개 · 연결 대화 ${p.sessionIds?.length||0}개`;
   const delMsg = document.documentElement.lang === 'en'
-    ? `Terminate dedicated CLI terminals for “${p.name}” and permanently delete linked CLI conversations? Running CLI jobs will stop; workspace files will be kept.`
-    : `“${p.name}”의 전용 CLI 터미널을 종료하고 Project와 연결된 원본 대화를 영구 삭제할까요? 진행 중인 CLI 작업은 중단됩니다. 작업 파일은 유지됩니다.`;
-  if (!await confirmHubMessage(delMsg)) return;
+    ? `Terminate dedicated CLI terminals for “${p.name}” and permanently delete the project wiki and linked CLI conversations? Running CLI jobs will stop; workspace files will be kept.`
+    : `“${p.name}”의 전용 CLI 터미널을 종료하고 프로젝트 위키와 연결된 원본 대화를 영구 삭제할까요? 진행 중인 CLI 작업은 중단됩니다. 작업 파일은 유지됩니다.`;
+  if (!await confirmHubMessage(counts+'\n'+delMsg)) return;
   if (button) button.disabled = true;
   try {
     const r = await api('/api/projects', { method: 'DELETE', body: { id: p.id, revision: p.revision, stopRunning: true } });

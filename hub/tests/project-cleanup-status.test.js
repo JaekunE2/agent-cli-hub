@@ -1,0 +1,31 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const status=require('../project-cleanup-status');
+test('cleanup only suggests the registered clean, merged, idle task worktree',async t=>{
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'hub-cleanup-'));
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const git=(dir,...args)=>execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.org',...args],
+    {cwd:dir,windowsHide:true,stdio:'pipe'});
+  git(cwd,'init','-q');
+  git(cwd,'commit','--allow-empty','-qm','first');
+  const dir=path.join(cwd,'.hub-worktrees','task-check');
+  git(cwd,'worktree','add','-b','hub-task/check',dir);
+  const task={id:'check',worktreePath:dir,stage:'done'};
+  const p={cwd,id:'p',tasks:[task]}, hub={projects:{list:()=>[p]},terms:new Map()};
+  assert.match(await status(hub,p,task),/정리 후보/);
+  hub.terms.set('1',{exited:null,cwd:dir});
+  assert.equal(await status(hub,p,task),'사용 중');
+  hub.terms.clear();
+  fs.writeFileSync(path.join(dir,'new.txt'),'test');
+  assert.match(await status(hub,p,task),/로컬 변경/);
+  git(dir,'add','new.txt');
+  git(dir,'commit','-qm','work');
+  assert.match(await status(hub,p,task),/미반영/);
+  git(cwd,'merge','--ff-only','hub-task/check');
+  assert.match(await status(hub,p,task),/정리 후보/);
+  git(dir,'branch','-m','mine');
+  assert.match(await status(hub,p,task),/소유/);
+  assert.ok(fs.existsSync(path.join(dir,'new.txt')));
+});

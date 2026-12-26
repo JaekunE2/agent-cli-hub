@@ -2,7 +2,12 @@
 
 const { folderInspector, WorkspaceError } = require('./workspace-paths');
 
+const forwarded = ['forwarded','x-forwarded-for','x-forwarded-host','x-real-ip','cf-connecting-ip',
+  'tailscale-user-login','x-hub-relay-internal'];
+
 function local(req) {
+  // A relay connects over loopback, but its viewer is still remote.
+  if (!req?.headers || forwarded.some(name => Object.hasOwn(req.headers, name))) return false;
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req?.socket?.remoteAddress)
     && ['127.0.0.1', 'localhost', '[::1]'].some((host) => req.headers?.host === `${host}:${req.socket.localPort}`);
 }
@@ -50,21 +55,35 @@ function folderSummary(folders, isLocal) {
 
 function createFolderListSummaries(store, resolveSessions, logError) {
   let reading, expires = 0;
-  return async (entries, req, keyOf) => {
+  const batches = new WeakMap();
+  async function collect(entries, keyOf) {
+    const keys = entries.map(keyOf);
+    if (!keys.some(Boolean)) return [];
+    const sessions = resolveSessions(keys, { summaryOnly: true });
+    if (!sessions.some(Boolean)) return [];
+    // Keep the short-lived path cache confined to display summaries.
+    if (!reading || Date.now() >= expires) {
+      expires = Date.now() + 60_000;
+      reading = folderInspector({ displayOnly: true }).catch((err) => { expires = 0; throw err; });
+    }
+    return store.getFolderSummaries(sessions, await reading);
+  }
+  return async (entries, req, keyOf, overview) => {
     if (!entries.length) return entries;
     try {
-      // Cache the drive inventory for display only. Path identities are checked on every lookup.
-      if (!reading || Date.now() >= expires) {
-        expires = Date.now() + 60_000;
-        reading = folderInspector().catch((err) => { expires = 0; throw err; });
+      // Share the work for one immutable overview. Filter the result separately for each viewer.
+      const revision = overview && store.summaryRevision();
+      let batch = overview && batches.get(overview);
+      if (!batch || batch.revision !== revision || Date.now() >= batch.until) {
+        batch = { revision, until: Date.now() + 1500, summaries: collect(entries, keyOf) };
+        if (overview) batches.set(overview, batch);
       }
-      const inspector = await reading;
-      const sessions = resolveSessions(entries.map(keyOf));
-      const summaries = store.getFolderSummaries(sessions, inspector);
+      const summaries = await batch.summaries;
       const isLocal = local(req);
       return entries.map((entry, i) => summaries[i]
         ? { ...entry, folderContext: folderSummary(summaries[i], isLocal) } : entry);
     } catch (err) {
+      if (overview) batches.delete(overview);
       logError('workspace-folder-summaries', err);
       return entries;
     }

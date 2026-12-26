@@ -15,6 +15,12 @@ function progressRun(book, row, save, rule) {
     bindNative:rule?.bindNative,
     clean: text => splitReports(text,id,onReport),
     write: pipe.write, end: pipe.end, report:onReport,
+    check(command,failed) {
+      if(!require('./chat-work-result').testCommand(command))return;
+      const checks=(row.activity||={checks:[]}).checks;
+      checks.push({failed:!!failed});
+      if(checks.length>12){ checks.shift();row.activity.moreChecks=true; }
+    },
     state(status, info) {
       // A delivery timeout can arrive after Codex has already reported progress.
       if(row.agent==='codex' && row.channel==='terminal' && status==='failed'){

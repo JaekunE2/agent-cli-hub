@@ -68,6 +68,7 @@ async function runCodex(launch, chat, text, control, connect = openStdio) {
     client.notify('initialized', {});
     const opened = await Promise.race([cancelled, client.request(threadId ? 'thread/resume' : 'thread/start', {
       ...(threadId ? { threadId } : {}), cwd: chat.cwd,
+      ...(control.review && {ephemeral:true, sandbox:'read-only', approvalPolicy:'never', model:control.review.model || undefined}),
     })]);
     if (control.stopped()) return 'stopped';
     threadId = opened?.thread?.id;
@@ -75,7 +76,9 @@ async function runCodex(launch, chat, text, control, connect = openStdio) {
     control.nativeId(threadId);
     if (control.stopped()) return 'stopped';
     receiving = true;
-    const turn = (await client.request('turn/start', { threadId, input: [{ type: 'text', text }] }))?.turn;
+    control.submitting?.();
+    const turn = (await client.request('turn/start', { threadId, input: [{ type: 'text', text }],
+      ...(control.review?.effort && {effort:control.review.effort}) }))?.turn;
     if (!turn?.id) throw new Error('Codex가 입력의 접수를 확인하지 못했습니다.');
     control.onStop(async () => {
       let timeout;

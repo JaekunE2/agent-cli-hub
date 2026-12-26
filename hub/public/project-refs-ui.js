@@ -42,8 +42,9 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
     const tasks = (project.tasks || []).filter(task => task.stage !== 'planned' || task.termId || task.sessionId || task.attempt);
     const label = scope.version ? 'v' + scope.version : '기본 작업';
     const files = Array.isArray(data?.files) ? data.files : [];
+    const sources=(project.linkedProjects||[]).map(id=>state.projects.find(p=>p.id===id)).filter(p=>p&&!p.archivedAt);
     const cardsHTML = files.length
-      ? `<div class="pj-refs-grid">${files.map((f) => {
+      ? `<div class="pj-refs-grid">${files.map((f,index) => {
           const thumb = f.isImage
             ? `<img class="pj-ref-thumb" src="${fileUrl(f.name)}" alt="${esc(f.name)}">`
             : `<span class="pj-ref-ext">${esc((f.ext || '.file').replace(/^\./, ''))}</span>`;
@@ -51,9 +52,10 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
             ${thumb}
             <div class="pj-ref-info">
               <div class="pj-ref-name" title="${esc(f.path)}">${esc(f.name)}</div>
-              <div class="pj-ref-meta">${formatRefBytes(f.size)} · ${new Date(f.mtime).toLocaleString(uiLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+              <div class="pj-ref-meta">${index<25?'목록 전달 대상 · 본문 미확인':'목록 제외'} · ${formatRefBytes(f.size)} · ${new Date(f.mtime).toLocaleString(uiLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
             </div>
             <div class="pj-ref-acts">
+              <button type="button" class="ghost icon-btn btn-sm" data-ref-pin="${esc(f.name)}" aria-pressed="${!!f.pinned}" title="${f.pinned?'고정 해제':'계획 자료로 고정'}">${f.pinned?'★':'☆'}</button>
               <button type="button" class="ghost icon-btn btn-sm" data-ref-copy="${esc(f.path)}" title="절대 경로 복사">${ico.copy || ''}</button>
               ${f.isImage || f.ext === '.pdf'
                 ? `<a class="ghost icon-btn btn-sm" href="${fileUrl(f.name)}" target="_blank" rel="noopener" title="새 창에서 보기">${ico.external || ''}</a>`
@@ -96,10 +98,35 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
           </div>
         </div>
       </details>
+      ${sources.length?`<details class="pj-refs-note">
+        <summary>연결 프로젝트의 명세 가져오기</summary>
+        <form class="pj-refs-note-form" data-contract>
+          <select name="from" aria-label="원본 프로젝트">${sources.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} · HEAD</option>`).join('')}</select>
+          <input name="file" aria-label="명세 상대 경로" placeholder="spec/openapi.yaml" maxlength="240" required>
+          <button class="btn-sm">커밋 확인</button>
+        </form>
+      </details>`:''}
       ${cardsHTML}
     </div>`;
 
     if (previous) $('[data-ref-note]', host).replaceWith(previous);
+    const form=$('[data-contract]',host);
+    if(form)form.onsubmit=async e=>{
+      e.preventDefault();
+      const b={...scope,...Object.fromEntries(new FormData(form))};
+      const call=body=>api('/api/projects/contract',{method:'POST',body,requireOk:true});
+      e.submitter.disabled=true;
+      try{
+        const preview=await call(b);
+        const from=`${sources.find(p=>p.id===b.from).name} · ${preview.commit.slice(0,12)}`;
+        const fields={from,file:b.file,to:`${project.name} · ${label}`};
+        const question='{from}의 {file} 파일을 {to}에 가져올까요? 자동 재전달은 없습니다.';
+        if(!await confirmHubMessage(question.replace(/\{(from|file|to)\}/g,(_,key)=>fields[key])))return;
+        const result=await call({...b,...preview,accept:preview.commit});
+        paint({dir,files:result.files});
+      }catch(err){toast(err.message,5000,'danger');}
+      finally{e.submitter.disabled=false;}
+    };
     host.querySelectorAll('[data-ref-result]').forEach(button => {
       button.onclick = () => {
         const task = tasks.find(t => t.id === button.dataset.refResult);
@@ -174,6 +201,16 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
         } catch (er) { toast(er.message, 4000, 'danger'); }
       };
     });
+    for(const btn of host.querySelectorAll('[data-ref-pin]')){
+      btn.onclick=async()=>{
+        btn.disabled=true;
+        try{
+          const r=await api('/api/projects/refs',{method:'POST',requireOk:true,body:{...scope,name:btn.dataset.refPin,pin:btn.getAttribute('aria-pressed')!=='true'}});
+          paint({dir,files:r.files});
+        }catch(e){toast(e.message,4000,'danger');}
+        finally{btn.disabled=false;}
+      };
+    }
     host.querySelectorAll('[data-ref-del]').forEach((btn) => {
       btn.onclick = async () => {
         const nm = btn.dataset.refDel;

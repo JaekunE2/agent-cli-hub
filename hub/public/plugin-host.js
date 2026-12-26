@@ -73,12 +73,14 @@ window.HubPlugins = HubPlugins;
   const inner = renderSide;
   renderSide = function renderSideGuarded(refreshLists) {
     try {
-      const side = $('#side');
-      const top = side?.scrollTop;
-      inner(refreshLists);
-      // Restore only after app entries return: the incomplete list can clamp scrollTop.
-      try { addPluginNav(); } catch (e) { uiErr('사이드바 연동 메뉴', e); }
-      if (side && top != null && side.scrollTop !== top) side.scrollTop = top;
+      // Insert apps before scroll restoration. A retained list needs no layout read.
+      let filled = false;
+      const fillNav = () => {
+        filled = true;
+        try { addPluginNav(); } catch (e) { uiErr('사이드바 연동 메뉴', e); }
+      };
+      inner(refreshLists, fillNav);
+      if (!filled) fillNav();
     } catch (e) {
       uiErr('사이드바', e);
       const it = (key, title, sub) => `<div class="srow" data-key="${esc(key)}"><div class="srow-main"><div class="srow-t">${esc(title)}</div><div class="srow-s">${esc(sub || '')}</div></div></div>`;
@@ -114,7 +116,7 @@ window.HubPlugins = HubPlugins;
 function currentHubTheme() {
   const explicit = document.documentElement.getAttribute('data-theme');
   if (explicit === 'light') return 'light';
-  if (explicit === 'dark' || explicit === 'black' || explicit === 'sakuga') return 'dark';
+  if (explicit === 'dark' || explicit === 'black' || explicit === 'matrix' || explicit === 'sakuga') return 'dark';
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 function withHubThemeParam(rawUrl) {

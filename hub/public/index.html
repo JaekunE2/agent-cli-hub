@@ -15,6 +15,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script>
   try {
+    if (localStorage.getItem('ach-theme') === 'matrix' || localStorage.getItem('ach-style') === 'ascii') {
+      document.documentElement.dataset.theme = 'matrix';
+      document.querySelector('meta[name="color-scheme"]').content = 'dark';
+    }
     const font = localStorage.getItem('ach-font');
     if (font === 'system' || font === 'mono') document.documentElement.dataset.font = font;
   } catch {}
@@ -31,7 +35,7 @@
 <link rel="stylesheet" href="/chat-progress.css">
 <link rel="stylesheet" id="hubSelectTheme" href="/sakuga-select.css">
 </head>
-<body>
+<body data-hub-shell>
 <header id="tauriTitlebar" class="tauri-tb" hidden>
   <div class="tauri-tb-drag" id="tauriTbDrag">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 11.5 L6.5 6.8 M12 11.5 L17.5 6.8 M12 11.5 L12 18.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="6.5" cy="6.8" r="2" fill="currentColor"/><circle cx="17.5" cy="6.8" r="2" fill="currentColor"/><circle cx="12" cy="18.2" r="2" fill="currentColor"/><circle cx="12" cy="11.5" r="2.8" fill="var(--accent)" stroke="var(--side-bg)" stroke-width="1"/></svg>
@@ -44,7 +48,7 @@
   </div>
 </header>
 <div class="mtop">
-  <button id="btnMenu" class="ghost icon-btn" aria-label="목록 열기" aria-controls="sidebar" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+  <button id="btnMenu" class="ghost icon-btn" aria-label="목록 열기" aria-controls="sidebar" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
   <button id="mBrandHome" aria-haspopup="dialog" aria-expanded="false" class="brand" style="flex:1">
     <span class="brand-mark st-ok" id="mBrandMark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 11.5 L6.5 6.8 M12 11.5 L17.5 6.8 M12 11.5 L12 18.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="6.5" cy="6.8" r="2" fill="currentColor"/><circle cx="17.5" cy="6.8" r="2" fill="currentColor"/><circle cx="12" cy="18.2" r="2" fill="currentColor"/><circle cx="12" cy="11.5" r="2.8" fill="#e5835f" stroke="#161922" stroke-width="1"/></svg><span class="brand-led" id="mBrandLed"></span></span>
     <span class="brand-txt"><span class="brand-name"><span class="brand-prefix">Agent </span>CLI Hub <span class="srv-row-sub" data-hub-version></span></span><span class="brand-sub" id="mBrandSub"><span class="srv-pip ok"><i></i>허브</span><span>·</span><span class="srv-pip ok"><i></i>사용량</span></span></span>
@@ -72,7 +76,7 @@
   <div class="side-foot">
     <button id="btnTheme" class="ghost icon-btn btn-sm" aria-label="테마 전환" title="테마: 시스템 (클릭하여 전환)"></button>
     <button id="btnLang" hidden class="ghost icon-btn btn-sm" aria-label="언어 전환" title="언어 전환 (KO / EN)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></button>
-    <button id="btnEventInbox" class="ghost icon-btn btn-sm ops-inbox-btn" aria-label="통합 이벤트 인박스" title="통합 이벤트 인박스 (Ctrl+Shift+I)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></button>
+    <button id="btnEventInbox" class="ghost icon-btn btn-sm ops-inbox-btn" aria-label="통합 이벤트 인박스" title="통합 이벤트 인박스 (Ctrl+Shift+I)"><svg data-hub-icon="bell" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></button>
     <button id="btnMultiMonitor" class="ghost icon-btn btn-sm" aria-label="멀티 세션 관제" title="멀티 세션 관제 & 병렬 비교 (Ctrl+Shift+M)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg></button>
     <button id="btnPhone" class="ghost icon-btn btn-sm desk" aria-label="다른 기기에서 열기" title="다른 기기에서 열기 (휴대폰 QR · 링크)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18h2"/></svg></button>
     <button id="btnShortcuts" hidden class="ghost icon-btn btn-sm" aria-label="단축키 및 레이아웃 프리셋" title="단축키 및 레이아웃 프리셋 (?)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.3a2.6 2.6 0 1 1 3.7 2.4c-.7.3-1.1.8-1.1 1.6v.4"/><circle cx="12" cy="17" r=".8" fill="currentColor"/></svg></button>
@@ -138,6 +142,7 @@
 <script src="/chat-work-data.js"></script>
 <script src="/memory-controls.js"></script>
 <script src="/memory-graph.js"></script>
+<script src="/chat-answer.js"></script>
 <script src="/chat-ui.js"></script>
 <script src="/gemini-chat-settings.js"></script>
 <script src="/gemini-chat-ui.js"></script>

@@ -29,16 +29,16 @@ function smartRuleTrial(view,turn,row,stage) {
     result.textContent='불러온 대화에 같은 요청의 이전 실행이 없습니다.';
     return;
   }
-  const byCommand=list=>new Map(list.filter(c=>c.command).map(c=>[c.command,c]));
+  const byCommand=list=>new Map(list.filter(c=>c.command).map(c=>[c.checkKey||c.command,c]));
   const a=byCommand(prior.checks), b=byCommand(current);
   const label=c=>c.failed?'실패':c.count?'테스트 통과 '+c.count:'종료 코드 0';
-  let common=0, incomplete=false;
+  let common=0, incomplete=!!(turn.moreChecks || prior.moreChecks);
   for(const cmd of new Set([...a.keys(),...b.keys()])){
     const before=a.get(cmd), after=b.get(cmd);
     if(!before||!after){incomplete=true;continue;}
     common++;
     const line=document.createElement('div');
-    line.textContent=cmd+' · '+label(before)+' → '+label(after);
+    line.textContent=after.command+' · '+label(before)+' → '+label(after);
     result.append(line);
     if(after.failed || (before.count||0)>(after.count||0))incomplete=true;
   }
@@ -164,3 +164,48 @@ window.smartTools=function(view,row,turn) {
   add('통합 명령창',()=>openCommandPalette());
   window.smartDiagnose(view,term,cwd,turn);
 };
+
+// Only aggregate loaded sessions when opening the report. Resumed terminals may share a session.
+function smartUsageReport(row,recent,terms){
+  const sessions=new Map(), agents=new Map();
+  for(const t of terms){
+    if(!t.sessionId || !t.agent || !(t.tokenCost?.total>0))continue;
+    if((sessions.get(t.sessionId)?.tokenCost.total||0)<t.tokenCost.total)sessions.set(t.sessionId,t);
+  }
+  for(const {agent,tokenCost:c} of sessions.values()){
+    const sum=agents.get(agent)||{tokens:0,usd:0,count:0};
+    sum.count++;
+    sum.tokens+=c.total;
+    const known=['codex','claude','agy'].includes(agent) && c.estUsd>0 &&
+      c.input+c.output+c.cacheRead+c.cacheWrite===c.total;
+    sum.usd=known && sum.usd!=null ? sum.usd+c.estUsd : null;
+    agents.set(agent,sum);
+  }
+  const format=u=>Number.isSafeInteger(u?.tokens)&&u.tokens>0?u.tokens.toLocaleString()+' 토큰 · '+
+    (Number.isFinite(u.usd)?'$'+u.usd.toFixed(4):'비용 미확인'):'사용량 미수신';
+  const requests=[row,...recent.filter(t=>t.requestId!==row.requestId)].slice(0,20);
+  const tasks=requests.map(t=>{
+    const label=[t===row?'선택':'',t.startedAt?new Date(t.startedAt).toLocaleString():'',t.agent,
+      t.history?.[0]?.message?.slice(0,32)].filter(Boolean).join(' · ');
+    const attempts=(t.previousAttempts||[]).map((a,i)=>{
+      const duration=a.endedAt>=a.startedAt?' · '+smartInterval(a.endedAt-a.startedAt):'';
+      const reason=a.reason==='delivery'?'전달 실패':a.reason==='cli'?'CLI 오류':'실패';
+      return '<li>이전 시도 '+(i+1)+' · '+reason+duration+' · '+format(a.usage)+'</li>';
+    });
+    const recorded=[t,...(t.previousAttempts||[])].filter(r=>r.usage?.tokens>0);
+    const total=recorded.reduce((sum,r)=>({
+      tokens:sum.tokens+r.usage.tokens,
+      usd:sum.usd!=null&&Number.isFinite(r.usage.usd)?sum.usd+r.usage.usd:null,
+    }),{tokens:0,usd:0});
+    const coverage=recorded.length+'/'+(attempts.length+1);
+    const sum=attempts.length?'<div>재시도 포함 · 집계 '+coverage+'회 · '+format(total)+'</div>':'';
+    return '<div>'+esc(label)+'<br><b>'+format(t.usage)+'</b>'+sum+
+      (attempts.length?'<ul>'+attempts.join('')+'</ul>':'')+'</div>';
+  });
+  const groups=[...agents].sort((a,b)=>b[1].tokens-a[1].tokens).map(([agent,sum])=>
+    '<div>'+esc(agent)+' · '+sum.count+'세션 · '+format(sum)+'</div>');
+  return '<details data-smart-usage><summary>사용량 비교 · '+format(row.usage)+'</summary>'+
+    '<small>API 환산 추정치입니다. 실제 청구액과 다를 수 있습니다.</small>'+
+    (groups.length?'<h4>현재 허브 세션 누적 · 중복 제외</h4>'+groups.join(''):'')+
+    '<h4>이 대화의 최근 작업</h4>'+tasks.join('')+'</details>';
+}

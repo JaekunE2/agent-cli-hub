@@ -14,7 +14,11 @@ const {chromium}=require('playwright');
       calls++;
       return r.fulfill({json:{key:'demo',currentId:'x',updatedAt,enabled:true,available:true,
         recent:[{requestId:'x',startedAt,percent,status:'running',message:'test',
-          history:[{at:startedAt,percent,message:'test'}],activity:{contextPct}}]}});
+          history:[{at:startedAt,percent,message:'test'}],activity:{contextPct},
+          previousAttempts:[{requestId:'retry',startedAt:startedAt-500,status:'failed',history:[],
+            usage:{tokens:contextPct+1}}]},
+          {requestId:'past',status:'done',percent:100,startedAt:startedAt-3000,
+           endedAt:startedAt-1500,history:[],usage:{tokens:contextPct+2}}]}});
     });
     await p.evaluate(()=>select({kind:'term',id:'2'},'chat',true));
     await p.waitForSelector('.smart-meter[aria-valuenow="50"]');
@@ -25,18 +29,22 @@ const {chromium}=require('playwright');
       for(let i=0;i<20;i++) ChatProgress.refresh({termId:'2'});
     });
     const title=await p.locator('.smart-value').evaluateHandle(e=>e.firstChild);
+    const activity=await info.evaluateHandle(e=>e.firstChild);
     calls=0;
     contextPct=35;
     await burst();
     await info.getByText(/35%/).waitFor();
     assert.equal(calls,1);
     assert.ok(await title.evaluate(n=>n.isConnected));
+    assert.ok(await activity.evaluate(n=>n.isConnected && n.data.includes('35%')));
+    assert.deepEqual(await p.locator('.smart-log').evaluate(el=>[
+      el.smartRecent[0].previousAttempts[0].usage.tokens,el.smartRecent[1].usage.tokens
+    ]),[36,37]);
     await p.evaluate(()=>{
       Object.defineProperty(document,'hidden',{value:true,configurable:true});
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    percent=75;
-    updatedAt++;
+    percent=75; // Same timestamp, distinct progress after resuming the tab.
     await burst();
     await p.waitForTimeout(240);
     assert.equal(calls,1);

@@ -3,14 +3,21 @@
 const { hasAgyCliConversation } = require('./agy-session');
 
 function createWorkspaceSessions(hub, liveSessions) {
-  function linkedTerms(hidden = hub.projects.hidden()) {
+  function nativeKeyOf(term, hidden) {
+    if (!term?.meta?.spawnedAt) return;
+    const agent = hub.agentOf(term);
+    if (!agent) return;
+    const id = hub.termSessionId(term) || term.meta.workspaceFolders?.nativeKey?.split(':')[2];
+    if (hub.validSessionId(id) && !hidden?.has(id)) return `session:${agent}:${id}`;
+  }
+
+  function linkedTerms(hidden = hub.projects.hidden(), byTerm, runningOnly = false) {
     const links = new Map();
     for (const [id, term] of hub.terms) {
-      const agent = hub.agentOf(term);
-      if (!agent || !term.meta?.spawnedAt) continue;
-      const native = hub.termSessionId(term) || term.meta.workspaceFolders?.nativeKey?.split(':')[2];
-      if (!hub.validSessionId(native) || hidden.has(native)) continue;
-      const nativeKey = `session:${agent}:${native}`;
+      if (runningOnly && term.exited !== null) continue;
+      const nativeKey = nativeKeyOf(term, hidden);
+      if (!nativeKey) continue;
+      byTerm?.set(term, nativeKey);
       if (!links.has(nativeKey)) links.set(nativeKey, []);
       links.get(nativeKey).push({ termKey: `term:${id}`, generation: term.meta.spawnedAt, nativeKey, term });
     }
@@ -21,15 +28,14 @@ function createWorkspaceSessions(hub, liveSessions) {
     return links;
   }
 
-  function resolveFrom(sessionKey, hidden, links, getLive) {
+  function resolveFrom(sessionKey, { hidden, links, byTerm, getLive, summaryOnly }) {
     const termId = /^term:(\d+)$/.exec(sessionKey)?.[1];
     if (termId) {
       const term = hub.terms.get(termId);
       if (!term) return null;
-      const agent = hub.agentOf(term);
-      const nativeKey = (agent && `session:${agent}:${hub.termSessionId(term) || ''}`);
+      const nativeKey = byTerm.get(term);
       const applied = term.meta?.workspaceFolders?.applied;
-      const matches = links.get(nativeKey) || links.get(term.meta?.workspaceFolders?.nativeKey) || [];
+      const matches = links.get(nativeKey) || [];
       const linked = matches.find((link) => link.term === term);
       return { sessionKey, termKey: sessionKey, generation: term.meta?.spawnedAt, cwd: term.cwd,
         nativeKey: linked?.nativeKey, ambiguous: !!linked && matches.length > 1, editable: true, applied };
@@ -48,21 +54,38 @@ function createWorkspaceSessions(hub, liveSessions) {
       cwd: doc?.cwd || live?.cwd || match?.term.cwd, observedDirs: doc?.observedDirs,
       ambiguous: linked.length > 1, candidates: linked.length > 1 ? linked : undefined,
       applied: match?.term.meta?.workspaceFolders?.applied,
-      editable: !!match || (!!doc && (agent !== 'agy' || hasAgyCliConversation(id))) };
+      editable: !!match || (!summaryOnly && !!doc && (agent !== 'agy' || hasAgyCliConversation(id))) };
   }
 
-  function sessionLinks() {
+  function sessionLinks(pending) {
+    if (pending) {
+      let matched = false;
+      for (const [key, generation] of pending) {
+        const term = hub.terms.get(key.slice(5));
+        if (term && generation && term.meta?.spawnedAt === generation) { matched = true; break; }
+      }
+      if (!matched) return [];
+    }
     return [...linkedTerms().values()].filter((links) => links.length === 1).map(([link]) => link);
   }
 
-  function resolveMany(keys) {
+  function resolveMany(keys, { summaryOnly = false, runningOnly = false } = {}) {
     const hidden = hub.projects.hidden();
-    const links = linkedTerms(hidden);
+    const byTerm = new Map();
+    const links = linkedTerms(hidden, byTerm, runningOnly);
     let live;
-    return keys.map((key) => resolveFrom(key, hidden, links, () => live ??= liveSessions()));
+    const context = { hidden, links, byTerm, summaryOnly, getLive: () => live ??= liveSessions() };
+    return keys.map((key) => resolveFrom(key, context));
   }
 
-  return { resolve: (key) => resolveMany([key])[0], resolveMany, sessionLinks };
+  function resolve(key, { nativeOnly = false } = {}) {
+    const term = key?.startsWith('term:') && hub.terms.get(key.slice(5));
+    if (nativeOnly) return { nativeKey: nativeKeyOf(term) };
+    // A running terminal can only conflict with another running terminal.
+    return resolveMany([key], { runningOnly: term?.exited === null })[0];
+  }
+
+  return { resolve, resolveMany, sessionLinks };
 }
 
 module.exports = { createWorkspaceSessions };

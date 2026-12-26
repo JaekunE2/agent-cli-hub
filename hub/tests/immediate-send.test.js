@@ -210,7 +210,10 @@ test('project restart waits for explicit CLI confirmation and resumes the same t
     const confirmation = new Promise((resolve) => { allow = resolve; });
     const hub = {
       terms, deletingProjects: new Set(), projectAgents: Object.keys(prompts), ensureProjectDir() {},
-      projects: { list: () => [project], save: (value) => { project = value; } },
+      projects: { list: () => [project], save: (value, {taskRun}={}) => {
+        project = value;
+        if (taskRun) project.tasks.find(t=>t.id===taskRun.taskId).lastRun=taskRun.run;
+      } },
       projectAccounts: { resolve: () => ({}) }, agySwap: { available: () => false }, agyExe: () => 'agy',
       agentOf: () => agent, cliModelEffortArgs: () => [], codexLaunch: () => ({ cmd: 'codex.exe', args: [] }), fingerprint: (x) => x,
       termInfo: () => ({ id: term.id, startupBlock: sessionStartupBlock(lines.join('\n')) }),
@@ -282,6 +285,19 @@ test('project restart opens a clean terminal and preserves an unrelated draft', 
     async () => ({ ...projectTask, retry: true, autoDispatch: false }),
     (_res, status, payload) => { assert.equal(status, 200, payload.error); assert.equal(payload.id, fresh.id); }, () => true);
   assert.equal(terms.get(existing.id), existing);
+  project.tasks[0].lastRun={termId:'1'};
+  const start=async options=>{
+    let result;
+    await handleSessionRoutes('/api/projects/start',null,{method:'POST'},null,
+      async()=>({...projectTask,retry:true,freshContext:true,previousTerm:'1',...options}),
+      (_,code,payload)=>{result={code,payload}},()=>true);
+    return result;
+  };
+  assert.equal((await start()).code,409);
+  terms.clear();
+  assert.equal((await start({previousTerm:'9'})).code,409);
+  assert.equal((await start({resume:'other'})).code,409);
+  assert.equal((await start()).code,200);
 });
 
 test('sending from the Hub exits Codex history search before typing, once', async () => {

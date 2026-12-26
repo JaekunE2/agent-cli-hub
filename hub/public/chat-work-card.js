@@ -75,6 +75,7 @@ function chatWorkCardHTML(result, open) {
       ${fileRows}
       ${files.filter(f=>f.hasDiff).length>1?'<button type="button" class="ghost btn-sm" data-work-batch>선택 파일 되돌리기</button>':''}
       ${result.moreFiles ? '<small>기록된 파일 20개만 표시합니다.</small>' : ''}
+      ${result.moreChecks ? '<small>검증이 많아 일부 결과만 표시합니다.</small>' : ''}
       ${checks.map(check => `<div class="chat-work-check"><code>${esc(check.command)}</code>
         <span class="badge ${check.failed ? 'lim' : 'ok'}">${check.failed ? '실패' : check.count ? `테스트 ${check.count}개 통과` : '종료 코드 0'}</span>
         ${check.failureNames?.length ? `<span>${check.failureNames.map(esc).join(' · ')}</span>` : ''}</div>`).join('')}
@@ -204,7 +205,7 @@ function verificationHistoryHTML(runs) {
   return runs.length ? `<details class="chat-work-card"><summary>검증 실행 이력</summary><ul>
     ${runs.map(run => `<li>${esc(new Date(run.createdAt).toLocaleString(uiLocale()))} · ${esc(base(run.path))}
       · ${run.status === 'pass' ? '통과' : run.status === 'fail' ? '실패' : '확인 불가'}
-      <code title="${esc(run.version)}">${esc(run.version.slice(1, -1).split('-')[0])} B</code></li>`).join('')}
+      ${typeof run.version === 'string' && run.version ? `<code title="${esc(run.version)}">${esc(run.version.slice(1, -1).split('-')[0])} B</code>` : ''}</li>`).join('')}
   </ul></details>` : '';
 }
 
@@ -280,8 +281,8 @@ async function sendWithRegionCheck(image, item, regions, target, text, send, com
   const heading = item.kind === 'html' && typeof requestedReportHeading === 'function' && requestedReportHeading(comment);
   if (!heading && (item.kind !== 'image' || !/\.png$/i.test(item.path) || !regions?.length
     || regions.length > 16 || image.tagName !== 'IMG' || !image.naturalWidth)) return send();
-  const url = new URL(image.src, location.href);
-  if (url.origin !== location.origin || url.pathname !== '/api/artifact-file') return send();
+  const url = artifactReviewFile(image.src);
+  if (!url) return send();
   const key = regionTargetKey(target);
   const previous = pendingRegionChecks.get(key);
   // Replies to overlapping edits cannot establish which request changed a pixel.
@@ -384,7 +385,7 @@ async function settleRegionCheck(target, sid, messages, base, persistent = false
         observation.runId = run.id;
       } catch (error) { toast(error.message); }
     }
-    pendingRegionChecks.delete(key);
+    if (pendingRegionChecks.get(key) === entry) pendingRegionChecks.delete(key);
     if (completedRegionChecks.size >= 40) completedRegionChecks.delete(completedRegionChecks.keys().next().value);
     completedRegionChecks.set(resultKey, observation);
     return observation;

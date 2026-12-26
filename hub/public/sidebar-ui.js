@@ -95,7 +95,11 @@ function groupOfSessionKeys(keys, sg = getSessionGroupsData()) {
 
 async function mutateSessionGroups(body, repaint = true) {
   const r = await api('/api/session-groups', { method: 'POST', body, requireOk: true });
-  if (r.sessionGroups) state.sessionGroups = r.sessionGroups;
+  if (r.sessionGroups) {
+    state.sessionGroups = r.sessionGroups;
+    const side = $('#side');
+    if (side) side._lastSig = null;
+  }
   if (repaint) renderSide();
   if (repaint && ['move-session', 'assign'].includes(body.action)) {
     const target = body.bucket || body.groupId || '_ungrouped';
@@ -106,6 +110,18 @@ async function mutateSessionGroups(body, repaint = true) {
     }
   }
   return r;
+}
+
+function groupMuteAction(id){
+  const group=getSessionGroupsData().groups.find(g=>g.id===id);
+  if(!group || !state.features?.manualUnread)return null;
+  const muted=!group.muteCompletion;
+  return {label:muted?'완료 알림 끄기':'완료 알림 켜기',icon:ICO.bell,onClick:async()=>{
+    try{
+      await mutateSessionGroups({action:'mute-completion',id,muted});
+      toast(muted?'완료 팝업을 껐습니다. 미확인 표시와 승인 요청은 유지됩니다.':'완료 알림을 켰습니다.');
+    }catch(error){toast(error.message,4000,'danger');}
+  }};
 }
 
 async function setSessionGroupHidden(id, hidden) {
@@ -186,6 +202,36 @@ function openNewSessionInGroup(groupId) {
   }, null, group.name, null, groupId);
 }
 
+async function openGroupWiki(id, parent = document.body) {
+  const group = getSessionGroupsData().groups.find(g => g.id === id);
+  if (!group) return toast('그룹을 찾을 수 없습니다');
+  let ui;
+  try { ui = await import(`${hubRelayPrefix}/group-wiki.js`); }
+  catch {
+    // A running older Hub can serve the refreshed sidebar before it knows the new editor routes.
+    const d = openDrawer({title:group.name + ' · 그룹 위키', parent, focus:true,
+      bodyHTML:`<div class="ums" role="status">불러오는 중…</div>
+        <select aria-label="문서 목록" hidden></select><article class="md group-note-preview"></article>`});
+    const select = $('select',d), article = $('article',d), status = $('[role=status]',d);
+    try {
+      const {pages} = await api('/api/session-groups/wiki?id='+encodeURIComponent(id),
+        {requireOk:true,signal:AbortSignal.timeout(15000)});
+      if(!pages?.length) throw new Error('위키를 열 수 없습니다. 허브 서버를 업데이트한 후 다시 열어 주세요.');
+      status.textContent = '읽기 전용 · 새 편집기를 불러오지 못했습니다. 허브 서버 업데이트 후 새로고침하세요.';
+      select.replaceChildren(...pages.map((p,i)=>new Option(p.title,i)));
+      select.hidden=false;
+      select.onchange=()=>{
+        const p=pages[select.value];
+        if(p.format==='html') article.textContent=p.body;
+        else article.innerHTML=md(p.body);
+      };
+      select.onchange();
+    } catch(error) { status.textContent=error.message; }
+    return;
+  }
+  ui.showWiki(group,parent);
+}
+
 function sessionGroupDialog(action, name = '') {
   const deleting = action === '삭제';
   const title = '세션 그룹 ' + action;
@@ -194,7 +240,7 @@ function sessionGroupDialog(action, name = '') {
   dialog.setAttribute('aria-label', title);
   dialog.innerHTML = `<form method="dialog">
     <div class="dlg-head"><h3>${title}</h3></div>
-    ${deleting ? `<p>“${esc(name)}” 그룹을 삭제할까요? 포함된 세션은 미분류로 이동하며 삭제되지 않습니다.</p>` :
+    ${deleting ? `<p>“${esc(name)}” 그룹을 삭제할까요? 위키 문서도 모두 삭제됩니다. 세션은 미분류로 이동합니다.</p>` :
       `<label>그룹 이름<input name="groupName" maxlength="60" required autofocus value="${esc(name)}"></label>`}
     <div class="dlg-foot">
       <button type="button" class="ghost" ${deleting ? 'autofocus' : ''}>취소</button>
@@ -287,7 +333,7 @@ function setSideStaleGroupDays(groupId, rawValue) {
     if (Number.isFinite(n) && n >= 0) map[groupId] = n;
   }
   try { localStorage.setItem('ach-side-stale-group-days', JSON.stringify(map)); } catch {}
-  void api('/api/ui-prefs', { method: 'POST', body: { sideStaleGroupDays: map } }).catch(() => {});
+  pushUiPrefs({ sideStaleGroupDays: map });
 }
 
 function openSessionGroupModal(focusGroupId = '') {
@@ -365,6 +411,8 @@ function openSessionGroupModal(focusGroupId = '') {
                 <option value="30"${gStale === '30' ? ' selected' : ''}>30일</option>
                 <option value="0"${gStale === '0' ? ' selected' : ''}>사용 안 함</option>
               </select>
+              ${state.features?.manualUnread?`<button type="button" class="btn-sm" data-mgr-mute="${esc(g.id)}">${g.muteCompletion?'완료 알림 켜기':'완료 알림 끄기'}</button>`:''}
+              <button type="button" class="btn-sm" data-mgr-note="${esc(g.id)}">그룹 위키</button>
               <button type="button" class="btn-sm${g.hidden ? ' primary' : ''}" data-mgr-hide="${esc(g.id)}">${g.hidden ? '보이기' : '숨기기'}</button>
               <button type="button" class="btn-sm${isExp ? ' primary' : ''}" data-mgr-members="${esc(g.id)}">세션 배치</button>
               <button type="button" class="btn-sm" data-mgr-rename="${esc(g.id)}">이름 변경</button>
@@ -431,6 +479,13 @@ function openSessionGroupModal(focusGroupId = '') {
           : `이 그룹의 장기 미사용 기준을 ${sel.value}일로 설정했습니다.`);
       };
     });
+    dlg.querySelectorAll('[data-mgr-mute]').forEach(b=>b.onclick=async()=>{
+      const id=b.dataset.mgrMute;
+      b.disabled=true;
+      await groupMuteAction(id)?.onClick();
+      paint();
+      dlg.querySelector('[data-mgr-mute="'+CSS.escape(id)+'"]')?.focus();
+    });
     dlg.querySelectorAll('[data-mgr-hide]').forEach((b) => {
       b.onclick = async () => {
         const id = b.dataset.mgrHide;
@@ -441,6 +496,9 @@ function openSessionGroupModal(focusGroupId = '') {
           (dlg.querySelector('[data-mgr-hide="' + CSS.escape(id) + '"]') || $('[data-only-hidden]', dlg) || $('#sgrpNewName',dlg))?.focus();
         }
       };
+    });
+    dlg.querySelectorAll('[data-mgr-note]').forEach(b => {
+      b.onclick = () => openGroupWiki(b.dataset.mgrNote, dlg);
     });
     dlg.querySelectorAll('[data-mgr-members]').forEach((b) => {
       b.onclick = () => {
@@ -596,17 +654,120 @@ function localModelLabel(entry) {
 }
 
 const ACK_ATTENTION_KEY = 'ach.ackAttention.v1';
-function loadAckAttention() {
-  try { return new Set(JSON.parse(localStorage.getItem(ACK_ATTENTION_KEY) || '[]')); } catch { return new Set(); }
+const attentionStore = 'ach.ackAttention.v2:' + hubRelayPrefix;
+const attentionAckKey = item => `${item.kind || ''}:${item.id || ''}|${item.event || item.task || ''}|${item.at || ''}`;
+function loadAckAttention(key) {
+  try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')); } catch { return new Set(); }
 }
-const attentionAckKey = (item) => `${item.kind || ''}:${item.id || ''}|${item.event || item.task || ''}|${item.at || ''}`;
-window.isAttentionAcked = (item) => loadAckAttention().has(attentionAckKey(item));
-window.acknowledgeAttention = (item) => {
-  if (!item || item.kind === 'term') return;
-  const set = loadAckAttention();
-  set.add(attentionAckKey(item));
-  const arr = [...set].slice(-200);
-  try { localStorage.setItem(ACK_ATTENTION_KEY, JSON.stringify(arr)); } catch {}
+function saveAckAttention(key, set) {
+  try { localStorage.setItem(key, JSON.stringify([...set].slice(-200))); } catch {}
+}
+const seenAlerts = loadAckAttention(attentionStore);
+const pendingReads = new Set();
+const nextAlertSync = new Map();
+let syncingReads = false, retryReads, savingReads = false;
+function rememberAlert(id) {
+  if (seenAlerts.has(id) || typeof id!=='string' || !/^[0-9a-f]{64}$/.test(id)) return false;
+  seenAlerts.add(id);
+  if (seenAlerts.size > 200) {
+    const oldest=seenAlerts.values().next().value;
+    seenAlerts.delete(oldest);
+    nextAlertSync.delete(oldest);
+  }
+  return true;
+}
+function saveAlertReads() {
+  if (savingReads) return;
+  savingReads=true;
+  queueMicrotask(()=>{
+    savingReads=false;
+    const stored=loadAckAttention(attentionStore);
+    saveAckAttention(attentionStore,new Set([...stored,...seenAlerts]));
+    void sendAlertReads();
+  });
+}
+function confirmAlertReads(ids) {
+  for (const id of ids) {
+    pendingReads.delete(id);
+    if (seenAlerts.has(id)) nextAlertSync.set(id,Date.now()+30000);
+  }
+}
+async function sendAlertReads() {
+  if (!pendingReads.size || syncingReads || retryReads || navigator.onLine===false) return;
+  syncingReads = true;
+  const ids = [...pendingReads].slice(0,60);
+  try {
+    const result = await api('/api/attention/seen',{method:'POST',body:{ids},requireOk:true,signal:AbortSignal.timeout(10000)});
+    if (!result.ok) throw new Error();
+    confirmAlertReads(ids);
+  } catch {
+    if (pendingReads.size && navigator.onLine!==false) {
+      retryReads=setTimeout(()=>{retryReads=null;void sendAlertReads();},10000);
+    }
+  } finally {
+    syncingReads = false;
+    if (pendingReads.size && !retryReads && navigator.onLine!==false) queueMicrotask(sendAlertReads);
+  }
+}
+window.addEventListener('online',()=>{
+  clearTimeout(retryReads);
+  retryReads=null;
+  void sendAlertReads();
+});
+function paintAlertReads() {
+  if (!document.hidden) {
+    window.HUB_OPS?.syncInboxBadge?.();
+    queueHubPaint(true);
+  }
+}
+window.addEventListener('storage',event=>{
+  if (event.key!==attentionStore || !event.newValue) return;
+  let ids;
+  try { ids=JSON.parse(event.newValue); } catch { return; }
+  if (!Array.isArray(ids)) return;
+  // Let the tab that wrote the receipt send it first. A later overview can recover it.
+  const fresh=ids.slice(-200).filter(rememberAlert);
+  for (const id of fresh) nextAlertSync.set(id,Date.now()+10000);
+  if (fresh.length && state.attention?.some(row=>fresh.includes(row.ackId))) paintAlertReads();
+});
+window.receiveAlertReads = ({ids}) => {
+  if (ids.filter(rememberAlert).length) saveAlertReads();
+  confirmAlertReads(ids);
+  if (!state.attention?.some(item=>ids.includes(item.ackId))) return;
+  state.attention = state.attention.filter(item=>!ids.includes(item.ackId));
+  paintAlertReads();
+};
+window.syncAlertReads = items => {
+  if (!items.some(item=>item.ackId)) return;
+  const old = loadAckAttention(ACK_ATTENTION_KEY);
+  let migrated = false;
+  for (const item of items) {
+    if (!item.ackId) continue;
+    if (old.delete(attentionAckKey(item))) {
+      rememberAlert(item.ackId);
+      migrated = true;
+    }
+    // An overview already in flight can still contain a confirmed notification.
+    if (seenAlerts.has(item.ackId) && Date.now()>=(nextAlertSync.get(item.ackId)||0)) pendingReads.add(item.ackId);
+  }
+  if (migrated) {
+    saveAlertReads();
+    saveAckAttention(ACK_ATTENTION_KEY,old);
+  }
+  void sendAlertReads();
+};
+window.isAttentionAcked = item => item.ackId ? seenAlerts.has(item.ackId)
+  : item.kind !== 'structured' && loadAckAttention(ACK_ATTENTION_KEY).has(attentionAckKey(item));
+window.acknowledgeAttention = item => {
+  if (!item || ['term','structured'].includes(item.kind)) return;
+  if (!item.ackId) {
+    const old = loadAckAttention(ACK_ATTENTION_KEY);
+    saveAckAttention(ACK_ATTENTION_KEY,old.add(attentionAckKey(item)));
+    return;
+  }
+  if (!rememberAlert(item.ackId)) return;
+  pendingReads.add(item.ackId);
+  saveAlertReads();
 };
 
 function sideAttentionReason(term) {
@@ -629,7 +790,9 @@ function attentionItems() {
     const hasQueueIssue = term.exited === null && ['not-sent', 'uncertain'].includes(term.queuedChatState);
     const reason = hasQueueIssue ? chatQueueLabels[term.queuedChatState] : sideAttentionReason(term);
     if (!reason) continue;
-    replies.push({ key: `term:${term.id}`, title: termLabel(term), reason, tab: hasQueueIssue ? 'chat' : 'screen' });
+    const waited=!hasQueueIssue && term.attentionSince && Math.floor((Date.now()-term.attentionSince)/60000);
+    const duration=waited>=60?Math.floor(waited/60)+'시간 '+waited%60+'분':waited+'분';
+    replies.push({ quickApprovalId:term.quickApprovalId, key: `term:${term.id}`, title: termLabel(term), reason:waited>0?reason+' · '+duration+' 대기':reason, tab: hasQueueIssue ? 'chat' : 'screen' });
   }
   for (const [key, record] of typeof chatSendRecovery === 'undefined' ? [] : chatSendRecovery) {
     if (!record.error || key === 'console:null') continue;
@@ -648,7 +811,7 @@ function attentionItems() {
     }
     if (window.isAttentionAcked(item)) continue;
     attention.push({ ...item, key: `${item.kind}:${item.id}`, tab: item.kind === 'recent' ? 'chat' : '',
-      target: JSON.stringify({ kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version, event: item.event }) });
+      target: JSON.stringify({ ackId:item.ackId, kind: item.kind, id: item.id, at: item.at, task: item.task, version: item.version, event: item.event, plan:item.plan }) });
   }
   return { replies, attention };
 }
@@ -660,6 +823,13 @@ function openAttentionDrawer() {
   const drawer = openDrawer({ title: en ? 'Needs attention' : '확인 필요', width: 460, focus: true,
     onClose: () => { refreshAttentionDrawer = null; } });
   const body = $('.drw-body', drawer);
+  const feedback = document.createElement('div');
+  feedback.className = 'ums';
+  feedback.setAttribute('role','status');
+  const report = message => {
+    if (!drawer.isConnected) return toast(message);
+    feedback.textContent = message;
+  };
   let html, items;
   function section(label, rows, icon) {
     if (!rows.length) return '';
@@ -667,11 +837,11 @@ function openAttentionDrawer() {
       <h3 class="ssec-title">${icon}${label} <span class="badge lim">${rows.length}</span></h3>
       <div class="side-attention-list">${rows.map(item => {
         const idx = items.push(item) - 1;
-        const approve = item.tab === 'screen' && item.reason?.startsWith('승인 필요') && /^term:\d+$/.test(item.key);
-        return `<div class="row"><button type="button" class="ghost srow-main srow-open" data-attention-index="${idx}" data-side-attention="${esc(item.key)}">
+        const approve = item.quickApprovalId && item.tab === 'screen' && item.reason?.startsWith('승인 필요') && /^term:\d+$/.test(item.key);
+        return `<div class="row"${approve ? ` data-approval-id="${esc(item.quickApprovalId)}"` : ''}><button type="button" class="ghost srow-main srow-open" data-attention-index="${idx}" data-side-attention="${esc(item.key)}">
           <span class="srow-t">${esc(item.title || item.key)}</span><span class="srow-tag attention-reason">${esc(item.reason || label)}</span></button>
           ${approve ? `<button class="btn-sm primary" data-quick-approve="${item.key.slice(5)}" data-quick-key="enter">${en ? 'Approve' : '승인'}</button>
-          <button class="btn-sm" data-quick-approve="${item.key.slice(5)}" data-quick-key="esc">${en ? 'Reject' : '거절'}</button>` : ''}</div>`;
+          <button class="btn-sm" data-quick-approve="${item.key.slice(5)}" data-quick-key="esc">${en ? 'Cancel' : '취소'}</button>` : ''}</div>`;
       }).join('')}</div></section>`;
   }
   refreshAttentionDrawer = (replies, reviews) => {
@@ -682,6 +852,7 @@ function openAttentionDrawer() {
     if (html === next) return;
     const focus = body.contains(document.activeElement) && document.activeElement.closest('.row')?.querySelector('[data-side-attention]')?.dataset.sideAttention;
     body.innerHTML = html = next;
+    body.append(feedback);
     if (focus) (body.querySelector(`[data-side-attention="${CSS.escape(focus)}"]`) || $('[data-drw-close]', drawer)).focus({preventScroll:true});
   };
   const { replies, attention } = attentionItems();
@@ -697,14 +868,27 @@ function openAttentionDrawer() {
     if (!button || button.disabled) return;
     const id = button.dataset.quickApprove, key = button.dataset.quickKey;
     const term = state.terms.find(t => String(t.id) === id);
-    if (!term || !sideAttentionReason(term)?.startsWith('승인 필요')) return renderSide();
+    const version = button.closest('.row').dataset.approvalId;
+    if (!term || !version || term.quickApprovalId !== version || sideAttentionReason(term)!=='승인 필요') {
+      renderSide();
+      return report('승인 요청이 바뀌었습니다. 터미널에서 다시 확인하세요.');
+    }
     const controls = button.closest('.row').querySelectorAll('[data-quick-approve]');
     controls.forEach(b => b.disabled = true);
+    report('키 입력 전달 중…');
     try {
-      await api('/api/term/send', {method:'POST', requireOk:true, body:{id, keys:[key]}});
-      toast(key === 'enter' ? '승인(Enter) 전송됨' : '거절(Esc) 전송됨');
+      await api('/api/term/send', {method:'POST', requireOk:true, body:{id, keys:[key],
+        expectedStartedAt:term.startedAt,expectedSessionId:term.sessionId || undefined,expectedApprovalId:version}});
+      if (term.quickApprovalId===version) {
+        delete term.quickApprovalId;
+        renderSide();
+      }
+      report(key === 'enter' ? '승인(Enter) 전송됨' : '취소(Esc) 전송됨');
       setTimeout(() => void refreshOverview(), 400);
-    } catch (err) { toast(err.message || '전송 실패', 4000, 'danger'); }
+    } catch (err) {
+      report(err.message || '전송 실패');
+      void refreshOverview();
+    }
     finally { controls.forEach(b => b.disabled = false); }
   };
 }
@@ -774,6 +958,27 @@ function openAttentionItem({ key, tab, target }) {
   return select({ kind: key.slice(0, split), id: key.slice(split + 1) }, tab);
 }
 
+function sessionParentOf(entry) {
+  const owner = entry.kind === 'term' && entry.item.windowParent;
+  if (!owner) return null;
+  return (state.terms || []).find(t => String(t.id) === owner.termId || (owner.sessionId && t.sessionId === owner.sessionId)) || owner;
+}
+
+function sessionGroupForEntry(entry, groups = getSessionGroupsData()) {
+  const own = groupOfSessionKeys(sessionKeysForEntry(entry), groups);
+  if (own || !entry.item?.windowParent) return own;
+  const seen = new Set();
+  for (let parent = sessionParentOf(entry); parent && !seen.has(parent);) {
+    seen.add(parent);
+    const group = groupOfSessionKeys(sessionKeysForEntry({kind:'term', item:{
+      id:parent.id || parent.termId, sessionId:parent.sessionId
+    }}), groups);
+    if (group) return group;
+    parent = sessionParentOf({kind:'term', item:parent});
+  }
+  return null;
+}
+
 function sessionVisibility(runs, groups, allowBranches = groupBranches) {
   const registered = new Map();
   const lineage = new Set();
@@ -789,16 +994,8 @@ function sessionVisibility(runs, groups, allowBranches = groupBranches) {
     if (!registered.has(t.sessionId) || t.exited === null) registered.set(t.sessionId,t);
   }
   const related = r => allowBranches && (r.branch?.parentSessionId || lineage.has(r.sessionId));
-  const parentOf = entry => {
-    const owner = entry.kind === 'term' && entry.item.windowParent;
-    if (!owner) return null;
-    return (state.terms || []).find(t => String(t.id) === owner.termId || (owner.sessionId && t.sessionId === owner.sessionId)) || owner;
-  };
-  const assigned = entry => {
-    const parent = parentOf(entry);
-    return groupOfSessionKeys(sessionKeysForEntry(entry),groups)
-      || (parent && groupOfSessionKeys([parent.sessionId && `sid:${parent.sessionId}`, (parent.id || parent.termId) && `term:${parent.id || parent.termId}`].filter(Boolean),groups));
-  };
+  const parentOf = sessionParentOf;
+  const assigned = entry => sessionGroupForEntry(entry, groups);
   const visibleTerm = t => !runs.previousTerms.has(String(t.id)) && !internalHubConversation(t)
     && !assigned({kind:'term',item:t})?.hidden && (!isEphemeralTerm(t) || (allowBranches && t.branch?.parentSessionId));
   const visible = r => {
@@ -916,49 +1113,104 @@ function setSessionStatusFilter(next) {
   renderSide();
 }
 
-function markCompletedSessionsSeen() {
-  const count = state.unreadTerms.size;
-  if (!count) return;
-  state.unreadTerms.clear();
-  updateDocTitle();
-  renderSide();
-  void api('/api/term/seen', { method: 'POST', body: { all: true, at: Date.now() } }).catch(() => {});
-  toast(`미확인 완료 ${count}건을 모두 확인 처리했습니다.`);
+let markingCompletions=false;
+async function markCompletedSessionsSeen() {
+  if (markingCompletions || !state.unreadTerms.size) return;
+  const items=state.terms.filter(t=>state.unreadTerms.has(String(t.id))).map(t=>({
+    id:String(t.id),sessionId:t.sessionId||'',startedAt:t.startedAt,doneAt:Number(t.turnEndedAt||t.lastOutputAt||0)
+  }));
+  if (!items.length) return;
+  const before=termReadVersion;
+  markingCompletions=true;
+  try {
+    const send=async body=>{
+      const result=await api('/api/term/seen',{method:'POST',requireOk:true,signal:AbortSignal.timeout(10000),body});
+      if (!result.ok) throw new Error(result.error||'저장하지 못했습니다.');
+      return result;
+    };
+    if (state.features?.completionBatch) {
+      const result=await send({items});
+      receiveTermSeen({items:result.items},before);
+    } else {
+      // Older servers apply all:true to completions that arrived after the click.
+      for (const item of items) {
+        await send({...item,at:item.doneAt});
+        receiveTermSeen({items:[{...item,at:item.doneAt}]},before);
+      }
+    }
+    renderSide();
+    toast(`미확인 완료 ${items.length}건을 모두 확인 처리했습니다.`);
+  } catch(e) { toast(e.message,4000,'danger'); }
+  finally { markingCompletions=false; }
 }
 
-function sideRenderSig(refreshLists) {
-  const terms = (state.terms || []).map(t => `${t.id}:${t.status}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}`).join('|');
-  const rec = (state.recent || []).slice(0, 5).map(r => `${r.sessionId}:${r.mtime || 0}`).join('|');
-  const live = (state.live || []).map(l => `${l.sessionId}:${l.status}`).join('|');
-  const cons = (state.consoles || []).map(c => `${c.id}:${c.visible ? 1 : 0}:${c.claude?.length || 0}`).join('|');
+function sideRenderSig() {
+  const terms = (state.terms || []).map(t => `${t.id}:${t.startedAt || 0}:${t.sessionId || ''}:${t.status}:${interruptedTerm(t)}:${t.stallReason?.label || ''}:${t.queuedChatState || ''}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.quickApprovalId || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}:${t.calledByTermId || ''}:${t.subagents?.running || 0}`).join('|');
+  const rows = list => list?.map(r => [r.sessionId, r.mtime, r.lastUserAt, r.title || r.firstPrompt?.slice(0,140),
+    r.agent, r.status, r.cwd, r.accountId, r.projectId, r.branch?.parentSessionId]);
+  const rec = JSON.stringify([rows(state.recent), rows(state.recentByAgent?.[state.recentAgent]),
+    rows(state.activeApiChats), state.structuredStates]);
+  const live = (state.live || []).map(l => `${l.sessionId}:${l.pid}:${l.status}`).join('|');
+  const cons = (state.consoles || []).map(c => `${c.id}:${c.pids?.join(',')}:${c.managed ? 1 : 0}:${c.visible ? 1 : 0}:${c.claude?.length || 0}`).join('|');
   const unread = [...(state.unreadTerms || [])].join(',');
+  const groups = getSessionGroupsData().groups.map(g => [g.id, g.name, g.hidden, g.color, g.hasNote]);
+  const failed = typeof chatSendRecovery === 'undefined' || !chatSendRecovery.size ? [] :
+    [...chatSendRecovery].filter(([,r])=>r.error).map(([key,r])=>[key,!!r.uncertain]);
+  const listState = JSON.stringify([state.groupRevision,groups,failed,state.termGroupByProject,state.showProjectTerms,
+    state.showDesktop,state.showHidden,state.features?.hibernation,state.directBusy,[...termPendingDone.keys()],
+    state.sideStaleOpen,sideOrderMode(),[...(state.favs || [])],state.projects?.map(p=>[p.id,p.name,p.revision,p.archivedAt])]);
   let prefs = '';
   try {
-    prefs = `${localStorage.getItem('hub.side.folded') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
+    prefs = `${localStorage.getItem('hub.side.allFavs') || ''}|${localStorage.getItem('hub.side.folded') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
   } catch {}
-  return `${state.sel?.kind}:${state.sel?.id}:${state.sideFilter || ''}:${state.sideStatusFilter || ''}:${state.recentAgent || ''}:${state.recentFilter || ''}:${groupBranches ? 1 : 0}:${state.favs?.size || 0}:${state.recent?.length || 0}:${state.projects?.length || 0}:${state.gpu?.waiting?.length || 0}:${state.research?.length || 0}:${Math.floor(Date.now() / 60000)}:${unread}:${prefs}:${terms}:${rec}:${live}:${cons}:${refreshLists ? 1 : 0}`;
+  return `${state.sel?.kind}:${state.sel?.id}:${state.sideFilter || ''}:${state.sideStatusFilter || ''}:${state.recentAgent || ''}:${state.recentFilter || ''}:${groupBranches ? 1 : 0}:${state.gpu?.waiting?.length || 0}:${state.research?.length || 0}:${Math.floor(Date.now() / 60000)}:${listState}:${unread}:${JSON.stringify((state.attention || []).filter(i=>!window.isAttentionAcked(i)).map(i=>[i.ackId,i.kind,i.id,i.event,i.task,i.reason,i.title]))}:${prefs}:${terms}:${rec}:${live}:${cons}`;
 }
 
-function renderSide(refreshLists = true) {
+// Draft badges change independently of the row HTML and selection animation.
+function syncSideDrafts(keys) {
+  const side = $('#side');
+  if (!side) return;
+  if (document.hidden || !hubSidebarVisible()) {
+    side._dirtyDrafts = pendingSidePaint = true;
+    return;
+  }
+  side._dirtyDrafts = false;
+  const selector = keys ? keys.map(key => '[data-side-draft="' + CSS.escape(key) + '"]').join(',') : '[data-side-draft]';
+  for (const tags of side.querySelectorAll(selector)) {
+    const badge = tags.querySelector('.srow-tag.draft');
+    const present = window.HUB_UX?.drafts?.has(tags.dataset.sideDraft);
+    if (!present) badge?.remove();
+    else if (!badge) {
+      const el = document.createElement('span');
+      el.className = 'srow-tag draft';
+      el.textContent = isEnUI() ? 'Draft' : '초안';
+      tags.insertBefore(el, tags.querySelector('[data-session-age]'));
+    }
+  }
+}
+function renderSide(refreshLists = true, fillNav) {
+  $('#bar [data-session-wiki]')?._syncGroup?.();
   if (isSideDragging) { pendingSideRender = true; return; }
   const side = $('#side');
   if (!side) return;
   if (state.sideStatusFilter === undefined) {
     try { state.sideStatusFilter = localStorage.getItem('ach-side-status-filter') || ''; } catch { state.sideStatusFilter = ''; }
   }
-  const sig = sideRenderSig(refreshLists);
+  if (side._dirtyDrafts) syncSideDrafts();
+  const sig = sideRenderSig();
   if (side._sidebarHTML && side._lastSig === sig && !termDoneMotion.size
-      && !(booted && state.sel.kind === 'terms' && state.termsTab !== 'active')
       && !(refreshLists && booted && state.sel.kind === 'home')) {
+    if (booted && state.sel.kind === 'terms' && state.termsTab !== 'active') paintTermsBody();
     paintHubStatusBanner();
     return;
   }
   side._lastSig = sig;
+  return withTermSnapshot(() => renderSideRows(side, refreshLists, fillNav));
+}
+function renderSideRows(side, refreshLists, fillNav) {
   staleGroups = [];
   const projectRuns = projectRunVisibility(state.projects, state.terms);
   const liveBySid = new Map((state.live || []).filter((x) => x.sessionId).map((x) => [x.sessionId, x]));
-  const prevTop = side.scrollTop;
-  const prevHistoryTop = $('.side-history', side)?.scrollTop || 0;
   const focusedNav = side.contains(document.activeElement) && document.activeElement.closest('.snav-item')?.dataset.key;
   const filterFocus = document.activeElement?.closest('#side [data-session-agent], #side [data-session-menu], #side [data-rfilt], #side [data-sfilt]');
   const focusedBranchFold = document.activeElement?.closest('[data-branch-family] [data-sec-fold]')?.dataset.secFold;
@@ -966,6 +1218,9 @@ function renderSide(refreshLists = true) {
   const focusedSession = focusedControl?.closest?.('[data-key]')?.dataset.key;
   const folded = sideFolded();
   const curKind = state.sel.kind;
+  const selectedSid = ['recent', 'structured', 'gemini'].includes(curKind) ? state.sel.id : '';
+  let sessionRowKey = selectedSid ? 'recent:' + selectedSid
+    : ['term', 'console'].includes(curKind) && state.sel.id != null ? curKind + ':' + state.sel.id : '';
   const isSys = ['appearance', 'usage', 'gpu', 'vault', 'operator'].includes(curKind);
 
   const calItems = ((typeof CAL !== 'undefined' && CAL?.data?.items) || []).filter((x) => !(x.kind === 'task' && x.done));
@@ -1005,6 +1260,16 @@ function renderSide(refreshLists = true) {
     : entry.kind !== 'sid' || policy.visible(entry.item || {sessionId:entry.sid}));
   const showAllFavs = localStorage.getItem('hub.side.allFavs') === '1';
   const visibleFavList = showAllFavs || fTerms.length ? resolvedFavList : resolvedFavList.slice(0, 2);
+  // Favorites, ordering and badges share this render's busy projects.
+  const busyProjects = new Set();
+  if (state.projects?.length) {
+    for (const t of state.terms || []) {
+      if (termStateOf(t) !== 'busy') continue;
+      const project = projectOfTerm(t);
+      if (project) busyProjects.add(project.id);
+    }
+  }
+  const projectBusy = p => busyProjects.has(p.id);
   const favRowsArr = [];
   if (resolvedFavList.length && !favFolded) {
     for (const entry of visibleFavList) {
@@ -1012,7 +1277,7 @@ function renderSide(refreshLists = true) {
       if (entry.kind === 'proj') {
         const p = entry.item;
         if (!matchSide(p.name, p.cwd || '')) continue;
-        const hasBusy = (state.terms || []).some((t) => termStateOf(t) === 'busy' && projectOfTerm(t)?.id === p.id);
+        const hasBusy = projectBusy(p);
         const isSel = curKind === 'projects' && (state.sel.id || (typeof projectId !== 'undefined' ? projectId : '')) === p.id;
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}" data-key="project:${esc(p.id)}">
           <span class="${hasBusy ? 'dot busy' : 'pj-dot'}"></span>
@@ -1024,15 +1289,15 @@ function renderSide(refreshLists = true) {
         if (projectRuns.previousTerms.has(String(t.id))) continue;
         if (!matchSide(termLabel(t), t.cwd || '')) continue;
         const meta = termStatusMeta(t);
-        const isSel = curKind === 'term' && String(state.sel.id) === String(t.id);
+        if (selectedSid && selectedSid === t.sessionId) sessionRowKey = 'term:' + t.id;
         const unread = !meta.outcome && state.unreadTerms.has(String(t.id));
         const isBr = !!t.branch?.isBranch;
         const favAct = termActivityTs(t);
         const favAge = meta.state !== 'busy' && favAct ? `<span data-session-age>${esc(ago(favAct))}</span>` : '';
         const favAliasKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${t.id}`].filter(Boolean))];
-        favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${isBr ? ` title="${esc(branchTooltip(t.branch))}"` : ''}>
+        favRowsArr.push(`<div class="srow${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${isBr ? ` title="${esc(branchTooltip(t.branch))}"` : ''}>
           ${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}
-          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.state), meta.dormant)}${favAge}</span></button>
+          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.state), meta.dormant)}${calledSessionTag(t)}${favAge}</span></button>
           <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       } else if (entry.kind === 'sid') {
@@ -1041,12 +1306,11 @@ function renderSide(refreshLists = true) {
         if (!r?.branch?.parentSessionId && projectRuns.previousSessions.has(sid)) continue;
         const lbl = r ? sessionLabel(r) : sid.slice(0, 8);
         if (!matchSide(lbl, r?.cwd || '')) continue;
-        const isSel = ['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === sid;
         const isBr = !!r?.branch?.isBranch;
         const live = liveBySid.get(sid);
         const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(sid);
         const dot = structuredSideState(sid) || (directBusy ? 'busy' : (live ? (live.status === 'busy' ? 'busy' : 'idle') : null));
-        favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
+        favRowsArr.push(`<div class="srow" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
           ${agentIcon(displayAgent(r, sid), dot === 'approval' ? 'idle' : dot)}
           <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(lbl)}</span><span class="srow-s">${localModelLabel(r)}${dot ? sideLiveStateTag(dot) : `<span>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</span></button>
           <span class="srow-end">${branchTagHTML(r?.branch, true)}<span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
@@ -1068,15 +1332,14 @@ function renderSide(refreshLists = true) {
   }
 
   // Section 1: Projects (collapsible; projects with active busy terminals float to top)
+  const stableOrder = sideOrderMode() === 'stable';
   const projects = [...(state.projects || [])]
     .filter((p) => matchSide(p.name, p.cwd || ''))
     .sort((a, b) => {
-      if (sideOrderMode() === 'stable') return 0;
-      const ab = (state.terms || []).some((t) => termStateOf(t) === 'busy' && projectOfTerm(t)?.id === a.id) ? 0 : 1;
-      const bb = (state.terms || []).some((t) => termStateOf(t) === 'busy' && projectOfTerm(t)?.id === b.id) ? 0 : 1;
-      return ab - bb;
+      if (!!a.archivedAt!==!!b.archivedAt) return a.archivedAt?1:-1;
+      return stableOrder ? 0 : Number(projectBusy(b)) - Number(projectBusy(a));
     });
-  const pjBusyN = projects.filter((p) => (state.terms || []).some((t) => termStateOf(t) === 'busy' && projectOfTerm(t)?.id === p.id)).length;
+  const pjBusyN = projects.filter(projectBusy).length;
   const pjFolded = folded.has('projects') && !fTerms.length;
   const activePid = curKind === 'projects' ? (state.sel.id || (typeof projectId !== 'undefined' ? projectId : '') || projects[0]?.id) : '';
   const pjRows = pjFolded ? '' : (projects.map((p) => {
@@ -1088,10 +1351,10 @@ function renderSide(refreshLists = true) {
     const ver = workingVer || versions.at(-1) || null;
     const verTasks = ver ? tasks.filter((t) => (t.version || '') === ver.number) : [];
     const verDone = verTasks.filter((t) => t.stage === 'done').length;
-    const hasBusy = (state.terms || []).some((t) => termStateOf(t) === 'busy' && projectOfTerm(t)?.id === p.id);
+    const hasBusy = projectBusy(p);
     const isSel = curKind === 'projects' && activePid === p.id;
     const fk = `proj:${p.id}`, isStar = favs.has(fk);
-    const metaLabel = ver
+    const metaLabel = p.archivedAt?'보관':p.pausedAt?'일시정지':ver
       ? (verDone < verTasks.length ? `v${ver.number} · ${verDone}/${verTasks.length}` : `v${ver.number}`)
       : `${done}/${total}`;
     const rowTitle = `${p.name}${ver ? ` · v${ver.number}` : ''} (${done}/${total})`;
@@ -1103,13 +1366,13 @@ function renderSide(refreshLists = true) {
         ${hasBusy ? `<span class="srow-tag busy">${ver ? `v${esc(ver.number)} · ` : ''}실행 중</span>` : `<span class="srow-meta">${esc(metaLabel)}</span>`}
       </span>
     </div>`;
-  }).join('') || `<div class="srow-empty">${fTerms.length ? '필터 일치 항목 없음' : '프로젝트 없음'}</div>`);
+  }).join('') || (fTerms.length ? '<div class="srow-empty">필터 일치 항목 없음</div>' : ''));
   const { replies, attention } = attentionItems();
   syncAttentionShortcut(replies, attention);
   let h = `${navigation}<div class="ssec">
-    <div class="ssec-hd">
+    <div class="ssec-hd${curKind === 'projects' ? ' is-current' : ''}">
       ${foldBtnHTML('projects', pjFolded, '프로젝트')}
-      <span class="ssec-title" data-key="projects">프로젝트 <span class="srow-meta">${projects.length || ''}</span>${pjFolded && pjBusyN ? `<span class="srow-tag busy">실행 ${pjBusyN}</span>` : ''}</span>
+      <button type="button" class="ghost ssec-title" data-key="projects"${curKind === 'projects' ? ' aria-current="page"' : ''}>프로젝트 <span class="srow-meta">${projects.length}</span>${pjFolded && pjBusyN ? `<span class="srow-tag busy">실행 ${pjBusyN}</span>` : ''}</button>
       <button class="ghost icon-btn ssec-act" data-side-new-project="1" title="새 프로젝트 만들기" aria-label="새 프로젝트 만들기">${ICO.plus}</button>
     </div>
     ${pjRows}
@@ -1219,12 +1482,21 @@ function renderSide(refreshLists = true) {
     .map(r => ({ kind:'recent', rank:liveRecord(r) ? 0 : 9, item:r }));
   const order = sideOrderMode() === 'stable' ? stableEntryCompare : (a,b) => compareUnifiedEntries(a,b,recentMap);
   const unifiedEntries = [...combinedLive, ...unlinkedRecent].filter(notFavAbove).sort(order);
+  // History links can be represented by a live terminal, a console or an older favorite.
+  if (selectedSid && seenSids.has(selectedSid)) {
+    const matches = unifiedEntries.filter(e =>
+      (e.kind === 'console' ? sessionOfConsole(e.item) : e.item)?.sessionId === selectedSid);
+    const match = matches.find(e => e.kind === 'term' && e.item.exited === null)
+      || matches.find(e => e.kind === 'console') || matches[0];
+    if (match) sessionRowKey = match.kind + ':' + match.item.id;
+  }
   if (sf === 'done' && unreadDone) {
     const unread = entry => Number(state.unreadTerms.has(String(entry.item.id)));
     unifiedEntries.sort((a, b) => unread(b) - unread(a));
   }
   const liveCount = activeTermCount + available.filter(r => liveRecord(r) && (showProjTerms || policy.general(r))).length;
   const groupButton = `<button type="button" class="ghost icon-btn side-group-btn" data-side-group title="그룹 지정" aria-label="그룹 지정">${ICO.folder}</button>`;
+  const rowMenu = '<button type="button" class="ghost icon-btn" data-side-actions aria-label="세션 작업 더보기" aria-haspopup="menu" aria-expanded="false">'+ICO.more+'</button>';
   const renderUnifiedRow = (entry, bucketKey = '_ungrouped', leading = '') => {
     const pkey = sessionKeysForEntry(entry)[0] || '';
     const dragAttrs = pkey && bucketKey ? ` data-srow-drag="1" data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : '';
@@ -1236,7 +1508,6 @@ function renderSide(refreshLists = true) {
       const kind = t.operator ? 'operator' : t.agent || 'shell';
       const pj = projectOfTerm(t);
       const idStr = String(t.id);
-      const isSel = curKind === 'term' && String(state.sel.id) === idStr;
       const unread = !meta.outcome && state.unreadTerms.has(idStr);
       const fk = favKeyOf(`term:${idStr}`);
       const allFavKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${idStr}`].filter(Boolean))];
@@ -1247,31 +1518,32 @@ function renderSide(refreshLists = true) {
       const brTip = branchTooltip(t.branch);
       const lastActivity = termActivityTs(t, recentMap);
       const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
-      const hasDraft = !!window.HUB_UX?.drafts?.has?.(t.sessionId, t.id);
       const tags = [
         t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : termIsDone(t) ? (unread ? '' : '<span class="srow-tag done">완료</span>') : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
         !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
         unread && st !== 'busy' ? '<span class="srow-tag done">미확인 완료</span>' : '',
-        hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
+        calledSessionTag(t),
         branchTagHTML(t.branch, true),
         subKindTag,
         st !== 'busy' && lastActivity ? `<span data-session-age>${esc(ago(lastActivity))}</span>` : '',
       ].filter(Boolean).join('');
+      const running = t.exited === null ? t.subagents?.running : 0;
+      const subagents = Number.isSafeInteger(running) && running > 0
+        ? `<button type="button" class="srow-tag busy" data-side-subagents="${esc(t.id)}" aria-haspopup="dialog" aria-label="${esc('실행 중인 서브에이전트 {n}개 보기'.replace('{n}', running))}">서브 ${running} 실행</button>` : '';
       const closeTermBtn = t.operator
         ? ''
         : `<button type="button" class="side-close-term danger ghost icon-btn" data-close-term="${esc(t.id)}" title="${st === 'exited' ? '목록에서 제거' : '세션 종료'}" aria-label="${st === 'exited' ? '목록에서 제거' : '세션 종료'}">${ICO.trash}</button>`;
-      return `<div class="srow${isSel ? ' sel' : ''}${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join('\n'))}">
+      return `<div class="srow${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join('\n'))}">
         ${leading}${agentIcon(kind, dot)}
-        <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${tags}</span></button>
-        <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}</span>
+        <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s" data-side-draft="${esc(t.sessionId || termDraftKey(t.id))}">${tags}${subagents ? `<span class="srow-tag busy side-sub-count">서브 ${running}</span>` : ''}</span></button>
+        ${subagents}<span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}${t.operator ? '' : rowMenu}</span>
       </div>`;
     }
     if (entry.kind === 'console') {
       const c = entry.item;
       const st = consoleStateOf(c);
       const cs = sessionOfConsole(c);
-      const isSel = curKind === 'console' && String(state.sel.id) === String(c.id);
-      return `<div class="srow${isSel ? ' sel' : ''}" data-key="console:${esc(c.id)}"${pkey && bucketKey ? ` data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : ''}>
+      return `<div class="srow" data-key="console:${esc(c.id)}"${pkey && bucketKey ? ` data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : ''}>
         ${leading}${agentIcon(displayAgent(cs) || 'shell', st === 'busy' ? 'busy' : 'idle')}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(consoleLabel(c))}</span><span class="srow-s">${sideLiveStateTag(st)}<span class="srow-tag con">콘솔</span></span></button>
       </div>`;
@@ -1279,14 +1551,12 @@ function renderSide(refreshLists = true) {
     const r = entry.item;
     const ag = displayAgent(r);
     const fk = `sid:${r.sessionId}`, on = favs.has(fk);
-    const isSel = ['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === r.sessionId;
     const brTip = branchTooltip(r.branch);
     const liveProc = liveBySid.get(r.sessionId);
     const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(r.sessionId);
     const liveDot = structuredSideState(r.sessionId) || (directBusy ? 'busy' : (liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null));
     const delRecTitle = '기록 삭제';
     const delRecAria = `기록 삭제: ${sessionLabel(r)}`;
-    const hasDraft = !!window.HUB_UX?.drafts?.has?.(r.sessionId, '');
     const apiChat = activeApiById.get(r.sessionId);
     const completedStatus = apiChat?.status;
     const completed = { done: '완료', failed: '실패', stopped: '중단' }[completedStatus];
@@ -1295,18 +1565,17 @@ function renderSide(refreshLists = true) {
     const subHTML = [
       localModelLabel(r),
       liveDot ? sideLiveStateTag(liveDot) : completed ? '<span class="srow-tag' + completedClass + '">' + completed + '</span>' : '',
-      hasDraft ? '<span class="srow-tag draft">초안</span>' : '',
       r.ideOnly ? '<span class="badge" title="Antigravity IDE 전용 세션 (입력 시 새 CLI 세션으로 자동 인계)">IDE</span>' : '',
       branchTagHTML(r.branch, true),
       age ? `<span data-session-age>${esc(age)}</span>` : '',
     ].filter(Boolean).join('');
-    return `<div class="srow${isSel ? ' sel' : ''}" data-key="recent:${esc(r.sessionId)}"${dragAttrs} title="${esc([sessionLabel(r), r.cwd, brTip].filter(Boolean).join('\n'))}">
+    return `<div class="srow" data-key="recent:${esc(r.sessionId)}"${dragAttrs} title="${esc([sessionLabel(r), r.cwd, brTip].filter(Boolean).join('\n'))}">
       ${leading}${agentIcon(ag, liveDot === 'approval' ? 'idle' : liveDot)}
-      <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(sessionLabel(r))}</span><span class="srow-s">${subHTML}</span></button>
+      <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(sessionLabel(r))}</span><span class="srow-s" data-side-draft="${esc(r.sessionId)}">${subHTML}</span></button>
       <span class="srow-end">
         ${groupButton}
         <span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="${on ? '즐겨찾기 해제' : '즐겨찾기'}">${on ? ICO.starFill : ICO.star}</span>
-        <button class="record-delete danger ghost icon-btn" data-hide-record="${esc(r.sessionId)}" title="${delRecTitle}" aria-label="${esc(delRecAria)}">${ICO.trash}</button>
+        <button class="record-delete danger ghost icon-btn" data-hide-record="${esc(r.sessionId)}" title="${delRecTitle}" aria-label="${esc(delRecAria)}">${ICO.trash}</button>${rowMenu}
       </span>
     </div>`;
   };
@@ -1357,6 +1626,7 @@ function renderSide(refreshLists = true) {
         <span class="sgrp-name" data-sec-fold="${esc(gFoldKey)}">${esc(g.name)}</span>
         <span class="srow-meta">${orderedItems.length}</span>
         ${gFolded && gBusy ? `<span class="srow-tag busy">실행 ${gBusy}</span>` : ''}
+        <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-note="${esc(g.id)}" data-filled="${!!g.hasNote}" title="${'그룹 위키 열기'}" aria-label="${esc(g.name)} · 그룹 위키">${ICO.list}<span class="sgrp-wiki-label">위키</span></button>
         <button type="button" class="ghost icon-btn sgrp-act" data-sgrp-new="${esc(g.id)}" title="그룹에서 새 세션 열기" aria-label="그룹에서 새 세션 열기">${ICO.plus}</button>
       </div>
       ${gFolded ? '' : `<div class="sgrp-body">${renderBranchRows(g.id, orderedItems, g.id) || '<div class="srow-empty" style="padding-left:22px">여기로 세션을 드래그하세요</div>'}</div>`}
@@ -1487,11 +1757,11 @@ function renderSide(refreshLists = true) {
     if (entryBusy(entry)) return false;
     if (entry.kind === 'term') {
       const t = entry.item;
-      if (curKind === 'term' && String(state.sel.id) === String(t.id)) return false;
+      if (sessionRowKey === 'term:' + t.id) return false;
       if (termNeedsAttention(t) || state.unreadTerms.has(String(t.id))) return false;
     } else if (entry.kind === 'recent') {
       const r = entry.item;
-      if (['recent', 'structured', 'gemini'].includes(curKind) && state.sel.id === r.sessionId) return false;
+      if (sessionRowKey === 'recent:' + r.sessionId) return false;
       if (liveRecord(r)) return false;
     }
     const ts = entryActivityTs(entry);
@@ -1653,7 +1923,7 @@ function renderSide(refreshLists = true) {
     </div>
     ${recFolded ? '' : `<div class="session-filters"><div class="seg sm" role="group" aria-label="대화 · 상태 필터">${fbtn('', '전체')}${fbtn('live', '열림', liveCount)}</div>${sessionAgentPicker()}</div>
       ${statusSummary}
-      <div class="side-history">${recentRows}</div>`}
+      <div class="side-history"${unifiedEntries.length>8?' data-defer-rows':''}>${recentRows}</div>`}
   </div>`;
 
   // Section 4: Autonomous Research (collapsible; only when active)
@@ -1670,54 +1940,70 @@ function renderSide(refreshLists = true) {
     h += `<div class="ssec"><div class="ssec-hd">${foldBtnHTML('research', resFolded, '자율 연구')}<span class="ssec-title">자율 연구 <span class="srow-meta">${state.research.length}</span></span></div>${rRows}</div>`;
   }
 
-  if (side._sidebarHTML !== h || termDoneMotion.size) {
+  // Keep selection separate from row content so a switch can reuse the whole list.
+  const sameRows = side._sidebarHTML === h;
+  if (!sameRows || side._sessionRowKey !== sessionRowKey || termDoneMotion.size) {
     const oldHTML = side._sidebarHTML;
     side._sidebarHTML = h;
+    side._sessionRowKey = sessionRowKey;
     const first = !side.firstElementChild || side.firstElementChild.classList.contains('session-loading');
     const previous = side.querySelector('.srow.sel');
-    const motion = previous && !window.hubMotion?.reduced();
-    const oldTop = motion ? previous.offsetTop : 0;
-    // Keep focus, scroll and icons intact when only the session selection changed.
-    const key = ['term', 'recent', 'console'].includes(curKind) && state.sel.id != null
-      ? curKind + ':' + state.sel.id : '';
+    const motion = previous && previous.dataset.key !== sessionRowKey && hubSidebarVisible() && !window.hubMotion?.reduced();
     const ages = [];
     const stableRows = (html, collect) => html
-      .replaceAll('<div class="srow sel" data-key=', '<div class="srow" data-key=')
       .replace(/<span data-session-age>([^<&]*)<\/span>/g, (_, age) => {
         if (collect) ages.push(age);
         return '<span data-session-age></span>';
       });
-    if (key && previous && oldHTML && !termDoneMotion.size && stableRows(oldHTML) === stableRows(h,true)) {
-      // Crossing a minute boundary should not rebuild every session and its controls.
-      side.querySelectorAll('[data-session-age]').forEach((el,i) => {
-        if (ages[i] != null && el.textContent !== ages[i]) el.textContent = ages[i];
-      });
-      for (const row of side.querySelectorAll('.srow.sel, .srow[data-key="' + CSS.escape(key) + '"]')) {
-        row.classList.remove('session-slide');
-        row.classList.toggle('sel', row.dataset.key === key);
-      }
-    } else {
+    const reuse = sessionRowKey && oldHTML && !termDoneMotion.size &&
+      (sameRows || stableRows(oldHTML) === stableRows(h,true));
+    const selector = sessionRowKey ? '.srow[data-key="' + CSS.escape(sessionRowKey) + '"]' : '.srow.sel';
+    const prevTop = !reuse && side.scrollTop;
+    const prevHistoryTop = !reuse && $('.side-history', side)?.scrollTop;
+    if (!reuse) {
       side.innerHTML = h;
+      syncSideDrafts();
+      fillNav?.();
+    }
+    const rows = side.querySelectorAll(selector);
+    const selected = motion && rows[0];
+    if (reuse) {
+      if (ages.length) side.querySelectorAll('[data-session-age]').forEach((el,i) => {
+        const node = el.firstChild || el;
+        if (ages[i] != null && node.textContent !== ages[i]) node.textContent = ages[i];
+      });
+      for (const row of side.querySelectorAll('.srow.sel')) {
+        if (row.dataset.key === sessionRowKey) continue;
+        row.classList.remove('sel', 'session-slide');
+        row.querySelector('.srow-open')?.removeAttribute('aria-current');
+      }
+    }
+    for (const row of rows) {
+      row.classList.add('sel');
+      row.querySelector('.srow-open')?.setAttribute('aria-current', 'true');
     }
     if (first) side.classList.add('session-reveal');
-    const selected = motion && side.querySelector('.srow.sel');
     if (selected && previous.dataset.key !== selected.dataset.key) {
-      const dy = oldTop - selected.offsetTop;
-      selected.style.setProperty('--selection-offset', Math.max(-side.clientHeight, Math.min(side.clientHeight, dy)) + 'px');
+      // The slide is capped at 38% of a row. DOM order supplies its direction without a layout read.
+      const from = reuse ? previous : side.querySelector('.srow[data-key="' + CSS.escape(previous.dataset.key) + '"]');
+      const forward = from?.compareDocumentPosition(selected) & Node.DOCUMENT_POSITION_FOLLOWING;
+      selected.style.setProperty('--selection-offset', !from ? '0px' : forward ? '-38%' : '38%');
       selected.classList.add('session-slide');
     }
+    // The existing session list retains its focus and scroll position.
+    if (reuse) return paintHubStatusBanner();
     if (termDoneMotion.size) {
       for (const row of side.querySelectorAll('.srow.just-done')) {
         if (termDoneMotion.has(row.dataset.key)) {
           row.classList.add('srow-done-arrived');
-          window.hubSakuga?.feedback?.(row.querySelector('.srow-unread') || row, 'unread');
+          window.hubStyleFx?.feedback?.(row.querySelector('.srow-unread') || row, 'unread');
         }
       }
       termDoneMotion.clear();
     }
     const historyList = $('.side-history', side);
-    if (historyList) historyList.scrollTop = prevHistoryTop;
-    side.scrollTop = prevTop;
+    if (historyList && prevHistoryTop) historyList.scrollTop = prevHistoryTop;
+    if (prevTop) side.scrollTop = prevTop;
     if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
     if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
       ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
@@ -1740,6 +2026,72 @@ const sessionRowSelector = '#side .srow[data-key^="term:"], #side .srow[data-key
   + '#view .m-row[data-open-term], #view .m-row[data-key^="recent:"], #view .m-row[data-hrecent], '
   + '#view .m-row[data-open-con], #view .card[data-term]';
 
+function calledSessionTag(t) {
+  if (!t.agent || !t.calledByTermId) return '';
+  const id = esc(t.calledByTermId);
+  const title = `호출한 세션 · t:${id}`;
+  return `<span class="srow-tag session-call" title="${title}">↳ 호출됨 · t:${id}</span>`;
+}
+
+function calledSessions(parentId) {
+  const groups = getSessionGroupsData();
+  return state.terms.filter(t => t.agent && t.calledByTermId &&
+    (parentId == null || t.calledByTermId === String(parentId)) &&
+    !sessionGroupForEntry({kind:'term', item:t}, groups)?.hidden);
+}
+
+function openCallTerm(id, drawer) {
+  const term = state.terms.find(t => String(t.id) === id);
+  if (!term) return toast('목록에서 제거된 세션입니다.');
+  drawer?.close();
+  setSidebarOpen(false);
+  select({kind:'term', id}, term.agent ? 'chat' : undefined);
+}
+
+function openCalledSessions(calls) {
+  const byParent = new Map();
+  for (const t of calls) {
+    if (!byParent.has(t.calledByTermId)) byParent.set(t.calledByTermId, []);
+    byParent.get(t.calledByTermId).push(t);
+  }
+  const terms = new Map(state.terms.map(t => [String(t.id), t]));
+  const d = openDrawer({
+    title:`호출된 세션 (${calls.length})`, focus:true,
+    bodyHTML:[...byParent].map(([id, items]) => {
+      const parent = terms.get(id);
+      return `<section class="ops-stack session-call-list">
+        <button class="ghost" data-call-open="${esc(id)}" ${parent ? '' : 'disabled'}>
+          호출한 세션 · t:${esc(id)} · ${parent ? esc(termLabel(parent)) : '목록에서 제거됨'}
+        </button>
+        ${items.map(t => {
+          const meta = termStatusMeta(t);
+          return `<button class="ops-preset-btn" data-call-open="${esc(t.id)}">
+            <strong>${esc(termLabel(t))}</strong>
+            <span class="ums">t:${esc(t.id)} · ${esc(t.agent)} <span class="badge ${meta.badgeClass}">${esc(meta.label)}</span></span>
+          </button>`;
+        }).join('')}
+      </section>`;
+    }).join('')
+  });
+  d.querySelectorAll('[data-call-open]').forEach(b => b.onclick = () => openCallTerm(b.dataset.callOpen, d));
+}
+
+function completionReadAction(term){
+  if(!state.features?.manualUnread || !term || term.exited!==null || term.status!=='idle' ||
+     !['codex','agy','claude'].includes(term.agent) || term.needsInput || term.startupBlock || interruptedTerm(term))return null;
+  const id=String(term.id), doneAt=Number(term.turnEndedAt||term.lastOutputAt);
+  if(!term.lastInputAt || !(doneAt>term.lastInputAt))return null;
+  const unread=state.unreadTerms.has(id);
+  return {label:unread?'완료 읽음 처리':'다시 읽지 않음으로 표시',icon:unread?ICO.check:ICO.bell,onClick:async()=>{
+    try{
+      const body={id,sessionId:term.sessionId||'',startedAt:term.startedAt,doneAt};
+      const before=termReadVersion;
+      if(unread)body.at=doneAt;
+      const result=await api(unread?'/api/term/seen':'/api/term/unread',{method:'POST',requireOk:true,body});
+      receiveTermSeen(unread?{...body,at:result.seenAt??body.at}:result,before);
+    }catch(e){toast(e.message,4000,'danger');}
+  }};
+}
 function sessionRowInfo(row) {
   const data = row.dataset;
   const key = data.key || (data.openCon ? `console:${data.openCon}` : data.hrecent ? `recent:${data.hrecent}` : `term:${data.openTerm || data.term}`);
@@ -1811,11 +2163,16 @@ document.addEventListener('contextmenu', (event) => {
   const row = event.target.closest(sessionRowSelector);
   if (!row) return;
   const {kind,keyId,term,con,sid,cwd,name,key}=sessionRowInfo(row);
+  const calls = term ? calledSessions(term.id) : [];
+  const caller = term?.calledByTermId;
   const anchor = row.querySelector('.srow-open, button.m-row-t, button') || row;
   openHubContextMenu(event, anchor, [
     name ? { heading: name } : null,
     anchor.matches('.srow-open, .m-row-t') ? {label:'열기',icon:ICO.eye,onClick:()=>anchor.click()} : null,
+    caller ? {label:`호출한 세션 열기 · t:${caller}`, icon:ICO.eye, onClick:()=>openCallTerm(caller)} : null,
+    calls.length ? {label:`이 세션이 호출한 목록 (${calls.length})`, icon:ICO.layers, onClick:()=>openCalledSessions(calls)} : null,
     rowFavoriteAction(row),
+    completionReadAction(term),
     row.querySelector('[data-side-group]') ? {label:'그룹 지정…',icon:ICO.folder,onClick:()=>openSessionGroupAssignMenu(anchor,key)} : null,
     (term && !term.operator) || kind === 'recent' ? {
       label: '세션 이름 변경', icon: ICO.edit,
@@ -1854,6 +2211,8 @@ $('#side')?.addEventListener('contextmenu', (e) => {
   if (!button) return;
   const id = button.dataset.sgrpNew;
   openHubContextMenu(e, button, [
+    { label: '그룹 위키', icon: ICO.edit, onClick: () => openGroupWiki(id) },
+    groupMuteAction(id),
     { label: '그룹 관리…', icon: ICO.settings, onClick: () => openSessionGroupModal(id) },
     { label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(id) },
     { label: '그룹 숨기기', onClick: async () => {
@@ -1872,11 +2231,32 @@ $('#side')?.addEventListener('click', async (e) => {
     renderSide();
     return $('#side [data-see-favs]')?.focus({ preventScroll: true });
   }
+  const actions = e.target.closest('[data-side-actions]');
+  if (actions) {
+    e.stopPropagation();
+    const row = actions.closest('.srow');
+    const sleep = row.querySelector('[data-term-hibernate]');
+    const sub = row.querySelector('[data-side-subagents]');
+    const close = row.querySelector('[data-close-term]');
+    const hide = row.querySelector('[data-hide-record]');
+    return openMoreMenu(actions, [
+      {heading:row.querySelector('.srow-t').textContent},
+      completionReadAction(sessionRowInfo(row).term),
+      sub && {label:sub.getAttribute('aria-label'),icon:ICO.layers,onClick:()=>sub.click()},
+      sleep && {label:'세션 절전…',onClick:()=>sleep.click()},
+      {label:'그룹 지정…',icon:ICO.folder,onClick:()=>openSessionGroupAssignMenu(actions,row.dataset.key)},
+      {divider:true},
+      close && {label:close.title,icon:ICO.trash,tone:'danger',onClick:()=>confirmAndCloseTerm(close.dataset.closeTerm,{triggerBtn:actions})},
+      hide && {label:hide.title,icon:ICO.trash,tone:'danger',onClick:()=>hideRecentRecord(hide.dataset.hideRecord,actions)},
+    ]);
+  }
   const more = e.target.closest('[data-session-menu]');
   if (more) {
     e.stopPropagation();
     const hiddenGroups = getSessionGroupsData().groups.filter(g => g.hidden).length;
+    const calls = calledSessions();
     return openMoreMenu(more, [
+      calls.length > 0 && {label:`호출된 세션 (${calls.length})`, icon:ICO.layers, onClick:()=>openCalledSessions(calls)},
       state.unreadTerms.size > 0 && {label:`완료 ${state.unreadTerms.size}건 모두 읽음 처리`, icon:ICO.check, onClick:markCompletedSessionsSeen},
       state.unreadTerms.size > 0 && {divider:true},
       {label:'일반 세션 그룹 관리' + (hiddenGroups ? ` · 숨김 ${hiddenGroups}` : ''), icon:ICO.folder, onClick:()=>openSessionGroupModal()},
@@ -1893,7 +2273,7 @@ $('#side')?.addEventListener('click', async (e) => {
       }},
       {divider:true},
       {label:'최근 활동순으로 정렬', icon:SIDE_ORDER_ICO, onClick:sortSidebarByActivity},
-      {label:'세션 기록 새로고침', icon:ICO.refresh, onClick:()=>refreshRecent(true)},
+      {label:'세션 새로고침', icon:ICO.refresh, onClick:()=>sessionRefresh.run(true)},
       state.terms.some(t => (termStateOf(t) === 'exited' && !t.hibernation) || canOfferDormantCleanup(t)) &&
         {label:'터미널 정리', icon:ICO.trash, onClick:()=>openTerminalCleanup()},
     ]);
@@ -1906,31 +2286,28 @@ $('#side')?.addEventListener('click', async (e) => {
     if (!term) return;
     if (typeof window.openSubagentQuickJump === 'function') return window.openSubagentQuickJump(term);
     try {
-      const data = await api(`/api/session/subagents?termId=${encodeURIComponent(tid)}`);
-      const items = Array.isArray(data?.items) ? data.items : [];
+      const query = subagentQuery({termId:tid, sessionId:term.sessionId});
+      const data = await api(`/api/session/subagents?${query}`, {requireOk:true,signal:AbortSignal.timeout(15000)});
+      const items = Array.isArray(data) ? data : data?.subagents || data?.items || [];
       if (!items.length) return toast('표시할 서브에이전트 활동이 없습니다.');
-      const first = items.find((x) => x.status === 'running') || items[0];
-      if (items.length === 1 && typeof openSubagentViewerModal === 'function') {
-        return openSubagentViewerModal(new URLSearchParams({ termId: tid }), first);
-      }
+      if (items.length === 1) return openSubagentTarget(query,items[0]);
+      const rank = it => it.status === 'running' ? 0 : it.status === 'waiting' ? 1 : 2;
+      items.sort((a,b) => rank(a) - rank(b));
+      const badge = {running:'c', waiting:'warn', done:'ok', stopped:'dormant', failed:'lim'};
       const drw = openDrawer({
         title: `서브에이전트 (${items.length}) · ${termLabel(term)}`,
         width: 460,
         focus: true,
         bodyHTML: `<div class="ops-stack">${items.map((it, i) => `<button type="button" class="ops-preset-btn" data-sub-jump="${i}">
-          <strong>${esc(it.label || it.role || it.id || `서브 #${i + 1}`)} <span class="badge ${it.status === 'running' ? 'c' : it.status === 'failed' ? 'lim' : 'ok'}">${esc(it.status === 'running' ? '실행 중' : it.status === 'failed' ? '실패' : '완료')}</span></strong>
-          ${it.summary ? `<span class="ums">${esc(String(it.summary).slice(0, 140))}</span>` : ''}
+          <strong>${esc(it.name || it.label || it.role || it.id || `서브 #${i + 1}`)} <span class="badge ${badge[it.status] || 'dormant'}">${esc(subagentStatus[it.status] || it.status || '—')}</span></strong>
+          ${it.summary || it.description ? `<span class="ums">${esc(String(it.summary || it.description).slice(0, 140))}</span>` : ''}
         </button>`).join('')}</div>`,
       });
       drw.querySelectorAll('[data-sub-jump]').forEach((b) => {
         b.onclick = () => {
           const item = items[Number(b.dataset.subJump)];
           drw.close();
-          if (item && typeof openSubagentViewerModal === 'function') {
-            openSubagentViewerModal(new URLSearchParams({ termId: tid }), item);
-          } else {
-            select({ kind: 'term', id: tid });
-          }
+          if (item) openSubagentTarget(query, item);
         };
       });
     } catch (err) { toast(err.message || '서브에이전트 목록을 불러오지 못했습니다.', 4000, 'danger'); }
@@ -1941,6 +2318,8 @@ $('#side')?.addEventListener('click', async (e) => {
     e.stopPropagation();
     return requestTermHibernation(state.terms.find(t => String(t.id) === hibernate.dataset.termHibernate));
   }
+  const note = e.target.closest('[data-sgrp-note]');
+  if (note) return openGroupWiki(note.dataset.sgrpNote);
   const groupNew = e.target.closest('[data-sgrp-new]');
   if (groupNew) {
     e.stopPropagation();
@@ -2059,7 +2438,9 @@ $('#side')?.addEventListener('click', async (e) => {
   if (k === 'projects') return select({ kind: 'projects' });
   if (k.startsWith('project:')) return typeof openProject === 'function' ? openProject(k.slice(8)) : select({ kind: 'projects', id: k.slice(8) });
   const i = k.indexOf(':');
-  if (i > 0 && !(it.classList.contains('sel') && e.target.closest('.srow-open'))) {
+  // A history link can highlight a terminal without having opened its live view.
+  const linked = ['recent', 'structured', 'gemini'].includes(state.sel.kind) && /^(term|console):/.test(k);
+  if (i > 0 && (linked || !it.classList.contains('sel') || !e.target.closest('.srow-open'))) {
     select({ kind: k.slice(0, i), id: k.slice(i + 1) });
   }
 });
@@ -2142,7 +2523,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
   side.addEventListener('pointerdown', (e) => {
     if (sideSortPending) return;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.target.closest('[data-sgrp-new], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], [data-term-hibernate], input, select, textarea')) return;
+    if (e.target.closest('[data-sgrp-note], [data-sgrp-new], [data-side-subagents], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], [data-term-hibernate], [data-side-actions], input, select, textarea')) return;
 
     const grpHd = e.target.closest('.sgrp-hd[data-sgrp-drag]');
     if (grpHd) {
@@ -2203,7 +2584,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
     if (ghostEl) {
       const x = Math.max(0, Math.min(e.clientX + 14, window.innerWidth - ghostWidth - 4));
       const y = Math.max(0, Math.min(e.clientY + 12, window.innerHeight - ghostHeight - 4));
-      window.hubSakuga?.trail?.(ghostEl,e);
+      window.hubStyleFx?.trail?.(ghostEl,e);
       ghostEl.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
     }
 
@@ -2302,7 +2683,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
       ids.splice(idx, 0, payload.groupId);
       try {
         await mutateSessionGroups({ action: 'reorder-groups', order: ids });
-        window.hubSakuga?.feedback?.(side.querySelector(`.sgrp-block[data-sgrp-id="${CSS.escape(payload.groupId)}"]`),'landing');
+        window.hubStyleFx?.feedback?.(side.querySelector(`.sgrp-block[data-sgrp-id="${CSS.escape(payload.groupId)}"]`),'landing');
       } catch (er) { toast(er.message, 4000, 'danger'); }
       return;
     }
@@ -2336,7 +2717,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
       };
       try {
         await mutateSessionGroups(reqBody);
-        window.hubSakuga?.feedback?.(side.querySelector(`[data-srow-pkey="${CSS.escape(payload.primaryKey)}"]`),'landing');
+        window.hubStyleFx?.feedback?.(side.querySelector(`[data-srow-pkey="${CSS.escape(payload.primaryKey)}"]`),'landing');
         if (changedGroup) {
           const grp = getSessionGroupsData().groups.find((g) => g.id === targetBucket);
           toast(grp ? `“${grp.name}” 그룹으로 이동했습니다` : '미분류로 이동했습니다');
@@ -2356,7 +2737,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
           groupId: targetBucket === '_ungrouped' ? '' : targetBucket,
           order,
         });
-        window.hubSakuga?.feedback?.(side.querySelector(`[data-srow-pkey="${CSS.escape(payload.primaryKey)}"]`),'landing');
+        window.hubStyleFx?.feedback?.(side.querySelector(`[data-srow-pkey="${CSS.escape(payload.primaryKey)}"]`),'landing');
         if (changedGroup) {
           const grp = getSessionGroupsData().groups.find((g) => g.id === targetBucket);
           toast(grp ? `“${grp.name}” 그룹으로 이동했습니다` : '미분류로 이동했습니다');

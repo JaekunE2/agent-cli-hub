@@ -123,23 +123,24 @@ async function planningWorkspace(project, task) {
   return ws;
 }
 
-const makeSchema = (minItems, maxItems, reviewChanges = false, leader = false, detailed = false) => JSON.stringify({
+const selection=require('./project-task-selection');
+const makeSchema = (minItems, maxItems, reviewChanges = false, leader = false, detailed = false, routing) => JSON.stringify({
   type: 'object', required: ['tasks', ...(leader ? ['intent', 'reply', 'versionRequest'] : [])], additionalProperties: false,
   properties: { ...(leader ? { intent: { type: 'string', enum: ['answer', 'plan', 'run'] },
     reply: { type: 'string', minLength: 1, maxLength: 4000 }, versionRequest: { type: 'string', maxLength: 29 } } : {}), tasks: { type: 'array', minItems, maxItems, items: {
-    type: 'object', required: ['title', 'detail', 'after', 'kind', 'writePaths', ...(reviewChanges ? ['existingTaskId'] : []), ...(detailed ? ['checks'] : [])], additionalProperties: false,
+    type: 'object', required: ['title', 'detail', 'after', 'kind', 'writePaths', ...Object.keys(selection.fields(routing)), ...(reviewChanges ? ['existingTaskId'] : []), ...(detailed ? ['checks'] : [])], additionalProperties: false,
     properties: {
       title: { type: 'string', maxLength: 240 },
       detail: { type: 'string', maxLength: 1800 },
       kind: { type: 'string', enum: ['plan', 'dev', 'test', 'review', 'ops'] },
       after: { type: 'array', items: { type: 'integer', minimum: 1 } },
       writePaths: ownership.schema,
+      ...selection.fields(routing),
       ...(detailed && { checks: checks.schema }),
       ...(reviewChanges ? { existingTaskId: { type: 'string' } } : {}),
     },
   } } },
 });
-const subtaskSchema = makeSchema(2, 12, false, false, true);
 
 function planOutput(stdout) {
   let output = JSON.parse(stdout.trim());
@@ -163,6 +164,7 @@ function readPlan(stdout, project, { parentId = '', minItems = 1, maxItems = che
     }
     return {
       id: ids[i],
+      ...require('./project-auto-model').parse(project.routing,t),
       title: t.title,
       detail: t.detail,
       ...((project.taskSize === 'detailed' || (parentId && t.checks)) && { checks: checks.checklist(t.checks) }),
@@ -326,7 +328,7 @@ function spawnCli(exe, args, { cwd, env, timeoutMs = 120_000, maxBuffer = 1024 *
     const outBuf = { rest: '' };
     const errBuf = { rest: '' };
 
-    if (onStdout || agyJson) child.stdout.setEncoding?.('utf8');
+    child.stdout.setEncoding?.('utf8');
     child.stdout.on('data', (d) => {
       if (settled) return;
       const chunkText = d.toString('utf8');
@@ -417,6 +419,23 @@ async function runStructuredPlan({ exe, agent, model, effort, prompt, planSchema
   const metaHint = [model, effort].filter(Boolean).join(' · ');
   onProgress?.({ stage: `${agent.toUpperCase()} CLI 실행 중${metaHint ? ` (${metaHint})` : ''}…`, pct: 12 });
 
+  if (agent === 'cursor') {
+    // Never pass user data through a Windows batch wrapper or grant edit permission.
+    const args=['--print','--mode','plan','--output-format','json'];
+    if(model && MODEL_RE.test(model))args.push('--model',model);
+    const launch=require('./structured-providers').cursorLaunch(exe,cwd,env,args);
+    if(!launch.ownedWorker)throw Error('Cursor Agent 실행 파일을 찾지 못했습니다. 설계 실행기를 확인하세요.');
+    const stdinText=prompt+'\nReturn exactly one JSON object matching this JSON Schema. No markdown or commentary.\n'+planSchema;
+    const {stdout}=await spawnCli(launch.cmd,launch.args,{cwd,env,timeoutMs,onProgress,signal,stdinText});
+    onProgress?.({stage:'Cursor 계획 검증 중…',pct:95});
+    try {
+      const result=JSON.parse(stdout);
+      if(result.is_error || (result.subtype && result.subtype!=='success'))throw Error();
+      const data=planOutput(stdout);
+      if(!Array.isArray(data?.tasks))throw Error();
+      return {raw:JSON.stringify(data)};
+    } catch {throw Error('Cursor가 작업 계획 형식으로 응답하지 않았습니다. 설정이나 요청을 확인하고 다시 시도하세요.');}
+  }
   if (agent === 'agy') {
     const log = path.join(cwd, 'agy-plan.log');
     try {
@@ -470,10 +489,12 @@ function buildPlanPrompt(project, ws, harnessState) {
     project.leaderHistory
       ? 'For an explicit request to create or bump the Hub project version, set versionRequest to the requested major.minor.patch number, or "next" when the user leaves it unspecified. Otherwise use "". For a version request all tasks must be new cards for the target version. If the user asks only to create a Hub version, use an empty tasks array. A change to version metadata in project files is a task if requested; it is distinct from creating a Hub version. Do not claim the version has been created.'
       : '',
+    project.planFirst && project.leaderHistory ? 'Approval is required. Return intent "plan" with complete tasks for actionable requests. Never claim work has started. Still answer questions directly.' : '',
     'Write tasks in the language of the goal. Each detail should specify the deliverable and completion check.',
     'Keep titles short. Include ordinary verification with implementation. Avoid boilerplate planning, coding and testing cards for every feature.',
     taskSizeRule(project.taskSize),
     ownership.planRule,
+    selection.instruction(project.routing),
     DEEPENING_PLAN_RULES,
     buildTaskHarnessPrompt(project, { role: 'plan' }, null, harnessState),
     'Classify each task kind as one of: "plan" (planning/architecture/spec/design), "dev" (coding/implementation/feature/UI/API), "test" (testing/verification/QA/validation), "review" (cross-model review/code audit), or "ops" (deployment/docs/release/config).',
@@ -504,6 +525,7 @@ function buildSubtaskPrompt(project, task, ws, harnessState) {
     'Write subtasks in the same language as the task title and detail. Each detail should specify a clear deliverable and verification check.',
     taskSizeRule('detailed'),
     ownership.planRule,
+    selection.instruction(project.routing),
     DEEPENING_PLAN_RULES,
     buildTaskHarnessPrompt(project, { role: 'plan' }, null, harnessState),
     'Classify each subtask kind as one of: "plan" (design/spec), "dev" (implementation/coding), "test" (testing/verification), "review" (review/audit), or "ops" (docs/deployment).',
@@ -524,7 +546,7 @@ async function generatePlan(exe, project, cwd, env, { launchArgs, onProgress, ti
   }
   const prompt = buildPlanPrompt(project, ws, harnessState);
   const leader = !!project.leaderHistory;
-  const planSchema = makeSchema(leader ? 0 : 1, checks.maxCards(project.taskSize), leader || project.reviewChanges, leader, project.taskSize === 'detailed');
+  const planSchema = makeSchema(leader ? 0 : 1, checks.maxCards(project.taskSize), leader || project.reviewChanges, leader, project.taskSize === 'detailed',project.routing);
   const { raw, sessionId } = await runStructuredPlan({
     exe, agent: project.agent, model: project.model, effort: project.effort,
     prompt, planSchema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
@@ -554,7 +576,7 @@ async function generateSubtasks(exe, project, task, cwd, env, { agent, model, ef
   const prompt = buildSubtaskPrompt(project, task, ws, harnessState);
   const { raw, sessionId } = await runStructuredPlan({
     exe, agent: effAgent, model: model ?? (task.model || project.model), effort: effort ?? (task.effort || project.effort),
-    prompt, planSchema: subtaskSchema, cwd, env, launchArgs, onProgress, timeoutMs, signal,
+    prompt, planSchema: makeSchema(2,12,false,false,true,project.routing), cwd, env, launchArgs, onProgress, timeoutMs, signal,
   });
   return { tasks: readSubtasks(raw, project, task), sessionId };
 }
@@ -567,4 +589,4 @@ function readSubtasks(raw, project, task) {
   return tasks.map(child => ({ ...child, version: task.version || '', ...owner }));
 }
 
-module.exports = { generatePlan, generateSubtasks, buildPlanPrompt, buildSubtaskPrompt, readPlan, readLeaderPlan, readSubtasks, spawnCli, parseProgressLine, cliModelEffortArgs, inspectWorkspace, planningWorkspace, resolveCliExecutable, enrichedCliEnv };
+module.exports = { makeSchema, planOutput, runStructuredPlan, generatePlan, generateSubtasks, buildPlanPrompt, buildSubtaskPrompt, readPlan, readLeaderPlan, readSubtasks, spawnCli, parseProgressLine, cliModelEffortArgs, inspectWorkspace, planningWorkspace, resolveCliExecutable, enrichedCliEnv };

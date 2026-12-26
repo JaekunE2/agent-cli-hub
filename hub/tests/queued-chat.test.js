@@ -68,6 +68,59 @@ function fixture() {
   };
 }
 
+test('messages remain bound to the selected conversation across waiting and queue restore',async()=>{
+  const f=fixture();
+  const t=f.term;
+  let sid='original';
+  f.hub.termSessionId=()=>sid;
+  const options={expectedSessionId:sid};
+  f.ready();
+  assert.equal((await f.send(t,'first',options)).queued,true);
+  f.restart();
+  sid='replacement';
+  await f.tick();
+  assert.deepEqual(t.writes,[]);
+  const item=(await f.list(t)).items[0];
+  assert.equal(item.otherSession,true);
+  assert.equal('text' in item,false);
+  assert.equal((await f.call('/api/term/chat-queue?term=1&expectedSessionId=original')).status,409);
+  const skip = {termId:t.id,id:item.id,action:'skip'};
+  for(const stale of [{expectedSessionId:'original'},{expectedStartedAt:101}]) {
+    const reply=await f.call('/api/term/chat-queue',{...skip,...stale});
+    assert.equal(reply.status,409);
+  }
+  assert.equal(item.state,'not-sent');
+  assert.equal(item.code,'SESSION_CHANGED');
+  for (const action of ['retry','send-now']){
+    const blocked=await f.resolve(t,item.id,action,'not-sent');
+    assert.equal(blocked.status,409);
+    assert.match(blocked.error,/세션/);
+    assert.deepEqual(t.writes,[]);
+  }
+  const late=await f.send(t,'late',options);
+  assert.equal(late.code,'SESSION_CHANGED');
+  assert.equal(late.delivery,'not-sent');
+  assert.equal((await f.list(t)).items.length,1);
+  sid='original';
+  assert.equal((await f.list(t)).items[0].text,'first');
+  await f.resolve(t,item.id,'retry','not-sent');
+  await f.tick();
+  assert.equal((await f.list(t)).items.length,0);
+  assert.equal(t.writes.filter(v=>v==='\r').length,1);
+});
+
+test('a session switch while preparing a direct message blocks the PTY write',async()=>{
+  const f=fixture(),t=f.term;
+  let sid='original';
+  f.hub.termSessionId=()=>sid;
+  f.hub.withProjectMemory=async(_t,_cli,text)=>{sid='replacement';return text;};
+  f.ready();
+  const result=await f.send(t,'direct',{expectedSessionId:sid,defer:false,waitForReady:false});
+  assert.equal(result.code,'SESSION_CHANGED');
+  assert.equal(result.delivery,'not-sent');
+  assert.deepEqual(t.writes,[]);
+});
+
 
 test('이미지만 보낼 때 Codex 첨부 표시를 확인하면 한 번 제출하고 대기열에서 제거한다', async () => {
   const f = fixture();
@@ -130,6 +183,74 @@ test('협업은 접수된 기본 메시지만 검토하고 대기·실패 요청
   await new Promise(resolve=>setImmediate(resolve))
   assert.equal(calls.length,1)
 })
+
+test('예약 검토는 복구 후 접수 시 한 번만 호출하고 제거된 요청은 보내지 않는다', async t => {
+  const f = fixture(), calls = [];
+  f.hub.termInfo = () => ({status:'idle'});
+  f.hub.termSessionId = () => '';
+  f.hub.aiDelegation = {getConfig:()=>({mode:'auto',allowedAgents:['claude','agy']})};
+  t.mock.method(global,'fetch',async (_, options) => {
+    calls.push(JSON.parse(options.body));
+    return {ok:true,json:async()=>({ok:true})};
+  });
+  f.ready();
+  const skip = await f.send(f.term,'skip',{cooperate:'agy'});
+  await f.resolve(f.term, skip.queueId, 'skip', 'queued');
+  await f.send(f.term,'later',{cooperate:'agy',afterTurn:true});
+  f.restart();
+  assert.equal((await f.list(f.term)).items[0].cooperate,'agy');
+  assert.equal(calls.length,0);
+  await f.tick();
+  await f.tick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].agent,'agy');
+  assert.match(calls[0].question,/later/);
+  f.clear(f.term);
+  await f.send(f.term,'blocked',{cooperate:'agy'});
+  f.hub.aiDelegation.getConfig = () => ({mode:'off'});
+  await f.tick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const view = await f.list(f.term);
+  assert.equal(calls.length,1);
+  assert.equal(view.items.length,0);
+  assert.match(view.receipt.coopNote,/허용/);
+  assert.equal(view.receipts.filter(r=>r.id===view.receipt.id).length,1);
+});
+
+test('병렬 검토를 한 번만 묶고 작업 종료 후 주 AI에 전달한다', async t => {
+  const f=fixture(), info={status:'busy'};
+  f.hub.termInfo=()=>info;
+  f.hub.termSessionId=()=>'';
+  f.hub.aiDelegation={getConfig:()=>({mode:'auto',allowedAgents:['agy','claude']})};
+  const calls=[];
+  t.mock.method(global,'fetch',async (_,opt)=>{
+    const {agent}=JSON.parse(opt.body);
+    calls.push(agent);
+    return {ok:true,json:async()=>({ok:true,reply:agent+' 검토'})};
+  });
+  f.ready();
+  await f.send(f.term,'설정 확인',{cooperate:'parallel',defer:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  await new Promise(resolve=>setImmediate(resolve));
+  await f.tick();
+  const pending=(await f.list(f.term)).items;
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].afterTurn,true);
+  assert.match(pending[0].text,/agy 검토/);
+  assert.match(pending[0].text,/claude 검토/);
+  assert.match(pending[0].text,/질문이면 답변만/);
+  assert.equal(pending[0].cooperate,undefined);
+  assert.equal(f.term.writes.length,2);
+  f.restart();
+  f.clear(f.term);
+  info.status='idle';
+  await f.tick();
+  await f.tick();
+  assert.equal((await f.list(f.term)).items.length,0);
+  assert.equal(f.term.writes.length,4);
+  assert.equal(calls.length,2);
+});
 
 test('a project follow-up can clear a trusted late folder prompt while waiting', async () => {
   const f = fixture();
@@ -494,7 +615,7 @@ test('a failure before submit retains the text and requires recovery before retr
   assert.equal(f.term.writes.at(-1), '\r');
 });
 
-test('a blocked earlier message does not queue new input when the CLI is ready', async () => {
+test('normal follow-ups respect a blocked item and retain both receipts after restart', async () => {
   const f = fixture();
   f.term.failPaste = true;
   const blocked = await f.send(f.term, 'Blocked message');
@@ -503,8 +624,32 @@ test('a blocked earlier message does not queue new input when the CLI is ready',
   f.ready();
   const sent = await f.send(f.term, 'New message', { defer: false });
   assert.equal(sent.ok, true);
-  assert.equal(sent.queued, undefined);
-  assert.deepEqual((await f.list(f.term)).items.map(item => [item.id, item.state]), [[blocked.queueId, 'not-sent']]);
+  assert.equal(sent.queued, true);
+  assert.deepEqual((await f.list(f.term)).items.map(item => [item.id, item.state]), [[blocked.queueId, 'not-sent'],[sent.queueId,'queued']]);
+  await f.resolve(f.term,blocked.queueId,'retry');
+  await f.tick();
+  f.clear(f.term);
+  await f.tick();
+  f.restart();
+  const view=await f.list(f.term);
+  assert.deepEqual(view.receipts.map(r=>[r.id,r.state]),[[blocked.queueId,'confirmed'],[sent.queueId,'confirmed']]);
+  assert.equal(view.items.length,0);
+});
+
+test('busy 상태의 재전송만 완료 후 실행하고 남은 원문은 재입력하지 않는다',async()=>{
+  const f=fixture(), term=f.term;
+  f.hub.termInfo=()=>({status:term.busy?'busy':'idle',turnActive:term.busy});
+  term.busy=true;
+  term.screen='› 보류된 요청';
+  f.ready();
+  const sent=await f.send(term,'보류된 요청',{resendIfMissing:true,defer:false});
+  assert.equal(sent.queued,true);
+  await f.tick();
+  assert.equal((await f.list(term)).items[0].afterTurn,true);
+  assert.deepEqual(term.writes,[]);
+  term.busy=false;
+  await f.tick();
+  assert.deepEqual(term.writes,[PTY_KEYS.enter]);
 });
 
 test('chat goes straight to a busy Codex when it has an input field', async () => {
@@ -704,4 +849,60 @@ test('SMART checks the switch at dispatch, never changes a queued prompt or expo
   await f.tick();
   assert.equal(f.term.writes.at(-2),'\x1b[200~after\x1b[201~');
   assert.equal(p.view(target,true).currentId,null);
+});
+
+test('일반 대기열 수정과 순서 변경은 같은 버전만 허용하며 재시작에도 유지된다',async()=>{
+  const f=fixture(), t=f.term;
+  t.startedAt=15;
+  for(const text of ['one','two','three'])await f.send(t,text);
+  const [a,b,c]=(await f.list(t)).items;
+  const change=(item,action,more)=>f.call('/api/term/chat-queue',{termId:t.id,id:item.id,
+    action,expectedState:item.state,revision:item.revision,startedAt:t.startedAt,...more});
+  assert.equal((await change(b,'edit',{text:'/exit'})).status,409);
+  assert.equal((await change(b,'edit',{text:'다음\n요청'})).status,200);
+  assert.equal((await change(b,'edit',{text:'stale'})).status,409);
+  assert.equal((await change(c,'up',{adjacent:b.id,neighborRevision:b.revision})).status,409);
+  const fresh=(await f.list(t)).items[1];
+  assert.equal((await change(fresh,'up',{adjacent:a.id,neighborRevision:a.revision})).status,200);
+  f.restart();
+  assert.deepEqual((await f.list(t)).items.map(i=>i.text),['다음\n요청','one','three']);
+  assert.deepEqual(t.writes,[]);
+});
+
+for(const agent of ['agy','claude'])test(agent+' · 완료 후 전송은 작업·승인이 끝날 때까지 보존한다',async()=>{
+  const f=fixture(), t=f.term;
+  f.hub.isCodexTerm=()=>false;
+  f.hub.agentOf=()=>agent;
+  const marker=agent==='agy'?'> ':'❯ ';
+  t.screen=marker;
+  f.hub.inputReady=term=>term.screen.startsWith(marker);
+  f.hub.claudeStatus=term=>term.busy?'busy':'idle';
+  const write=f.hub.ptyPost;
+  f.hub.ptyPost=async(...args)=>{
+    const result=await write(...args);
+    if(args[1]!=='/meta')t.screen=t.busy?'Thinking...\nEsc to cancel':t.screen.replace(/^› /,marker);
+    return result;
+  };
+  const info={status:'busy'};
+  f.hub.termInfo=()=>info;
+  const calls=[];
+  f.hub.withProjectMemory=async(t,cli,text)=>{calls.push(cli);return text};
+  const sent=await f.send(t,'later',{afterTurn:true});
+  assert.equal(sent.queued,true);
+  f.restart();f.ready();
+  assert.equal((await f.list(t)).items[0].afterOnly,true);
+  assert.equal((await f.resolve(t,sent.queueId,'send-now','queued')).status,409);
+  await f.tick();
+  info.status='idle';
+  info.needsInput=true;
+  await f.tick();
+  assert.deepEqual(t.writes,[]);
+  info.needsInput=false;
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(calls,[agent]);
+  const snapshot=await f.list(t);
+  assert.deepEqual(snapshot.items,[]);
+  assert.equal(snapshot.receipt.state,'confirmed');
+  assert.equal(t.writes.filter(x=>x===PTY_KEYS.enter).length,1);
 });

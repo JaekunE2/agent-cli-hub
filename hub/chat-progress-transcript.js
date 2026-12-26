@@ -29,7 +29,7 @@ function progressTranscript(doc, change) {
     return prompt.text;
   }
   function assistant(text, timestamp, onReport) {
-    if (!doc._smart) return text;
+    if (!doc._smart) return splitReports(text, []);
     if (doc._smart.waiting) { doc._smart.waiting=false; notify('running'); }
     return splitReports(text,doc._smart.ids || doc._smart.id,
       (percent,message,id)=>{
@@ -42,19 +42,27 @@ function progressTranscript(doc, change) {
   // occurs on intermediate steps, so require a matching report and reply.
   function agy(e,text) {
     const current = doc._smart;
-    if (!current) return text;
+    if (!current) return assistant(text);
     let last;
     const clean = text && assistant(text,e.created_at,info=>{ last=info; });
     const plain = e.status === 'DONE' && !e.tool_calls?.length && !doc._work?.calls?.length;
     if (!plain || last) current.agy100 = plain && last?.percent === 100;
     current.agyReply = plain && !!clean?.trim();
+    current.agyReportOnly = plain && !!last && last.percent !== 100 && !current.agyReply;
     if (current.agyReply && current.agy100) finish('done',true,last);
     return clean;
   }
   function finish(status,final,agyCompletion) {
     if (!doc._smart) return;
     if (status === 'done' && doc._smart.waiting) return;
-    const info={final:!!final,unresolved:unresolved(doc._work?.checks)};
+    const info={final:!!final,unresolved:!!doc._work?.checkOverflow || unresolved(doc._work?.checks)};
+    if(doc._work && !(doc._smart.ids?.length>1)){
+      const {plan,contextPct,checks,moreChecks}=doc._work;
+      if(plan)info.plan=plan;
+      if(contextPct!=null)info.contextPct=contextPct;
+      if(checks?.length)info.checks=checks;
+      if(moreChecks)info.moreChecks=true;
+    }
     if (agyCompletion) info.agyCompletion = agyCompletion;
     for (const id of doc._smart.ids || [doc._smart.id]) notify(status,info,id);
     delete doc._smart;

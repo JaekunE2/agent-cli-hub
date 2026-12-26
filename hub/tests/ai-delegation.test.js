@@ -98,8 +98,9 @@ test('approval gate and before/after pipeline lifecycle emit events and resolve 
   assert.equal(dec.approved, true);
   assert.equal(del.listApprovals().length, 0);
 
-  const pipe = del.createPipeline({ kind: 'after', agent: 'claude', question: '검토해줘', termId: '251' });
+  const pipe = del.createPipeline({ kind: 'after', agent: 'claude', question: '검토해줘', termId: '251', expectedStartedAt: 1000 });
   assert.equal(pipe.status, 'waiting-turn');
+  assert.equal(del.getPipeline(pipe.id).expectedStartedAt,1000);
   del.updatePipeline(pipe.id, { status: 'done', reply: '이상 없음', ms: 1200 });
   assert.equal(del.getPipeline(pipe.id).status, 'done');
   assert.ok(events.some((e) => e.ev === 'delegation' && e.p.type === 'approval-requested'));

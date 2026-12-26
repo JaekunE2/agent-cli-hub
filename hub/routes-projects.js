@@ -35,6 +35,7 @@ const projectAgents = ['codex', 'claude', 'agy', 'cursor'];
 
 /** Create project CRUD, workspace filesystem, planning, sub-chat, and floorplan routes. */
 function createProjectRoutes(hub) {
+  const remoteRows = require('./remote-rows')();
   const {
     baseDir, config, projects, index, accountPrefs, unifiedVault,
     deleteCliRecord, recordUuid, cleanModelEffort,
@@ -42,6 +43,15 @@ function createProjectRoutes(hub) {
     ownedRoots, verifiedRoot, probeRoot, stopTerminal, pickDirectory,
   } = hub;
 
+  const cursorExe=config.cursorAgent || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(),'AppData','Local'),'cursor-agent','cursor-agent.cmd');
+  const cursorPlan=path.isAbsolute(cursorExe) && fs.existsSync(cursorExe);
+  const planExecutable=agent=>{
+    if(agent==='cursor'){
+      if(!cursorPlan)throw Error('Cursor Agent를 확인하거나 다른 설계 실행기를 지정하세요.');
+      return cursorExe;
+    }
+    return agent==='agy'?hub.agyExe():agent==='claude'?'claude.exe':hub.codexExe();
+  };
   const PROJECTS_DIR = path.resolve(config.projectsDir || path.join(baseDir, '..', 'projects'));
   const VERSION_DIR = path.resolve(config.versionStorageDir || path.join(baseDir, '..', '..', 'agent-cli-hub-versions'));
   hub.fileRuns = createFileRuns(hub, VERSION_DIR);
@@ -61,6 +71,7 @@ function createProjectRoutes(hub) {
   const copyingVersions = new Set();
   const planningLocks = new Map(); // lockKey -> startedAt
   const activePlanRuns = new Map(); // lockKey -> { sig, promise, controller }
+  hub.projectPlanCount = () => Math.max(planningLocks.size,activePlanRuns.size) + copyingVersions.size + deletingProjects.size;
   const isPlanningLocked = (key) => {
     const at = planningLocks.get(key);
     if (!at) return false;
@@ -167,7 +178,7 @@ function createProjectRoutes(hub) {
         const basis = versions.find(item => item.number === draft.sourceVersion);
         const currentBasis = latest?.versions?.find(item => item.number === draft.sourceVersion);
         const stamp = item => JSON.stringify([item?.snapshotId, item?.workspace, item?.completedCommit]);
-        if (!latest || latest.cwd !== project.cwd || JSON.stringify(latest.execution) !== JSON.stringify(project.execution)
+        if (!latest || latest.revision !== project.revision || latest.cwd !== project.cwd || JSON.stringify(latest.execution) !== JSON.stringify(project.execution)
           || stamp(basis) !== stamp(currentBasis) || latest.versions.some(item => item.number === number)) {
           throw new Error('버전 파일 준비 중 프로젝트나 기준 버전이 변경되었습니다. 다시 요청하세요.');
         }
@@ -185,16 +196,23 @@ function createProjectRoutes(hub) {
     }
   }
 
-  const leader = projectLeader(projects, async (project, version, goal, leaderHistory, settings, taskSize) => {
+  const leader = projectLeader(projects, async (project, version, goal, leaderHistory, settings, taskSize, planFirst) => {
     const { agent, account, model, effort } = settings;
+    await hub.refreshProjectQuota?.(project);
     const source = version ? versionPlanSource(project, version.number) : { cwd: project.cwd };
-    const tasks = project.tasks.filter(task => (task.version || '') === (version?.number || '')).slice(-80)
-      .map(({ id, title, stage, detail, checks, writePaths, termId, lastRun, reviewPaused, launchBlock, reviewStatus }) => ({ title, stage,
+    const tasks = require('./project-attention').forPlan(project.tasks,version?.number || '')
+      .map(({ id, title, stage, detail, checks, writePaths, termId, lastRun, reviewPaused, launchBlock, reviewStatus, reviewNote, checkResults }) => ({ title, stage,
+        ...(reviewNote && {reviewNote:String(reviewNote).slice(0,240)}),
+        ...(checkResults?.length && {checksSummary:checkResults.map(r=>r.verdict)}),
         ...(writePaths && { writePaths }), ...(reviewStatus && { reviewStatus }),
         ...(stage === 'planned' && !termId && !lastRun && !launchBlock ? { id, detail, ...(checks && { checks }) } : { detail: detail.slice(0, 400) }),
         blocked: !!(reviewPaused || launchBlock),
       }));
-    const draft = { name: project.name, goal, agent, leaderHistory, taskSize, workspaceVersion: version?.number, model, effort,
+    const draft = { name: project.name, goal, agent, leaderHistory, taskSize, planFirst, decisions:project.decisions,
+      wikiContext:require('./project-wiki-context').context(hub,project,{detail:goal}),
+      routing:require('./project-auto-model').planCatalog(hub,project),
+      refsBlock:hub.projectRefs?.list?.(project.id,version?.number)?.length?hub.projectRefs.promptBlock(project.id,version?.number):'',
+      workspaceVersion: version?.number, model, effort,
       leaderVersions: (project.versions || []).map(item => item.number), existingPlan: { goal: version?.goal || project.goal, tasks } };
     if (isProjectApi(agent)) return withGitVersionWorkspace(source.cwd, source.commit, cwd => runProjectApiPlan(hub, settings, { ...draft, cwd }));
     const auth = hub.projectAccounts.resolve(agent, account);
@@ -205,15 +223,15 @@ function createProjectRoutes(hub) {
         const env = { ...hub.cleanEnv(), ...auth.env };
         const prep = await unifiedVault.prepareLaunch(agent, { env, cwd });
         if (prep.blocked) throw new Error(`필수 MCP 준비 실패 · ${requiredMcpMessage(prep.blocked)}`);
-        const exe = agent === 'agy' ? hub.agyExe() : agent === 'claude' ? 'claude.exe' : hub.codexExe();
+        const exe = planExecutable(agent);
         return generatePlan(exe, { ...draft, cwd }, dir, { ...env, ...prep.env }, { launchArgs: prep.extraArgs, harnessState: hub.projectHarness?.get() });
       });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  }, id => runProjectAutopilot(hub, id), (project, sourceVersion, number, plannedTasks, turn) => changeVersionFiles(project, {
+  }, (id,onlyTurnId) => runProjectAutopilot(hub, id,{onlyTurnId}), (project, sourceVersion, number, plannedTasks, turn) => changeVersionFiles(project, {
     revision: project.revision, snapshotVersion: number, sourceVersion, openWorkspace: true,
     versionGoal: turn.prompt, ...(plannedTasks.length ? { plannedTasks } : {}),
   }, turn), settings => isProjectApi(settings.agent) ? projectApiTarget(hub, settings) : hub.projectAccounts.resolve(settings.agent, settings.account),
-  settings => projectProviderSummary(hub, settings), (project, task) => projectLeaderActivity(hub, project, task));
+  settings => projectProviderSummary(hub, settings), (project, task) => projectLeaderActivity(hub, project, task),cursorPlan,versionPlanSource,hub);
 
   function isInsideProjectsDir(dir) {
     if (!dir || !path.isAbsolute(dir)) return false;
@@ -363,6 +381,7 @@ function createProjectRoutes(hub) {
     assertNoOtherSession(p.id, new Set());
     const ids = projects.records(p.id);
     let removed = 0;
+    try {
     for (const id of ids) {
       const doc = index.get(id);
       const agent = doc?.agent || projects.recordAgent(p.id, id);
@@ -370,6 +389,11 @@ function createProjectRoutes(hub) {
       if (await eraseSingleRecord(id, { agentHint: agent, fileHint: doc?.file, accountEnv })) removed++;
     }
     projects.remove(p.id, p.revision);
+    } catch(error) {
+      throw Error(`원본 대화 ${ids.length}개 중 ${removed}개 삭제 후 중단했습니다. 작업 파일은 유지됩니다. ${error.message}`);
+    }
+    try { require('./project-wiki').remove(baseDir,p.id); }
+    catch { console.warn('삭제된 프로젝트의 위키 파일을 정리하지 못했습니다.'); }
     try { fs.rmSync(releaseFile(baseDir, p.id), { force: true }); }
     catch { console.warn('프로젝트 배포 확인 기록을 삭제하지 못했습니다.'); }
     for (const t of members) if (t.exited !== null) hub.forgetTerm(t);
@@ -449,6 +473,13 @@ function createProjectRoutes(hub) {
         }
         send(res,200,review);
       } catch (err) { send(res,409,{error:err.message}); }
+      return true;
+    }
+    if(p==='/api/projects/worktree-status' && req.method==='GET'){
+      const project=projects.getProject(url.searchParams.get('id'));
+      const task=project?.tasks.find(t=>t.id===url.searchParams.get('task'));
+      if(!task?.worktreePath)send(res,404,{error:'작업 폴더를 확인하세요.'});
+      else send(res,200,{state:await require('./project-cleanup-status')(hub,project,task)});
       return true;
     }
     if (p === '/api/projects/ci' && ['GET', 'POST'].includes(req.method)) {
@@ -618,6 +649,11 @@ function createProjectRoutes(hub) {
       return true;
     }
 
+    if(p==='/api/projects/contract' && req.method==='POST'){
+      try{send(res,200,await require('./project-contract')(hub,await body(req)));}
+      catch(e){send(res,409,{error:e.code?'명세 경로와 원본 Git 커밋을 확인하세요.':e.message});}
+      return true;
+    }
     if (p === '/api/projects/refs') {
       if (req.method === 'GET') {
         const pid = url.searchParams.get('projectId') || '';
@@ -632,6 +668,11 @@ function createProjectRoutes(hub) {
         const b = await body(req);
         try {
           const version = findVersion(b?.projectId, b?.version)?.number;
+          if(typeof b.pin==='boolean'){
+            const files=hub.projectRefs.pin(b.projectId,b.name,version,b.pin);
+            send(res,200,{ok:true,files});
+            return true;
+          }
           const file = hub.projectRefs.saveFile(b?.projectId, { name: b?.name, text: b?.text, contentBase64: b?.contentBase64 }, version);
           send(res, 200, { ok: true, file, dir: hub.projectRefs.dirOf(b?.projectId, version), files: hub.projectRefs.list(b?.projectId, version) });
         } catch (e) { send(res, 400, { error: e.message }); }
@@ -683,7 +724,16 @@ function createProjectRoutes(hub) {
       if (req.method === 'GET') { send(res, 200, { ok: true, ...accountPrefs.get() }); return true; }
       if (req.method === 'POST') {
         const b = await body(req);
-        send(res, 200, { ok: true, ...accountPrefs.save({ account: b.account, agent: b.agent, model: b.model, effort: b.effort }) });
+        let prefs;
+        try {
+          prefs = accountPrefs.save({ account: b.account, agent: b.agent, model: b.model, effort: b.effort, expected: b.expected });
+        } catch (error) {
+          const changed = error.code === 'PREF_CHANGED';
+          send(res, changed ? 409 : 503, { ok:false, error:changed
+            ? '다른 화면에서 변경했습니다. 새로고침 후 다시 저장하세요.' : '설정을 저장하지 못했습니다.' });
+          return true;
+        }
+        send(res, 200, { ok:true, ...prefs });
         return true;
       }
       send(res, 405, { error: 'method not allowed' });
@@ -948,10 +998,17 @@ function createProjectRoutes(hub) {
       }
       const api = planner ? isProjectApi(planner.agent) && planner : task.apiExecution;
       const effAgent = planner?.agent || api?.agent || b.agent || task.agent || project.agent || 'codex';
-      if (!api && !['agy', 'claude', 'codex'].includes(effAgent)) { send(res, 400, { error: '서브 작업 자동 분해는 AGY, Claude Code 또는 Codex에서 지원됩니다.' }); return true; }
+      if (!api && (!projectAgents.includes(effAgent) || (effAgent==='cursor' && !cursorPlan))) { send(res, 400, { error: '하위 작업 설계에 사용할 CLI 또는 API를 확인하세요.' }); return true; }
       const effAccount = planner?.account ?? b.account ?? task.account ?? (effAgent === (project.agent || 'codex') ? project.account : '');
       const effModel = planner?.model ?? b.model ?? (task.model || (effAgent === (project.agent || 'codex') ? project.model : ''));
       const effEffort = planner?.effort ?? b.effort ?? (task.effort || (effAgent === (project.agent || 'codex') ? project.effort : ''));
+      const policy=require('./project-auto-model');
+      const auto=!planner && !api && !b.model && !b.effort &&
+        policy.automatic(project,{agent:effAgent,account:effAccount},task)
+        ?{model:'',effort:''}:{};
+      await hub.refreshProjectQuota?.(project);
+      if (isPlanningLocked(lockKey)) { send(res,409,{error:'이미 하위 작업을 설계 중입니다.'}); return true; }
+      const routing=policy.planCatalog(hub,project,task);
       let auth;
       try { if (!api) auth = hub.projectAccounts.resolve(effAgent, effAccount); } catch (e) { send(res, 400, { error: e.message }); return true; }
       planningLocks.set(lockKey, Date.now());
@@ -965,10 +1022,11 @@ function createProjectRoutes(hub) {
       let dir;
       try {
         const cwd = versionWorkspace(project, task.version);
+        const wikiContext=require('./project-wiki-context').context(hub,project,task);
         if (!cwd || (cwd !== project.cwd && !fs.existsSync(cwd))) throw new Error('버전 작업 폴더를 열어주세요.');
         if (api) {
           onProgress({ stage: '세부 작업과 검증 기준 설계 중…', pct: 30 });
-          const { tasks } = await runProjectApiPlan(hub, api, { ...project, cwd }, task);
+          const { tasks } = await runProjectApiPlan(hub, api, { ...project, cwd, routing, wikiContext }, task);
           projectPlanState.stage = `서브 작업 ${tasks.length}개 생성 완료`;
           projectPlanState.pct = 100;
           send(res, 200, { tasks });
@@ -976,13 +1034,13 @@ function createProjectRoutes(hub) {
         }
         await hub.ensureAgySwap(auth);
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-project-sub-'));
-        const exe = effAgent === 'agy' ? hub.agyExe() : effAgent === 'claude' ? 'claude.exe' : hub.codexExe();
+        const exe = planExecutable(effAgent);
         const env = { ...hub.cleanEnv(), ...auth.env };
         const prep = await unifiedVault.prepareLaunch(effAgent, { env, cwd });
         projects.recordVaultRun(project.id, [task.id], 'plan', effAgent, prep.vault);
         if (prep.blocked) throw new Error(`필수 MCP 준비 실패 · ${requiredMcpMessage(prep.blocked)}`);
-        const { tasks, sessionId } = await generateSubtasks(exe, { ...project, cwd }, task, dir, { ...env, ...prep.env }, {
-          agent: effAgent, model: effModel, effort: effEffort, launchArgs: prep.extraArgs, onProgress, harnessState: hub.projectHarness?.get(),
+        const { tasks, sessionId } = await generateSubtasks(exe, { ...project, cwd, routing, wikiContext }, task, dir, { ...env, ...prep.env }, {
+          agent: effAgent, model: effModel, effort: effEffort, ...auto, launchArgs: prep.extraArgs, onProgress, harnessState: hub.projectHarness?.get(),
         });
         if (recordUuid(sessionId)) projects.remember([{ projectId: project.id, taskId: task.id, sessionId, agent: effAgent }]);
         projectPlanState.stage = `서브 작업 ${tasks.length}개 생성 완료`;
@@ -1000,7 +1058,7 @@ function createProjectRoutes(hub) {
     }
 
     if (p === '/api/projects/leader' && ['GET', 'POST', 'PUT'].includes(req.method)) {
-      const input = req.method === 'GET' ? { projectId: url.searchParams.get('projectId') } : await body(req);
+      const input = req.method === 'GET' ? { projectId: url.searchParams.get('projectId'), since:url.searchParams.get('since'), receipt:url.searchParams.get('receipt'), version:url.searchParams.get('version')||'', compact:url.searchParams.get('compact')==='1', delta:url.searchParams.get('delta')==='1' } : await body(req);
       const { status, ...result } = await leader(req.method, input);
       send(res, status, result);
       return true;
@@ -1008,7 +1066,7 @@ function createProjectRoutes(hub) {
 
     if (p === '/api/projects/plan/status' && req.method === 'GET') {
       const st = projectPlanState;
-      send(res, 200, { active: !!st.active, agent: st.agent || '', name: st.name || '', stage: st.stage || '', pct: st.pct || 0, elapsedMs: st.startedAt ? Date.now() - st.startedAt : 0, logs: st.logs || [], reviewChanges: true, newVersionPlan: true, sourceVersionPlan: true, executionTargets: true });
+      send(res, 200, { active: !!st.active, agent: st.agent || '', name: st.name || '', stage: st.stage || '', pct: st.pct || 0, elapsedMs: st.startedAt ? Date.now() - st.startedAt : 0, logs: st.logs || [], reviewChanges: true, newVersionPlan: true, sourceVersionPlan: true, executionTargets: true, cursorPlan });
       return true;
     }
 
@@ -1038,13 +1096,14 @@ function createProjectRoutes(hub) {
         planner = configured || (isProjectApi(input.agent) ? cleanProjectApi(input) : null);
       } catch (e) { send(res, 400, { error: e.message }); return true; }
       const b = { ...input, ...planner, leaderHistory: undefined };
+      if(!planner && input.autoModel===true)Object.assign(b,{model:'',effort:''});
       const useApi = isProjectApi(b.agent);
       if (b.taskSize !== undefined && !require('./project-checks').sizes.includes(b.taskSize)) {
         send(res, 400, { error: '작업 크기를 확인하세요.' });
         return true;
       }
       const lockKey = `plan:${b.projectId || (typeof b.name === 'string' ? b.name.trim() : '')}`;
-      if ((!useApi && !['agy', 'claude', 'codex'].includes(b.agent)) || typeof b.goal !== 'string' || !b.goal.trim() || b.goal.length > 6000
+      if ((!useApi && (!projectAgents.includes(b.agent) || (b.agent==='cursor' && !cursorPlan))) || typeof b.goal !== 'string' || !b.goal.trim() || b.goal.length > 6000
         || typeof b.name !== 'string' || !b.name.trim() || b.name.length > 120 || typeof b.cwd !== 'string' || !b.cwd.trim() || b.cwd.length > 1000) {
         send(res, 400, { error: 'Project 이름, 작업 폴더, 목표 및 설계에 사용할 CLI·API를 확인하세요.' });
         return true;
@@ -1054,6 +1113,10 @@ function createProjectRoutes(hub) {
         send(res, 409, { error: '프로젝트 또는 작업 폴더가 변경되었습니다. 후속 작업 설계를 다시 열어주세요.' });
         return true;
       }
+      const worker=existing || input;
+      await hub.refreshProjectQuota?.(worker);
+      b.wikiContext=existing ? require('./project-wiki-context').context(hub,existing,{detail:b.goal}) : '';
+      b.routing=require('./project-auto-model').planCatalog(hub,worker);
       const version = b.projectVersion && existing?.versions?.find((x) => x.number === b.projectVersion);
       if (b.projectVersion && !version) { send(res, 400, { error: '프로젝트 버전을 찾을 수 없습니다.' }); return true; }
       let cwd = existing ? versionWorkspace(existing, b.projectVersion) : b.cwd;
@@ -1066,7 +1129,7 @@ function createProjectRoutes(hub) {
       if (!cwd || (version?.snapshotId && !fs.existsSync(cwd))) { send(res, 409, { error: '버전 작업 폴더를 열어주세요.' }); return true; }
       const reviewChanges = !!existing && b.reviewChanges === true;
       const newVersionPlan = reviewChanges && b.newVersionPlan === true;
-      const draft = existing ? { ...b, cwd, reviewChanges, existingPlan: {
+      const draft = existing ? { ...b, cwd, decisions:existing.decisions, reviewChanges, existingPlan: {
         goal: version?.goal || existing.goal,
         ...(version ? { version: version.number } : {}),
         tasks: existing.tasks
@@ -1082,13 +1145,14 @@ function createProjectRoutes(hub) {
         try { auth = hub.projectAccounts.resolve(b.agent, b.account); } catch (e) { send(res, 400, { error: e.message }); return true; }
       }
 
-      const sig = JSON.stringify([b.projectId || '', b.name.trim(), cwd, sourceCommit || '', b.goal.trim(), b.taskSize || 'auto', b.agent, useApi ? planner.serverId : b.account || '', b.model || '', b.effort || '', b.projectVersion || '', b.sourceVersion || '', reviewChanges, newVersionPlan, reviewChanges ? existing.revision : '']);
+      const selection=b.routing ? {autoSelection:{agent:b.routing.agent,available:!!b.routing.options.length}} : {};
+      const sig = JSON.stringify([b.routing,b.projectId || '', b.name.trim(), cwd, sourceCommit || '', b.goal.trim(), b.taskSize || 'auto', b.agent, useApi ? planner.serverId : b.account || '', b.model || '', b.effort || '', b.projectVersion || '', b.sourceVersion || '', reviewChanges, newVersionPlan, reviewChanges ? existing.revision : '']);
       const priorRun = activePlanRuns.get(lockKey);
       if (priorRun) {
         if (priorRun.sig === sig) {
           try {
             const tasks = await priorRun.promise;
-            send(res, 200, { tasks });
+            send(res, 200, { tasks,...selection });
           } catch (e) {
             send(res, 502, { error: e.message || '작업 흐름을 생성하지 못했습니다.' });
           }
@@ -1119,7 +1183,7 @@ function createProjectRoutes(hub) {
           return tasks;
         }
         await hub.ensureAgySwap(auth);
-        const exe = b.agent === 'agy' ? hub.agyExe() : b.agent === 'claude' ? 'claude.exe' : hub.codexExe();
+        const exe = planExecutable(b.agent);
         const env = { ...hub.cleanEnv(), ...auth.env };
         const prep = await unifiedVault.prepareLaunch(b.agent, { env, cwd: fs.existsSync(sourceCwd) ? sourceCwd : undefined });
         if (prep.blocked) throw new Error(`필수 MCP 준비 실패 · ${requiredMcpMessage(prep.blocked)}`);
@@ -1139,7 +1203,7 @@ function createProjectRoutes(hub) {
 
       try {
         const tasks = await runPromise;
-        send(res, 200, { tasks });
+        send(res, 200, { tasks,...selection });
       } catch (e) {
         console.error('[project-plan]', b.agent, e.message);
         send(res, 502, { error: e.message || '작업 흐름을 생성하지 못했습니다. 선택한 실행기 설정을 확인하고 다시 시도하세요.' });
@@ -1156,7 +1220,7 @@ function createProjectRoutes(hub) {
 
     if (p === '/api/projects/task-chat-status' && req.method === 'GET') {
       const id = url.searchParams.get('projectId');
-      const chats = projects.allSubChats(id);
+      const chats = projects.allSubChats(id,true);
       const states = Object.entries(chats).flatMap(([taskId, list]) => {
         const active = taskChatActive.get(`${id}:${taskId}`);
         return list.flatMap(chat => {
@@ -1188,8 +1252,13 @@ function createProjectRoutes(hub) {
         const taskId = url.searchParams.get('taskId') || '';
         const act = taskChatActive.get(`${projectId}:${taskId}`) || null;
         const requestId = url.searchParams.get('requestId') || '';
+        const tag = projects.chatTag?.(projectId, taskId, requestId, act);
+        if (tag && url.searchParams.get('since') === tag) {
+          send(res, 200, { unchanged: true, tag, elapsedMs: act ? Date.now() - act.startedAt : 0 });
+          return true;
+        }
         const receipt = /^[a-f0-9]{32}$/.test(requestId) ? projects.subChatReceipt(projectId, taskId, requestId) : null;
-        send(res, 200, { chats: chatSnapshot(projectId, taskId, act), vaultRuns: projects.vaultRuns(projectId, taskId),
+        send(res, 200, { tag, chats: chatSnapshot(projectId, taskId, act), vaultRuns: projects.vaultRuns(projectId, taskId),
           ...(receipt && { receipt: receiptState(receipt, requestId, act) }),
           messageActions: true, requestReceipts: true, isolatedBranches: true, managedWorkspaces: true, confirmTurns: true,
           active: act ? { ...act, elapsedMs: Date.now() - act.startedAt } : null });
@@ -1328,7 +1397,7 @@ function createProjectRoutes(hub) {
         const prompt = b.retryTs ? failedPrompt.text : String(b.prompt || '').trim();
         if (!prompt || prompt.length > 12000) { send(res, 400, { error: '메시지를 1~12,000자로 입력하세요.' }); return true; }
         const harnessState = hub.projectHarness.get();
-        const resolved = resolveTaskConfig(project, task, harnessState);
+        const resolved = resolveTaskConfig(project, task, harnessState,{hub});
         const effAgent = b.agent || chat?.agent || resolved.agent || 'codex';
         if (!['claude', 'codex', 'agy'].includes(effAgent)) { send(res, 400, { error: '서브 개발 채팅은 Claude Code, Codex, Antigravity를 지원합니다.' }); return true; }
         const effAccount = b.account ?? chat?.account ?? (effAgent === resolved.agent ? resolved.account : (effAgent === (project.agent || 'codex') ? project.account : ''));
@@ -1418,12 +1487,25 @@ function createProjectRoutes(hub) {
       return true;
     }
 
+    if (p === '/api/projects/lifecycle' && req.method==='POST') {
+      const {id,revision,action}=await body(req);
+      try {
+        if(deletingProjects.has(id))throw Error('프로젝트 삭제 중입니다.');
+        const project=projects.lifecycle(id,revision,action);
+        hub.publishEvent?.('projects',{projectId:id});
+        send(res,200,{project});
+      } catch(error) { send(res,409,{error:error.message}); }
+      return true;
+    }
     if (p === '/api/projects') {
       if (req.method === 'GET') {
         const pairs = [...hub.terms.values()].filter(t => t.meta?.projectTask).map(t => hub.projectTermRecord(t));
-        const list = projects.board(pairs, sid => index.get(sid)?.tokens);
+        const selected = url.searchParams.get('board');
+        const list = projects.board(pairs, sid => index.get(sid)?.tokens,
+          selected === '' ? projects.list()[0]?.id || '.' : selected);
         for (const pr of list) {
           pr.sessionRuns = projectSessionRuns(hub, pr, pr.sessionRuns);
+          if (pr.summaryOnly) continue;
           for (const task of pr.tasks) {
             const runs = hub.verificationRuns?.forTask?.(pr.id,task.id);
             if (!runs?.length) continue;
@@ -1431,7 +1513,8 @@ function createProjectRoutes(hub) {
             task.behavior = behaviorStatus(runs, task, version);
           }
         }
-        send(res, 200, { projects: list, defaultCwd: PROJECTS_DIR, harness: hub.projectHarness.get() });
+        const board = { projects: list, defaultCwd: PROJECTS_DIR, harness: hub.projectHarness.get() };
+        send(res, 200, remoteRows(board,'projects:'+selected,['projects'],url.searchParams.get('rows')));
         return true;
       }
       if (req.method === 'DELETE') {
@@ -1522,7 +1605,7 @@ function createProjectRoutes(hub) {
             pendingPlanRecords.delete(task.id);
           }
           for (const [record, { taskIds, version }] of planRuns) {
-            if (record.sessionId) projects.remember([{ projectId: project.id, sessionId: record.sessionId, version, agent: record.agent }]);
+            if (record.sessionId) projects.remember([{ projectId: project.id, sessionId: record.sessionId, version, agent: record.agent,usageRole:'plan' }]);
             projects.recordVaultRun(project.id, taskIds, 'plan', record.agent, record.vault, record.at);
           }
           let autoStarted = [];
@@ -1662,14 +1745,15 @@ function createProjectRoutes(hub) {
           const saved = await codeWorkspace.writeWorkspaceFile(cwd, b.path, b.content, {
             expectedHash: b.expectedHash || '',
             expectedMtimeMs: b.expectedMtimeMs,
+            expectedMissing: b.expectedMissing === true,
             force: !!b.force,
             beforeWrite: async (item) => {
+              codeOperations.backup(item.root, item.rel, item.full);
               await gitCheckpoints.createCheckpoint(cwd, {
                 label: `편집 저장 전 백업 (${path.basename(b.path || '')})`,
                 source: 'backup',
                 dedupe: false,
               }).catch(() => {});
-              codeOperations.backup(item.root, item.rel, item.full);
             },
           });
           send(res, 200, saved);
@@ -1680,11 +1764,20 @@ function createProjectRoutes(hub) {
           const q = url.searchParams.get('q') || '';
           const regex = url.searchParams.get('regex') === '1';
           const caseSensitive = url.searchParams.get('cs') === '1';
-          send(res, 200, await codeWorkspace.searchWorkspaceCode(cwd, q, { regex, caseSensitive }));
+          const controller=new AbortController();
+          const stop=()=>controller.abort();
+          res.once?.('close',stop);
+          try {
+            const result=await codeWorkspace.searchWorkspaceCode(cwd,q,{regex,caseSensitive,signal:controller.signal});
+            if(!controller.signal.aborted)send(res,200,result);
+          } catch(error) {
+            if(!controller.signal.aborted)throw error;
+          } finally { res.off?.('close',stop); }
           return true;
         }
       } catch (e) {
-        send(res, e?.conflict ? 409 : 400, { ok: false, conflict: !!e?.conflict, error: e.message || String(e) });
+        send(res, e?.conflict ? 409 : 400, { ok: false, conflict: !!e?.conflict, error: e.message || String(e),
+          ...(p==='/api/code/file' && e?.conflict && {currentHash:e.currentHash,missing:e.missing}) });
         return true;
       }
     }

@@ -35,10 +35,17 @@ function inferTaskKind(title = '', detail = '') {
 function validate(p) {
   const fail = (message) => { throw new Error(message); };
   const str = (s, max, required = false) => typeof s === 'string' && s.length <= max && (!required || s.trim());
+  if (p?.summaryOnly) fail('프로젝트 상세 정보를 불러온 뒤 저장하세요.');
   if (!p || !str(p.name, 120, true) || !str(p.cwd, 1000, true) || !str(p.goal, 6000)) fail('프로젝트 이름·폴더·목표를 확인하세요.');
+  if (p.decisions !== undefined && !str(p.decisions,3000)) fail('공유 결정은 3,000자 이내로 입력하세요.');
+  if (p.linkedProjects !== undefined && (!Array.isArray(p.linkedProjects) || p.linkedProjects.length>12 ||
+      p.linkedProjects.some(id=>typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id) || id===p.id)))
+    fail('연결할 프로젝트를 확인하세요. 최대 12개까지 가능합니다.');
   if (p.agent !== undefined && p.agent !== '' && !agents.includes(p.agent)) fail('Project 기본 CLI를 확인하세요.');
   if (p.mcpFallbackAgent && !['claude', 'codex', 'agy'].includes(p.mcpFallbackAgent)) fail('필수 MCP 대체 CLI를 확인하세요.');
   if (p.account !== undefined && !str(p.account, 160)) fail('Project 기본 계정을 확인하세요.');
+  if (p.useWiki !== undefined && typeof p.useWiki!=='boolean') fail('위키 참고 설정을 확인하세요.');
+  if (p.autoModel !== undefined && typeof p.autoModel!=='boolean') fail('자동 모델 설정을 확인하세요.');
   if (p.model !== undefined && (!str(p.model, 120) || !MODEL_RE.test(p.model.trim()))) fail('Project 기본 모델 이름이 올바르지 않습니다.');
   if (p.effort !== undefined && !efforts.includes(String(p.effort || ''))) fail('Project 추론 성능 설정이 올바르지 않습니다.');
   if (!Array.isArray(p.termIds) || p.termIds.length > 100 || p.termIds.some(id => !str(id, 80, true))) fail('터미널 목록이 올바르지 않습니다.');
@@ -122,6 +129,11 @@ function validate(p) {
     cwd: p.cwd.trim(),
     goal: p.goal,
     autopilot: !!p.autopilot,
+    ...(p.decisions?.trim() && {decisions:p.decisions.trim()}),
+    ...(p.linkedProjects?.length && {linkedProjects:[...new Set(p.linkedProjects)]}),
+    ...(p.planFirst === true && { planFirst: true }),
+    ...(p.useWiki===true && {useWiki:true}),
+    ...(p.autoModel === true && { autoModel: true }),
     ...(p.nativeChecks === true && { nativeChecks: true }),
     ...(p.earlyChecks === true && { earlyChecks: true }),
     ...(p.maxConcurrent !== undefined && { maxConcurrent: p.maxConcurrent }),
@@ -145,6 +157,7 @@ function validate(p) {
       kind: kinds.includes(t.kind) ? t.kind : inferTaskKind(t.title, t.detail),
       role: typeof t.role === 'string' && kinds.includes(t.role.trim()) ? t.role.trim() : '',
       agent: t.agent || '',
+      ...(t.aiChoice && {aiChoice:require('./project-auto-model').clean(t.aiChoice)}),
       account: t.account ?? null,
       model: String(t.model || '').trim(),
       effort: String(t.effort || ''),

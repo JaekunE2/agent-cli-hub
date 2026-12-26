@@ -2,8 +2,8 @@
 
 const structuredEndpoint = '/api/structured-chat';
 const structuredLabels = { codex: 'Codex', claude: 'Claude', agy: 'Antigravity', cursor: 'Cursor', local: '로컬 LLM' };
-const structuredGet = (params, signal) => api(structuredEndpoint + '?' + new URLSearchParams(params), { requireOk: true, signal });
-const structuredPost = (body, cursor) => api(structuredEndpoint + (cursor ? '?' + new URLSearchParams(cursor) : ''), { method: 'POST', body, requireOk: true });
+const structuredGet = (params, signal = AbortSignal.timeout(20000)) => api(structuredEndpoint + '?' + new URLSearchParams(params), { requireOk: true, signal });
+const structuredPost = (body, cursor, signal) => api(structuredEndpoint + (cursor ? '?' + new URLSearchParams(cursor) : ''), { method: 'POST', body, requireOk: true, signal });
 const localServerApi = '/api/local-llm/servers';
 const localImageFile = /\.(?:apng|png|jpe?g|webp|gif)$/i;
 const localPhaseLabels = { history: '세션 기록 불러오는 중', connecting: '모델 연결 중', thinking: '추론 중', responding: '답변 생성 중', tool: '도구 실행 중', retry: '최종 답변 재요청 중' };
@@ -261,8 +261,8 @@ async function viewStructuredChat({ id, cwd = '', agent = '', group = '', prefer
   view.innerHTML = '<div class="empty" role="status">대화를 불러오는 중…</div>';
   try {
     if (id) {
-      const chat = await structuredGet({ id });
-      if (gen === viewGen) mountStructuredChat(view, gen, chat);
+      const chat = await ChatFeed.openSession(view, structuredEndpoint, id);
+      if (chat && gen === viewGen) mountStructuredChat(view, gen, chat);
       return;
     }
     if (agent === 'local') {
@@ -622,6 +622,13 @@ function structuredAssistant(agent, name, body, live = false, metaHtml = '', ind
       <div class="msg-bubble"${live ? ' hidden' : ''}>${body}</div>${metaHtml}</div></div>`;
 }
 
+function structuredDraft(cwd,local) {
+  const toPath=(file,dir,progress)=>local && localImageFile.test(file.name)
+    ? uploadChatFile(file,dir,progress) : fileToPath(file,dir,progress);
+  return {attached:createAttachmentStrip(null,cwd,null,{toPath}),
+    references:new Map(),pendingReferences:new Set()};
+}
+
 function mountStructuredChat(view, gen, chat) {
   chat.partial ||= '';
   const label = structuredLabels[chat.agent] || '에이전트', id = chat.id;
@@ -637,6 +644,9 @@ function mountStructuredChat(view, gen, chat) {
   const verify=$('[data-structured-verify]', $('#bar'));
 
   const local = chat.agent === 'local';
+  const partsKey = 'api-parts:' + JSON.stringify([id,chat.agent,chat.cwd,chat.account,chat.serverId]);
+  const draftParts = ChatFeed.position(partsKey) || structuredDraft(chat.cwd,local);
+  ChatFeed.remember(partsKey,null);
   view.innerHTML = `<div class="chat-split api-chat-workspace"><div class="chat-shell" data-link-cwd="${esc(chat.cwd)}">
     <div class="chat-scroll"><h2 class="sr-only">대화 내용</h2><div class="chat" data-structured-messages></div>
       <div class="chat-bottom-float" hidden><button type="button" class="scroll-bottom-btn" aria-label="대화 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
@@ -738,14 +748,15 @@ function mountStructuredChat(view, gen, chat) {
   };
   const quotePreview = $('[data-structured-quote-text]', view);
   const syncQuote = window.messageQuote.controls(quoteBar,quotePreview,input);
-  const setQuote = value => {
-    quoted = value ? { ...value, ...window.messageQuote.normalize(value.text) } : null;
+  const setQuote = draftParts.setQuote = (value,focus=true) => {
+    quoted = draftParts.quote = value && focus ? { ...value, ...window.messageQuote.normalize(value.text) } : value;
     quoteBar.hidden = !value;
     quotePreview.textContent = quoted ?
       `#${quoted.index + 1} ${chat.messages[quoted.index]?.role === 'user' ? '나' : chat.messages[quoted.index]?.model || label} 참조 · ${quoted.truncated ? '2,400자까지 전송 · ' : ''}“${quoted.text.replace(/\s+/g, ' ').slice(0, 160)}”` : '';
     quotePreview.title = quoted?.text || '';
     syncQuote();
-    if (quoted) window.hubSakuga?.feedback?.(quoteBar, 'quote');
+    if (!focus) return;
+    if (quoted) window.hubStyleFx?.feedback?.(quoteBar, 'quote');
     input.focus({ preventScroll: true });
   };
   quotePreview.onclick = () => { if (quoted) jumpToQuote(quoted); };
@@ -770,13 +781,14 @@ function mountStructuredChat(view, gen, chat) {
       button.onclick = () => { if (preview.togglePanel(button.dataset.pvSide)) void preview.refresh(false); };
     }
   }
-  const references = new Map(), pendingReferences = new Set();
-  const attached = createAttachmentStrip($('[data-structured-files]', view), chat.cwd, (ready, loading, failed) => {
+  const {attached,references,pendingReferences} = draftParts;
+  draftParts.updateDraft = updateDraft;
+  const showAttachments = (ready, loading, failed) => {
     attachmentReady = ready;
     attachmentLoading = loading;
     attachmentFailed = failed;
     render();
-  }, { toPath: (file, cwd, progress) => chat.agent === 'local' && localImageFile.test(file.name) ? uploadChatFile(file, cwd, progress) : fileToPath(file, cwd, progress) });
+  };
   form.dataset.reviewChat=id;
   form._stageReview = text => {
     const next=input.value+(input.value?'\n\n':'')+text;
@@ -792,20 +804,19 @@ function mountStructuredChat(view, gen, chat) {
     render();
     try {
       const result = await api('/api/session/reference', { method: 'POST', body: ref, requireOk: true });
-      if (!form.isConnected) return;
       references.set(result.path, result.sessionId || ref.sessionId);
       if (!attached.snapshot().some(item => item.path === result.path)) attached.addPaths([{ path: result.path, name: result.title }]);
-      input.focus({ preventScroll: true });
+      if (form.isConnected) input.focus({ preventScroll: true });
     } catch (error) { if (form.isConnected) toast(error.message, 6000, 'danger', {
         label: '다시 시도', onClick: () => form.isConnected && form._addSessionReference(ref),
       }); }
-    finally { pendingReferences.delete(key); if (form.isConnected) render(); }
+    finally { pendingReferences.delete(key); draftParts.updateDraft?.(); }
   };
   attachFileInput($('.chat-shell', view), null, chat.cwd, { onFiles: attached.addFiles, onPaths: attached.addPaths });
   bindFilePick(form, null, chat.cwd, { onFiles: attached.addFiles });
   const working = () => ['working', 'waiting', 'stopping'].includes(chat.status);
   const settingsVersion = () => ({ settingsRevision: chat.settingsRevision || 0 });
-  const cursor = () => ({ ...settingsVersion(), after: chat.revision, offset: chat.partial.length, status: chat.status, phase: chat.phase || '', prompt: chat.prompt?.id || '', toolSeq: chat.toolSeq || 0, queue: (chat.queue || []).map(item => item.id).join(',') });
+  const cursor = () => ({ compact: 1, ...settingsVersion(), after: chat.revision, offset: chat.partial.length, status: chat.status, phase: chat.phase || '', prompt: chat.prompt?.id || '', toolSeq: chat.toolSeq || 0, queue: (chat.queue || []).map(item => item.id).join(',') });
   function remount(next) {
     stopStructuredChatView?.();
     mountStructuredChat(view, gen, next);
@@ -814,7 +825,7 @@ function mountStructuredChat(view, gen, chat) {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   }
   function applyUpdate(update) {
-    const { messagesFrom, messages, completedFrom, partialFrom, partial, ...fields } = update;
+    const { messagesFrom, messages, completedFrom, partialFrom, partial, compact, ...fields } = update;
     const incremental = Number.isInteger(messagesFrom);
     // The cursor can advance during a selection. Only reconcile the DOM once it ends.
     let keep = incremental ? messagesFrom : 0;
@@ -830,7 +841,8 @@ function mountStructuredChat(view, gen, chat) {
     if (completedFrom) messages[0].text = chat.partial.slice(0, completedFrom) + messages[0].text;
     chat.messages.length = messagesFrom;
     for (const message of messages) chat.messages.push(message);
-    Object.assign(chat, { tools: undefined, queue: undefined }, fields, { partial: chat.partial.slice(0, partialFrom) + partial });
+    if (compact !== 1) Object.assign(chat, { tools: undefined, queue: undefined });
+    Object.assign(chat, fields, { partial: chat.partial.slice(0, partialFrom) + partial });
   }
   const stopReceiving = () => {
     clearTimeout(updateTimer);
@@ -838,21 +850,29 @@ function mountStructuredChat(view, gen, chat) {
     receiver?.abort();
     receiver = null;
   };
-  const listen = async (refresh = false) => {
+  let recovering = false;
+  const listen = async (refresh = false, once = false) => {
     if (gen !== viewGen || document.hidden || posting || receiver || updateTimer || (!refresh && !working())) return;
     const { signal } = (receiver = new AbortController());
     try {
       do {
-        const update = await structuredGet({ id, ...cursor(), wait: working() ? '1' : '0' }, signal);
+        // Each long poll may wait 20s. A deadline belongs to one poll, not the conversation.
+        const readSignal = AbortSignal.any([signal, AbortSignal.timeout(once ? 8000 : 30000)]);
+        const update = await structuredGet({ id, ...cursor(), wait: !once && working() ? '1' : '0' }, readSignal);
         if (signal.aborted || gen !== viewGen) return;
         if (update.agent && update.agent !== chat.agent) {
           if (!quoted && !attached.snapshot().length && !attachmentLoading && !pendingReferences.size) {
-            const latest = await structuredGet({ id }, signal);
+            const latest = await structuredGet({ id }, readSignal);
             if (!signal.aborted && gen === viewGen) remount(latest);
           } else toast('다른 화면에서 AI를 변경했습니다. 첨부와 인용을 확인한 후 다시 열어 주세요.');
           return;
         }
+        if (update.changed === false && !recovering) continue;
         const previous = chat.settingsRevision;
+        const streamOnly = !recovering && update.compact === 1 && update.messagesFrom === chat.messages.length &&
+          !update.messages.length && !('queue' in update || 'prompt' in update) &&
+          update.status === chat.status && update.phase === chat.phase && update.settingsRevision === previous;
+        recovering = false;
         if (update.changed !== false) applyUpdate(update);
         if (!local && previous !== chat.settingsRevision) toast('다른 화면에서 실행 계정이 변경됐습니다. 실행 설정을 확인하세요.');
         if (chat.agent === 'local' && previous !== chat.settingsRevision) {
@@ -860,37 +880,56 @@ function mountStructuredChat(view, gen, chat) {
           loadEffort();
           toast('다른 화면에서 실행 설정이 변경됐습니다. 서버·모델과 폴더 접근 범위를 확인하세요.');
         }
-        render();
+        if (streamOnly) {
+          if (!ChatFeed.defer(host, render)) renderMessages();
+        } else render();
         if (update.changed === undefined) {
           if (working()) updateTimer = setTimeout(() => { updateTimer = null; void listen(); }, 650);
           break;
         }
-      } while (working() && !signal.aborted && gen === viewGen);
+      } while (!once && working() && !signal.aborted && gen === viewGen);
     } catch (error) {
       if (gen !== viewGen || signal.aborted) return;
+      recovering = true;
       status.classList.remove('sr-only');
       status.textContent = '연결 복구 중 · ' + error.message;
       if (partialNode && !ChatFeed.locked(host)) $('[data-structured-live]', partialNode).textContent = status.textContent;
       updateTimer = setTimeout(() => { updateTimer = null; void listen(refresh); }, 1500);
+      return false;
     } finally {
       if (receiver?.signal === signal) receiver = null;
     }
   };
+  host.parentElement._refreshSession = async () => {
+    if (posting) return 'sending';
+    // Replace only the waiting GET. Resume live updates after this snapshot.
+    stopReceiving();
+    const result = await listen(true, true);
+    if (host.isConnected) void listen();
+    return posting ? 'sending' : result;
+  };
+  const lifetime = new AbortController();
   const delivery=chat.deliveryReceipts && typeof structuredDelivery==='function'
-    ? structuredDelivery(id,body=>structuredPost(body,cursor())) : null;
+    ? structuredDelivery(id,body=>structuredPost(body,cursor(),AbortSignal.timeout(body.action==='receipt'?10000:45000))) : null;
   const reconnect=()=>{
     if(document.hidden || gen!==viewGen || posting)return;
+    stopReceiving();
     const item=delivery?.check();
     if(!item)return void listen(true);
     void request('receipt',item,item.draft,item.attachments,item.reference);
   };
   const visibilityChanged = () => document.hidden ? stopReceiving() : reconnect();
-  window.addEventListener('online',reconnect);
-  document.addEventListener('visibilitychange', visibilityChanged);
+  const events = {signal:lifetime.signal};
+  window.addEventListener('offline',stopReceiving,events);
+  window.addEventListener('online',reconnect,events);
+  window.addEventListener('hub-reconnected',reconnect,events);
+  document.addEventListener('visibilitychange',visibilityChanged,events);
   stopStructuredChatView = () => {
     stopReceiving();
-    window.removeEventListener('online',reconnect);
-    document.removeEventListener('visibilitychange', visibilityChanged);
+    lifetime.abort();
+    attached.mount(null,null);
+    draftParts.setQuote = draftParts.updateDraft = null;
+    if (quoted || attached.hasItems() || pendingReferences.size) ChatFeed.remember(partsKey,draftParts);
     if (preview && window.ACH_PREVIEW.getActiveController() === preview) window.ACH_PREVIEW.setActiveController(null);
     stopStructuredChatView = null;
   };
@@ -899,22 +938,31 @@ function mountStructuredChat(view, gen, chat) {
     stopReceiving();
     posting = true;
     render();
-    if (action === 'send') { status.classList.remove('sr-only'); status.textContent = '전송 중'; }
+    if (action === 'send' || action === 'receipt') {
+      status.classList.remove('sr-only');
+      status.textContent = action === 'send' ? '전송 중' : '전송 상태 확인 중…';
+    }
     let errorText;
     try {
       const message=action==='send'||action==='queue';
       if (message) await progressView?.ready();
       const body={action,id,...settingsVersion(),...params};
       const next=action==='receipt'?await delivery.recover(params)
-        : message && delivery?await delivery.send(body,{draft,attachments,reference}):await structuredPost(body,cursor());
-      if (message || action==='receipt') inputHistory?.sent(draft, { preserveNewerDraft: true });
+        : message && delivery?await delivery.send(body,{draft,attachments,reference,draftParts}):await structuredPost(body,cursor());
+      if (message || action==='receipt') {
+        inputHistory?.sent(draft, { preserveNewerDraft: true });
+        const source = message ? draftParts : params.draftParts;
+        if (attachments.length) source.attached.discard(attachments);
+        if (reference && source.quote===reference) {
+          source.quote=null;
+          source.setQuote?.(null,false);
+        }
+      }
       if (gen !== viewGen) return;
-      if (action === 'stop') window.hubSakuga?.feedback?.(stop,'stop');
+      if (action === 'stop') window.hubStyleFx?.feedback?.(stop,'stop');
       applyUpdate(next);
       if (message || action==='receipt') {
         if (input.value.trim() === draft) ChatFeed.clearSent(input, host);
-        attached.discard(attachments);
-        if (reference && quoted === reference) setQuote(null);
         void refreshOverview();
       }
     } catch (error) {
@@ -937,8 +985,9 @@ function mountStructuredChat(view, gen, chat) {
     suggestComparison?.(input.value);
     const busy = working();
     const canQueue = chat.agent === 'local' && Number.isInteger(chat.toolSeq);
-    send.disabled = posting || (busy && !canQueue) || pendingReferences.size > 0
+    const disabled = posting || (busy && !canQueue) || pendingReferences.size > 0
       || attachmentLoading || attachmentFailed || (!input.value.trim() && !attachmentReady);
+    if (send.disabled !== disabled) send.disabled = disabled;
   }
   function render() {
     updateDraft();
@@ -1020,7 +1069,7 @@ function mountStructuredChat(view, gen, chat) {
         if (chat.partial !== shownPartial) {
           if (chat.partial.startsWith(shownPartial)) body.append(document.createTextNode(chat.partial.slice(shownPartial.length)));
           else body.textContent = chat.partial;
-          if (chat.partial) window.hubSakuga?.reply?.(body);
+          if (chat.partial) window.hubStyleFx?.reply?.(body);
         }
       }
       shownPartial = chat.partial;
@@ -1052,7 +1101,7 @@ function mountStructuredChat(view, gen, chat) {
       const label = [text, progress].filter(Boolean).join(' · ');
       if (status.textContent !== label) status.textContent = label;
       $('.typing-dots', partialNode).hidden = chat.status !== 'working' && chat.status !== 'stopping';
-      window.hubSakuga?.status(status.closest('.chat-working-pill'), chat.status !== 'working' ? null
+      window.hubStyleFx?.status(status.closest('.chat-working-pill'), chat.status !== 'working' ? null
         : chat.phase === 'tool' ? 'tool' : chat.phase === 'responding' || chat.partial ? 'streaming' : 'thinking');
       const tools = $('[data-live-tools]', partialNode);
       if (shownTools !== tools || tools.dataset.seq !== String(chat.toolSeq || 0)) {
@@ -1069,7 +1118,7 @@ function mountStructuredChat(view, gen, chat) {
       }
     }
     finish();
-    if (newAnswer) window.hubSakuga?.reply?.(host.querySelector(`[data-structured-row="${chat.messages.length-1}"] .msg-bubble`),true,chat.agent);
+    if (newAnswer) window.hubStyleFx?.reply?.(host.querySelector(`[data-structured-row="${chat.messages.length-1}"] .msg-bubble`),true,chat.agent);
   }
   function renderControls() {
     const showLive = working();
@@ -1082,7 +1131,7 @@ function mountStructuredChat(view, gen, chat) {
     const text = (chat.agent === 'local' && chat.status === 'failed' ? chat.error || structuredStatus.failed : '') ||
       chat.error || (showLive && localPhaseLabels[chat.phase]) || structuredStatus[chat.status] || '';
     const items = chat.queue || [];
-    const queueKey = JSON.stringify([showLive, posting, items.map(item => [item.id, item.text])]);
+    const queueKey = JSON.stringify([showLive, posting, items.map(item => [item.id, item.text.slice(0, 180)])]);
     if (queueSignature !== queueKey) {
       queueSignature = queueKey;
       queuePanel.hidden = !items.length;
@@ -1157,7 +1206,9 @@ function mountStructuredChat(view, gen, chat) {
       return referenceId ? `Hub 세션 ${referenceId} 기록 참조` : quotePath(file.path);
     }), promptText].filter(Boolean)
       .join(chat.agent === 'local' ? '\n' : ' ');
-    void request(chat.agent === 'local' && Number.isInteger(chat.toolSeq) && (working() || chat.queue?.length) ? 'queue' : 'send', { text, revision: chat.revision, ...(images.length ? { imagePaths: images.map(file => file.path) } : {}),
+    const queued = chat.agent === 'local' && Number.isInteger(chat.toolSeq) && (working() || chat.queue?.length);
+    window.hubMotion?.icon?.(send, queued ? 'queued' : 'send');
+    void request(queued ? 'queue' : 'send', { text, revision: chat.revision, ...(images.length ? { imagePaths: images.map(file => file.path) } : {}),
       ...(reference && chat.messageReferences ? { quote: { index: reference.index, id: reference.id, text: reference.text } } : {}),
       ...(effort?.value ? { effort: effort.value } : {}) }, draft, files, reference);
   };
@@ -1272,7 +1323,7 @@ function mountStructuredChat(view, gen, chat) {
   }), () => form.requestSubmit(), {showButton:false, hubOnly:true}) : null;
   input.oninput = updateDraft;
   const inputHistory = window.bindPromptHistory?.(input, id, {
-    onChange: updateDraft,
+    onChange: updateDraft, lifetime: lifetime.signal,
     getHistory: () => chat.messages.filter(message => message.role === 'user' && !message.origin && message.text)
       .slice(-100).reverse().map(message => message.text),
   });
@@ -1352,7 +1403,8 @@ function mountStructuredChat(view, gen, chat) {
     };
     $('.chat-conn-bar', view).append(runButton);
   }
-  render();
+  if (draftParts.quote) setQuote(draftParts.quote,false);
+  attached.mount($('[data-structured-files]',view),showAttachments);
   if(delivery?.check())reconnect();
   else void listen();
 }

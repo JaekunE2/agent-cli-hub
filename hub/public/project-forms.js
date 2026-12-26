@@ -277,11 +277,19 @@ function projectForm(p) {
 
   const execution = typeof bindProjectExecution === 'function' && (state.features?.projectExecutionV3 || p?.execution);
   const dialog = projectDialog(p ? '작업 설계 수정' : '프로젝트 만들기',
-    (p ? '' : '<p class="ums">바로 만들면 카드 없이 시작합니다. 작업 초안을 만들면 생성 전에 카드를 검토할 수 있습니다.</p>') +
+    (p ? '' : '<p class="ums" data-create-help>바로 만들면 카드 없이 시작합니다. 작업 초안을 만들면 생성 전에 카드를 검토할 수 있습니다.</p>') +
     field('프로젝트 이름', 'name', 120, p?.name) + folderFieldHTML +
     `<label>목표·완료 기준<textarea name="goal" maxlength="6000" rows="3" placeholder="새 프로젝트 목표 또는 기존 프로젝트에 추가·수정할 기능과 완료 기준을 적어주세요" ${p ? 'autofocus' : 'required'}>${esc(p?.goal || '')}</textarea></label>` +
-    `<details class="pj-review-target pj-project-options"><summary>실행 설정 <span class="ums" data-pj-summary></span></summary><div class="pj-review-target-fields">` +
-    projectAgentField('Project 기본 CLI', p?.agent || 'codex') + projectAccountField + projectModelEffortFields +
+    `<details class="pj-review-target"><summary>공유 결정 · 연결 프로젝트</summary>
+      <label>설계와 작업에 전달할 결정 사항<textarea name="decisions" rows="3" maxlength="3000" placeholder="공통 규약, 제외 범위, 검증 기준 등">${esc(p?.decisions||'')}</textarea></label>
+      ${state.features?.projectWikiV2 ? `<label class="row"><input type="checkbox" name="useWiki"${p?.useWiki?' checked':''}><span>프로젝트 위키 자동 참고</span></label>
+      <small class="ums">설계와 작업을 실행할 때 관련 문서 최대 3개의 발췌문을 선택한 CLI 또는 API에 전달합니다.</small>` : ''}
+      <small class="ums">연결한 저장소의 진행 상황을 함께 봅니다. 각 프로젝트에서 따로 승인하고 실행합니다.</small>
+      ${(state.projects||[]).filter(x=>x.id!==p?.id).map(x=>`<label class="row"><input type="checkbox" name="linkedProjects" value="${esc(x.id)}"${p?.linkedProjects?.includes(x.id)?' checked':''}><span>${esc(x.name)}</span></label>`).join('')}
+    </details>` +
+    `<label class="row"><input type="checkbox" name="planFirst"${p?.planFirst ? ' checked' : ''}><span>CLI 계획 기능 사용 · 실행 전 계획 승인 요청</span></label>` +
+    `<details class="pj-review-target pj-project-options"><summary>CLI · 계정 · 실행 설정 <span class="ums" data-pj-summary></span></summary><div class="pj-review-target-fields">` +
+    projectAgentField('Project 기본 CLI', p?.agent || 'codex') + projectAccountField + projectModelMode(p?.autoModel) +
     (execution ? `<details class="pj-review-target" data-project-execution>
       <summary>설계·새 카드·충돌 해결 실행기 지정</summary>
       <p class="ums">기존 카드는 유지합니다. 충돌 해결에 API를 쓰면 충돌 구간을 전송합니다. 해결하지 못하면 확인을 요청합니다.</p>
@@ -311,13 +319,19 @@ function projectForm(p) {
         model: String(f.get('model') || '').trim(),
         effort: String(f.get('effort') || ''),
         autoCloseDoneTerms: f.get('autoCloseDoneTerms') === 'on',
+        ...(state.features?.projectWikiV2 && {useWiki:f.has('useWiki')}),
+        planFirst: f.has('planFirst'),
+        ...(state.features?.projectAutoModel && {autoModel:f.has('autoModel')}),
+        decisions:f.get('decisions')||'', linkedProjects:f.getAll('linkedProjects'),
         nativeChecks: f.get('nativeChecks') === 'on',
         ...(execution && { execution: readProjectExecution(dialog), earlyChecks: f.get('earlyChecks') === 'on' }),
       };
+      if ((draft.planFirst || draft.decisions || draft.linkedProjects.length) && state.features?.projectExecutionV3 && !state.features?.projectPlanApproval)
+        throw new Error('계획 승인과 공유 결정을 저장하려면 업데이트한 허브 서버가 필요합니다.');
       if (p) keepProjectSettings(draft);
       const key = JSON.stringify(draft);
       if (!p) {
-        if (button?.value === 'generate') {
+        if (button?.value === 'generate' || (draft.planFirst && (!generated || key!==planKey))) {
           createPlanChanged = false;
           const tasks = await previewProjectPlan(dialog, draft, true, p?.maxConcurrent);
           if (createPlanChanged) {
@@ -326,6 +340,7 @@ function projectForm(p) {
           }
           generated = tasks;
           planKey = key;
+          updateCreation();
           dialog.querySelector('[data-plan-preview] strong').focus();
           return false;
         }
@@ -343,12 +358,26 @@ function projectForm(p) {
       return saveProject({ ...p, ...draft, tasks }, generated ? 'flow' : undefined);
     }, '', p ? '저장' : '프로젝트 만들기');
 
+  function updateCreation() {
+    const review=dialog.querySelector('[name=planFirst]').checked;
+    const primary=dialog.querySelector('.dlg-foot .primary');
+    const generate=dialog.querySelector('button[value=generate]');
+    primary.textContent=generated?'계획으로 만들기':review?'계획 미리보기':'프로젝트 만들기';
+    generate.hidden=review&&!generated;
+    generate.textContent=generated?'초안 다시 만들기':'작업 초안 만들기';
+    dialog.querySelector('[data-create-help]').textContent=generated
+      ? '작업 '+generated.length+'개를 확인하세요. 만들면 계획이 저장됩니다.'
+      : review?'계획을 먼저 검토합니다. 작업은 승인 후에만 실행됩니다.'
+        :'바로 만들면 카드 없이 시작합니다. 작업 초안을 만들면 생성 전에 카드를 검토할 수 있습니다.';
+  }
   if (!p) {
-    const clearCreatePlan = () => {
+    updateCreation();
+    const clearCreatePlan = event => {
       createPlanChanged = true;
-      if (!generated) return;
+      if (!generated && event.target.name!=='planFirst') return;
+      if(generated) dialog.querySelector('[data-plan-preview]').replaceChildren();
       generated = null;
-      dialog.querySelector('[data-plan-preview]').replaceChildren();
+      updateCreation();
     };
     dialog.addEventListener('input', clearCreatePlan);
     dialog.addEventListener('change', clearCreatePlan);
@@ -491,6 +520,7 @@ function projectForm(p) {
   scheduleInspect();
   bindProjectAccounts(dialog, p?.account, null, p?.model || '', p?.effort || '', { readDefaults: !p });
   if (execution) bindProjectExecution(dialog, p);
+  bindProjectModelMode(dialog);
   const advanced = dialog.querySelector('.pj-project-options');
   advanced.addEventListener('invalid', () => { advanced.open = true; }, true);
   bindProjectSummary(dialog, null, advanced.querySelector('[data-pj-summary]'));
@@ -539,7 +569,7 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '', impro
     ${quick ? '' : goalHTML}
     ${projectTaskSizeField(reviewDraft?.taskSize)}
     ${projectAgentField(withApi ? '설계에 사용할 실행기' : '설계에 사용할 CLI', agent, undefined, withApi)}
-    <div data-plan-cli>${projectAccountField}${projectModelEffortFields}</div>${withApi ? projectApiFields : ''}`;
+    <div data-plan-cli>${projectAccountField}${projectModelMode(reviewDraft?.autoModel ?? (!planner && p.autoModel))}</div>${withApi ? projectApiFields : ''}`;
   const dialog = projectDialog(quick ? '프로젝트 개선 시작' : improvement ? '개선 요청 나누기' : '후속 작업 · 버전업 설계', `
     <p class="ums">${esc(p.name)}${quick ? '' : ` · ${esc(initialVersion?.workspace || p.cwd)}`}</p>
     ${quick ? `${goalHTML}<p id="pj-improve-keys" class="ums">필요한 작업과 순서를 제안합니다. Enter 전송 · Shift+Enter 줄바꿈</p>
@@ -565,6 +595,7 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '', impro
     if (goal.length > 6000) throw new Error('전체 요청은 6,000자까지 보낼 수 있습니다. 요청을 줄여주세요.');
     const selectedAgent = f.get('agent');
     const draft = { projectId: p.id, name: p.name, cwd: p.cwd, goal, agent: selectedAgent,
+      autoModel: f.has('autoModel'),
       taskSize: f.get('taskSize'),
       account: f.get('account') === 'inherit' ? p.account || '' : f.get('account'),
       model: String(f.get('model') || ''), effort: String(f.get('effort') || ''), ...(mode === 'existing' ? { projectVersion: existingVersion } : {}),
@@ -615,7 +646,7 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '', impro
         return false;
       }
     }
-    const r = await api('/api/projects');
+    const r = await api(projectBoardUrl(p.id));
     if (r.error) throw new Error(r.error);
     const latest = r.projects?.find((x) => x.id === p.id);
     if (!latest || latest.cwd !== draft.cwd || JSON.stringify(p.execution) !== JSON.stringify(latest.execution)) {
@@ -746,6 +777,7 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '', impro
   const initial = planner || reviewDraft || (agent === p.agent && p);
   bindProjectAccounts(dialog, initial?.account || '', p, initial?.model || '', initial?.effort || '',
     { ignoreAgent: withApi ? projectApiMode : undefined });
+  bindProjectModelMode(dialog);
   if (withApi) bindProjectApiFields(dialog, dialog.querySelector('[name=agent]'), dialog.querySelector('[data-plan-cli]'), planner);
   if (improvement) {
     const goal = dialog.querySelector('[name=goal]');
@@ -1102,11 +1134,12 @@ function projectDesign(p) {
   };
 
   const assigned = p.execution?.card || p;
-  const defCfg = [projectApiName(assigned.agent || 'codex'), assigned.model || '', assigned.effort ? `추론 ${assigned.effort}` : ''].filter(Boolean).join(' · ');
+  const defCfg = [projectApiName(assigned.agent || 'codex'), assigned.autoModel ? '모델·추론 자동' : assigned.model || '', !assigned.autoModel && assigned.effort ? `추론 ${assigned.effort}` : ''].filter(Boolean).join(' · ');
   const goal = (p.scope?.version?.goal ?? p.goal) || '작업 설계에서 목표와 완료 기준을 입력하세요.';
   const goalPreviewTxt = cleanTaskPreview(goal) || goal;
   host.innerHTML = `<div class="pj-design-wrap">
     <button type="button" class="ghost btn-sm" id="projectBackBoard">← 칸반 보드</button>
+    ${state.features?.projectWiki ? '<button type="button" class="ghost btn-sm" id="projectDesignWiki">프로젝트 위키</button>' : ''}
     <section class="pj-objective">
       <div class="pj-objective-body">
         <span class="pj-objective-lbl">목표 · 완료 기준 <span class="badge tag" style="margin-left:6px;text-transform:none;letter-spacing:0">${esc(defCfg)}</span></span>
@@ -1118,6 +1151,7 @@ function projectDesign(p) {
       ${topTasks.length ? topTasks.map((t, idx) => rowHTML(t, t.stage === 'done' ? '✓' : String(idx + 1), false)).join('') : '<div class="empty" style="padding:28px 16px;text-align:center">상단 ＋ 작업 버튼으로 첫 작업을 추가하세요.</div>'}
     </section>
   </div>`;
+  if ($('#projectDesignWiki')) $('#projectDesignWiki').onclick = () => openProjectWiki(p);
   $('#projectBackBoard').onclick = () => openProject(p.id,'board',p.scope.number);
   $('#projectEdit').onclick = () => editProjectScope(p);
   $('#projectGoalPreview').onclick = () => showProjectGoal(goal);
@@ -1164,10 +1198,10 @@ function projectDesign(p) {
 
 function projectChangeSummary(dialog, project) {
   const changed = new Set();
-  const settings = ['agent','account','model','effort','execution','taskSize','mcpFallbackAgent',
+  const settings = ['agent','account','model','effort','autoModel','useWiki','execution','taskSize','mcpFallbackAgent',
     'earlyChecks','nativeChecks','autoCloseDoneTerms'];
   const labels = {name:'이름',cwd:'작업 폴더',goal:'목표·완료 기준',agent:'기본 CLI',account:'계정',model:'모델',
-    effort:'추론',execution:'단계별 실행 설정',taskSize:'작업 크기',mcpFallbackAgent:'MCP 대체',
+    effort:'추론',autoModel:'모델 자동 조절',useWiki:'프로젝트 위키 참고',execution:'단계별 실행 설정',taskSize:'작업 크기',mcpFallbackAgent:'MCP 대체',
     earlyChecks:'조기 검증',nativeChecks:'하위 에이전트',autoCloseDoneTerms:'터미널 자동 닫기'};
   const track = e => {
     const field = e.target;
@@ -1190,7 +1224,7 @@ function projectChangeSummary(dialog, project) {
   dialog.addEventListener('change', track);
   return draft => {
     for (const key of settings) {
-      if (changed.has(key) || (changed.has('agent') && ['account','model','effort'].includes(key))) continue;
+      if (changed.has(key) || (changed.has('agent') && ['account','model','effort','autoModel'].includes(key))) continue;
       if (key in project) draft[key]=project[key];
       else delete draft[key];
     }

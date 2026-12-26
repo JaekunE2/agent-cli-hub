@@ -51,15 +51,20 @@ test('ring center and colors distinguish weekly balance from a 5-hour limit', ()
   assert.match(short,/uring-fill codex"[^>]+r="43"/);
   assert.match(short,/uring-fill bad inner/);
   assert.match(short,/47%<\/strong>\s*<small>주간 남음/);
-  assert.match(short,/5h 0% · 소진/);
+  assert.match(short,/5시간 0% · 소진/);
   assert.doesNotMatch(short,/uring-item tight/);
   const weekly = gauge(100,15);
   assert.match(weekly,/uring-fill bad"/);
   assert.match(weekly,/uring-fill codex inner/);
   assert.match(weekly,/0%<\/strong>\s*<small>주간 남음/);
-  assert.match(weekly,/5h 85%/);
+  assert.match(weekly,/5시간 85%/);
   assert.match(gauge(null,80),/20%<\/strong>\s*<small>5시간 남음/);
-  assert.doesNotMatch(gauge(5,null),/5h|inner/);
+  assert.doesNotMatch(gauge(5,null),/5시간|inner/);
+
+  const en = vm.createContext({window:{},esc:String});
+  vm.runInContext(translateJs(source),en);
+  assert.match(en.usageRingGaugeHTML({outerUsed:53,innerUsed:100}),/5h 0% · exhausted/);
+  assert.match(en.usageRingGaugeHTML({outerUsed:100,innerUsed:15}),/5h 85%/);
 });
 
 test('account cards show each available limit in the main view in both languages', () => {

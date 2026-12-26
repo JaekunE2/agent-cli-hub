@@ -185,6 +185,10 @@ cd hub
 npm test
 ```
 
+From `hub`, run `npm run check:sources` to check the syntax of tracked and new product sources. This requires Git, Node.js, Python 3 and PowerShell. With Playwright Chromium installed, run `node tests/product-assets-browser.cjs` to check stylesheets and scripts and styles embedded in HTML. Run `npm run test:apps` for AI Relay and Muse Dots with Chrome and both apps' locked dependencies installed.
+
+[Hub CI](.github/workflows/ci.yml) checks sources, Hub, apps and desktop on pushes and pull requests targeting `dev_side` or `main`. It also schedules a default-branch run on Sundays at 20:17 UTC. To reproduce the desktop check, run `cargo check --locked --manifest-path desktop/Cargo.toml --tests` from the repository root.
+
 `start.bat` installs the `agent-cli-hub` skill and guidance blocks, launches the Hub (`http://127.0.0.1:7777`), AI Usage server (`http://127.0.0.1:4777`), and Windows System Tray monitor (`tray.ps1`) without console windows.
 - Autostart at logon: `powershell -ExecutionPolicy Bypass -File install-autostart.ps1` (undo: `uninstall-autostart.ps1`)
 - Stop all services: `stop.bat`

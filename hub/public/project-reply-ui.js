@@ -62,6 +62,7 @@ function projectReplyHTML() {
       </div>
     </form>
     <div class="ums" role="status" data-card-reply-status></div>
+    <button type="button" class="btn-sm" data-reply-switch hidden>새 담당자 대화 열기</button>
     <div data-card-queued></div>
   </section>`;
 }
@@ -80,6 +81,8 @@ function mountProjectReply(d, projectId, taskId, prepared) {
   const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   const waiting = $('[data-card-queued]', host);
   const target = $('[data-card-recipient]', host);
+  const switchTarget = $('[data-reply-switch]', host);
+  let replacement = null;
   const draftKey = () => 'ach.card-reply:' + JSON.stringify([projectId, taskId, view?.termId, view?.sessionId]);
   let lastAttempt;
   const remember = () => {
@@ -109,11 +112,11 @@ function mountProjectReply(d, projectId, taskId, prepared) {
       waiting.innerHTML = items.map((r,i) =>
         `<div class="row"><span>${i+1}. ${esc(r.preview || '대기 중')}</span><button type="button" class="btn-sm" data-cancel-reply="${esc(r.requestId)}" aria-label="${esc('대기 답장 취소')} ${i+1}">대기 답장 취소</button></div>`).join('');
     }
-    for (const button of waiting.querySelectorAll('button')) button.disabled = posting;
+    for (const button of waiting.querySelectorAll('button')) if (button.disabled !== (posting || !!replacement)) button.disabled = posting || !!replacement;
   }
   waiting.onclick = async event => {
     const requestId = event.target.closest('[data-cancel-reply]')?.dataset.cancelReply;
-    if (posting || !requestId) return;
+    if (posting || replacement || !requestId) return;
     posting = true;
     revision++;
     error = '';
@@ -200,7 +203,7 @@ function mountProjectReply(d, projectId, taskId, prepared) {
         row.append(document.createElement('small'), document.createElement('div'), details);
       }
       const request = reply.requestId && view.receipts.find(r => r.requestId === reply.requestId);
-      row.firstChild.hidden = !request?.preview;
+      if (row.firstChild.hidden !== !request?.preview) row.firstChild.hidden = !request?.preview;
       setText(row.firstChild, request?.preview || '');
       setText(row.children[1], text);
       next.set(key, row);
@@ -211,19 +214,38 @@ function mountProjectReply(d, projectId, taskId, prepared) {
     }
     answerRows = next;
   }
+  const deferReply = () => view?.canDefer && (['working','busy'].includes(view.status)
+    || view.receipts.some(row=>['queued','submitting'].includes(row.state)));
+  input.addEventListener('keydown',event=>{
+    if (event.key!=='Enter' || event.isComposing || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    const button=deferReply() ? after : now;
+    if (!button.disabled) form.requestSubmit(button);
+  });
   function paint() {
-    now.disabled = posting || !view?.canSend;
-    after.disabled = posting || !view?.canDefer;
+    const locked = posting || !!replacement;
+    if (switchTarget.hidden !== !replacement) switchTarget.hidden = !replacement;
+    if (now.disabled !== (locked || !view?.canSend)) now.disabled = locked || !view?.canSend;
+    if (after.disabled !== (locked || !view?.canDefer)) after.disabled = locked || !view?.canDefer;
     if (view) {
       paintAnswers();
       paintWaiting();
       const preferred = !!view.canSend && !$('#subChatSend',d)?.classList.contains('primary');
-      now.classList.toggle('primary', preferred);
+      const defer=deferReply();
+      now.classList.toggle('primary', preferred && !defer);
+      after.classList.toggle('primary', !!defer);
+      const placeholder = defer ? '추가 요청 · Ctrl+Enter로 작업 후 전달' : '추가 요청 · Ctrl+Enter로 전달';
+      if (input.placeholder !== placeholder) input.placeholder = placeholder;
       const resume = $('[data-start-task]',d);
       if (resume && !resume.hasAttribute('data-open-task-api') && $('[data-drw-stage="doing"].on',d)) resume.classList.toggle('primary', !preferred);
-      form.hidden = !view.canSend && !view.canDefer && !input.value;
+      const hide = !view.canSend && !view.canDefer && !input.value;
+      if (form.hidden !== hide) form.hidden = hide;
       const dest = view.termId ? `#${view.termId}` : view.sessionId?.slice(-8);
       setText(target, form.hidden ? '' : ['받는 사람', view.agent && projectApiName(view.agent), dest].filter(Boolean).join(' · '));
+    }
+    if (replacement) {
+      const next = replacement.termId ? '#' + replacement.termId : replacement.sessionId?.slice(-8);
+      return setText(status, '담당 세션 변경' + (next ? ' · ' + next : '') + ' · 기존 초안을 보관하고 전송을 멈췄습니다.');
     }
     const answered = receipt?.requestId && view?.answers?.some(r => r.requestId === receipt.requestId);
     const label = {
@@ -236,15 +258,24 @@ function mountProjectReply(d, projectId, taskId, prepared) {
     setText(status, [...new Set([run, posting ? '접수 요청 중…' : state,
       !posting && !error && receipt?.error].filter(Boolean))].join(' · '));
   }
+  let syncAgain = false, closed = false;
+  const visible = () => !closed && host.isConnected && !document.hidden;
   async function sync() {
-    if (!host.isConnected || posting || loading) return;
     clearTimeout(timer);
+    if (!visible() || posting) return;
+    if (loading) { syncAgain = true; return; }
     loading = true;
     const readRevision = revision;
     try {
       const result = await api(`${route}?${query}`, { requireOk: true });
-      if (!host.isConnected || posting || revision !== readRevision || !matches(result)) return;
+      if (!visible() || posting || revision !== readRevision || !matches(result)) return;
       const changed = !view || view.termId !== result.termId || view.sessionId !== result.sessionId;
+      if (changed && view && (replacement || input.value || lastAttempt || document.activeElement === input)) {
+        replacement = result;
+        paint();
+        return;
+      }
+      replacement = null;
       if (changed) { receipt = null; error = ''; }
       view = result;
       result.receipts ||= [];
@@ -269,21 +300,45 @@ function mountProjectReply(d, projectId, taskId, prepared) {
       receipt = current || (settled ? receipt : result.receipts.at(-1));
       paint();
     } catch (failure) {
-      if (!view) setText(answer, failure.message);
+      if (visible() && !view) setText(answer, failure.message);
     } finally {
       loading = false;
-      if (host.isConnected) timer = setTimeout(sync, 1800);
+      if (syncAgain) { syncAgain = false; void sync(); }
+      else if (visible() && !posting) timer = setTimeout(sync, 1800);
     }
   }
+  switchTarget.onclick = () => {
+    if (!replacement || posting) return;
+    remember();
+    revision++;
+    view = replacement;
+    view.receipts ||= [];
+    replacement = receipt = null;
+    error = '';
+    restore();
+    paint();
+    void sync();
+  };
+  document.addEventListener('visibilitychange', sync);
+  window.addEventListener('online', sync);
+  d.addEventListener('close', () => {
+    closed = true;
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', sync);
+    window.removeEventListener('online', sync);
+  }, { once: true });
   host.onProjectReply = event => {
     if (matches(event) && (!view || (event.termId === view.termId && (!view.sessionId || event.sessionId === view.sessionId)))) void sync();
   };
   form.onsubmit = async event => {
     event.preventDefault();
-    const mode = event.submitter?.value || 'now';
+    const mode = event.submitter?.value || (deferReply() ? 'after' : 'now');
     const text = input.value.trim();
-    if (posting || !text || !(mode === 'after' ? view?.canDefer : view?.canSend)) return;
+    if (posting || replacement || !text || !(mode === 'after' ? view?.canDefer : view?.canSend)) return;
+    const targetView=view, attempt=lastAttempt;
     if (lastAttempt && !await confirmHubMessage('이전 답장 접수 여부를 확인할 수 없습니다. 중복 전달될 수 있습니다. 계속할까요?')) return;
+    if (posting || replacement || !host.isConnected || attempt!==lastAttempt || targetView.termId!==view.termId
+      || targetView.sessionId!==view.sessionId || text!==input.value.trim()) return;
     const requestId = lastAttempt?.text === text ? lastAttempt.requestId : newTaskId();
     lastAttempt = { requestId, text };
     remember();

@@ -35,19 +35,13 @@ async function readAppend(file, saved, onEvent) {
   const cursor = saved?.birth === stat.birthtimeMs && saved.offset <= stat.size
     ? saved : { birth: stat.birthtimeMs, offset: 0, session: path.basename(file) };
   if (cursor.offset === stat.size) return cursor;
-  let pending = Buffer.alloc(0);
+  const feed = require('./jsonl-lines')(line => {
+    const result = tokenEvent(line.toString('utf8'), cursor);
+    cursor.offset += line.length + 1;
+    if (result) onEvent(result, cursor);
+  });
   const stream = fs.createReadStream(file, { start: cursor.offset, end: stat.size - 1 });
-  for await (const bytes of stream) {
-    const data = pending.length ? Buffer.concat([pending, bytes]) : bytes;
-    let start = 0;
-    for (let end = data.indexOf(10); end >= 0; end = data.indexOf(10, start)) {
-      const result = tokenEvent(data.toString('utf8', start, end), cursor);
-      cursor.offset += end - start + 1;
-      if (result) onEvent(result, cursor);
-      start = end + 1;
-    }
-    pending = data.subarray(start);
-  }
+  for await (const bytes of stream) feed(bytes);
   return cursor;
 }
 

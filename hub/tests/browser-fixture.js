@@ -6,6 +6,7 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
   const root = path.resolve(__dirname, '..');
   const assets = {
     '/': path.join(root, 'public/index.html'),
+    '/wiki-purify.js': path.join(root, 'node_modules/dompurify/dist/purify.es.mjs'),
     '/xterm.js': require.resolve('@xterm/xterm'),
     '/addon-fit.js': require.resolve('@xterm/addon-fit'),
     '/xterm.css': require.resolve('@xterm/xterm/css/xterm.css'),
@@ -37,7 +38,7 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
       let body = ''; for await (const chunk of req) body += chunk;
       const { kind, resume } = JSON.parse(body);
       if (kind !== 'agy' || resume !== sessions[0].sessionId) return json({ error: 'Expected the selected AGY conversation' });
-      const t = { ...terms[0], id: String(terms.length + 1) };
+      const t = { ...terms[0], id: String(terms.length + 1), startedAt: Date.now() };
       terms.push(t);
       return json(t);
     }
@@ -87,6 +88,11 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
         targetInfo: { exists: true, isExistingProject: true, fileCount: 12, markers: ['Git', 'Node.js'], isInternal: false },
       });
     }
+    if (url.pathname === '/api/projects/lifecycle' && req.method === 'POST') {
+      let body = ''; for await (const chunk of req) body += chunk;
+      const {id,revision,action}=JSON.parse(body);
+      return json({project:store.lifecycle(id,revision,action)});
+    }
     if (url.pathname === '/api/projects') {
       if (req.method === 'GET') return json({ projects: store.list().map((pr) => ({ ...pr, tokens: store.tokenSummary(pr.id), subChats: store.allSubChats(pr.id) })), defaultCwd: 'D:\\demo\\projects' });
       let body = ''; for await (const chunk of req) body += chunk;
@@ -107,7 +113,7 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
     };
     if (url.pathname.startsWith('/api/')) return json(responses[url.pathname] || {});
     const file = assets[url.pathname] || path.join(root, 'public', url.pathname.startsWith('/fonts/') ? 'fonts' : '', path.basename(url.pathname));
-    const mime = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+    const mime = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
     res.setHeader('content-type', mime[path.extname(file)] || 'text/html');
     if (language === 'en' && file.startsWith(path.join(root, 'public')) && fs.existsSync(file)) {
       const i18n = require('../i18n');

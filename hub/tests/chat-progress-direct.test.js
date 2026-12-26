@@ -22,6 +22,8 @@ test('direct @Codex and @AGY consume assistant events only and never mix concurr
     step_update:{step_type:type,text_delta:type==='tool'?agy.replace('25','40'):agy}});
   for(const type of ['command_execution','agent_message']) stream(b.codex,{type:'item.completed',
     item:{type,text:type==='agent_message'?codex:codex.replace('70','30')}});
+  stream(b.codex,{type:'item.completed',item:{type:'command_execution',command:'node --test confidential.js',exit_code:0}});
+  assert.deepEqual(p.view(key).recent[0].activity.checks,[{failed:false}]);
   assert.deepEqual(p.view(key).recent.map(r=>r.percent),[70,25]);
   stream(a.agy,{event:'result',result:{response:agy+'AGY 응답'}});
   assert.equal(a.finish(''),'AGY 응답');

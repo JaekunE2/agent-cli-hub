@@ -1,5 +1,42 @@
 'use strict';
 
+// Estimate only when recent comparable tasks and an unblocked schedule exist.
+function projectFinishEstimate(p, now=Date.now()) {
+  const start=t=>t.timeline?.find(e=>e.phase==='writing')?.at;
+  const samples=new Map(), ends=new Map();
+  const remaining=p.tasks.filter(t=>t.stage!=='done');
+  if(!remaining.length || remaining.some(t=>t.launchBlock || t.reviewPaused ||
+    t.reviewStatus==='awaiting-input' || t.parentId || t.dispatchWait ||
+    (t.stage==='planned' && (!p.autopilot && !t.leaderTurnId || t.autoExclude)))) return;
+  for(const t of p.tasks) {
+    if(t.stage!=='done')continue;
+    ends.set(t.id,now);
+    const last=t.timeline?.at(-1);
+    const duration=last?.at-start(t);
+    if(last?.phase!=='done'||!(duration>0)||t.timeline.some(e=>['paused','awaiting-input'].includes(e.phase)))continue;
+    if(!samples.has(t.kind))samples.set(t.kind,[]);
+    samples.get(t.kind).push(duration);
+  }
+  const slots=Array(Math.min(remaining.length,Math.max(1,p.maxConcurrent||2))).fill(now);
+  remaining.sort((a,b)=>Number(a.stage==='planned')-Number(b.stage==='planned'));
+  while(remaining.length){
+    const deps=t=>t.prerequisites || t.after || [];
+    const index=remaining.findIndex(t=>deps(t).every(id=>ends.has(id)));
+    if(index<0)return;
+    const [t]=remaining.splice(index,1);
+    const times=samples.get(t.kind);
+    if(!times || times.length<3)return;
+    times.sort((a,b)=>a-b);
+    const ms=times[Math.floor(times.length/2)];
+    slots.sort((a,b)=>a-b);
+    const at=t.stage==='planned' ? Math.max(slots[0],...deps(t).map(id=>ends.get(id))) : start(t);
+    if(!at || at+ms<=now)return;
+    slots[0]=at+ms;
+    ends.set(t.id,slots[0]);
+  }
+  return Math.ceil(Math.max(...slots)/60000)*60000;
+}
+
 function projectCheckTimes(task, now) {
   const current = (task.earlyReview || []).filter(g => g.startedAt && (g.finishedAt || !task.reviewPaused))
     .map(g => ({ at: g.startedAt, end: g.finishedAt || now }));

@@ -1,0 +1,51 @@
+'use strict';
+const assert=require('node:assert/strict');
+const fixture=require('./direct-poll-fixture.cjs');
+require('./sidechat-fixture.cjs')(async({p,feed,jobs,cancels})=>{
+  const {id,history,live,read,job,jobs:active,close}=fixture('term:2');
+  const term={id:'2',agent:'codex',exited:null,status:'idle',startedAt:1000};
+  try{
+    await p.route('**/api/overview*',r=>r.fulfill({json:{terms:[term],live:[],consoles:[]}}));
+    const route=async r=>{
+      const url=new URL(r.request().url());
+      await r.fulfill({json:await read(url.searchParams,url.pathname)});
+    };
+    await p.route('**/api/transcript/direct-calls?*',route);
+    await p.route('**/api/transcript?*',route);
+    await p.reload();
+    const body=feed.locator('[data-direct-body]');
+    const cards=feed.locator('.msg-direct-a');
+    await body.filter({hasText:'시작'}).waitFor();
+    const step=async text=>{job.reply+=text;await feed.evaluate(el=>el._triggerPoll())};
+    await step(' 터미널');
+    await body.filter({hasText:'터미널'}).waitFor();
+    const field=p.locator('[data-chat-prompt]:visible').first();
+    await field.fill('@agy 미리 호출');
+    const review=p.locator('[data-main-review]');
+    await review.waitFor();
+    if(await review.isChecked())await review.uncheck();
+    await field.press('Enter');
+    await body.filter({hasText:'시작 side0'}).waitFor();
+    const local=jobs[0];
+    active.set(local.id,{...job,id:local.id,reply:'시작 side0'});
+    history.save('term:2',{...live,id:local.payload.callId,jobId:local.id,termId:'2'});
+    term.sessionId=id;
+    await p.evaluate(()=>refreshOverview());
+    await feed.locator('[data-gi="119"]').waitFor({state:'attached'});
+    local.delta(' 연결');
+    await body.filter({hasText:'연결'}).waitFor();
+    job.status='done';
+    await step(' 원격 완료');
+    await cards.filter({hasText:'원격 완료'}).waitFor();
+    const busy=()=>p.evaluate(id=>isDirectCallRunning(id,'2'),id);
+    assert.ok(await busy());
+    local.finish('직접 완료');
+    await cards.filter({hasText:'직접 완료'}).waitFor();
+    assert.equal(await cards.count(),2);
+    assert.equal(await busy(),false);
+    assert.equal(await body.count(),0);
+    assert.equal(jobs.length,1);
+    assert.deepEqual(cancels,[]);
+    console.log('PASS live terminal binds without duplicate answers or stale running jobs');
+  }finally{close()}
+},390).catch(e=>{console.error(e);process.exitCode=1});

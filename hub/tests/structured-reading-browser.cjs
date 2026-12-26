@@ -59,6 +59,10 @@ async function check(browser, width, agent) {
     await page.locator('.chat-conn-bar').getByText(/새 응답 1/).click();
     assert.ok(await scroll.evaluate(el => ChatFeed.atEnd(el)));
     await scroll.evaluate(el => { el.scrollTop -= 112; });
+    if (width <= 760) {
+      // Tap while the mobile entrance transform still offsets the first unread reply.
+      await page.addStyleTag({ content: '[data-structured-row="241"] { animation-play-state: paused !important; }' });
+    }
     chat.messages.push({role:'assistant',text:'묶음 첫 답변'},
       {role:'assistant',text:'긴 답변\n'.repeat(80)}, {role:'assistant',text:'묶음 끝 답변'});
     chat.revision++;
@@ -66,6 +70,7 @@ async function check(browser, width, agent) {
     await page.locator('.chat-conn-bar').getByText(/새 응답 3/).click();
     const first = page.locator('[data-structured-row="241"]');
     assert.equal(await first.evaluate(el => el === document.activeElement), true);
+    await first.evaluate(el => el.getAnimations().filter(a => a.animationName === 'hub-msg-mobile-in').forEach(a => a.finish()));
     assert.ok(await first.evaluate(el => Math.abs(el.getBoundingClientRect().top -
       el.closest('.chat-scroll').getBoundingClientRect().top - 12) < 2));
     await page.locator('.chat-shell .chat-conn-bar .scroll-bottom-btn').click();

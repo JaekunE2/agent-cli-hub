@@ -30,7 +30,7 @@ async function dragArea(page, overlay, fraction) {
 }
 
 (async () => {
-  const browser = await chromium.launch({channel: 'chrome', headless: true});
+  const browser = await chromium.launch({args:['--disable-gpu']});
   try {
     const page = await browser.newPage({viewport: {width: 1100, height: 900}});
     page.setDefaultTimeout(6000);
@@ -55,7 +55,7 @@ async function dragArea(page, overlay, fraction) {
     await page.goto(base);
     await page.evaluate(() => {
       window.$ = (selector, root = document) => root.querySelector(selector);
-      window.state = {sel: {kind: 'term', id: '31'}, terms: [{id: '31', agent: 'claude', exited: null}]};
+      window.state = {sel: {kind: 'term', id: '31'}, terms: [{id: '31', startedAt:3100, agent: 'claude', exited: null}]};
       window.ICO = {};
       window.esc = value => String(value);
       window.fmtSize = () => '1 KB';
@@ -119,6 +119,8 @@ async function dragArea(page, overlay, fraction) {
       assert.equal(await editor.inputValue(), second);
       const firstRequest = await page.evaluate(() => window.requests.at(-1));
       assert.equal(firstRequest.endpoint, '/api/term/send');
+      assert.equal(firstRequest.expectedStartedAt,3100);
+      assert.equal(firstRequest.clearDraft,false);
       assert.match(firstRequest.text, /#1\n[\s\S]*Region one/);
       assert.doesNotMatch(firstRequest.text, /#2\n|Region two|#headline/);
       if (kind === 'image') {
@@ -137,19 +139,19 @@ async function dragArea(page, overlay, fraction) {
     }
     assert.equal(await page.evaluate(() => window.requests.length), 6);
     await page.evaluate(() => {
-      const original = { id: '12', sessionId: 'session-a', title: '세션 A', exited: null, agent: 'codex' };
+      const original = { id: '12', startedAt:1200, sessionId: 'session-a', title: '세션 A', exited: null, agent: 'codex' };
       state.terms.push(original);
       window.termLabel = t => t.title || t.id;
       window.recentSession = () => ({agent:'codex', title:'세션 A'});
       window.resolveTermSessionId = t => t.sessionId;
       window.refreshOverview = async () => {};
       window.requests = [];
-      const row = {id:'test', comment:'버튼', kind:'html', state:'ready', targetTerm:'12', targetSid:'session-a', message:'수정', region:{selector:'#target'}};
+      const row = {id:'test', comment:'버튼', kind:'html', state:'ready', targetTerm:'12', targetStartedAt:1200, targetSid:'session-a', message:'수정', region:{selector:'#target'}};
       window.api = async (url, options) => {
         if (!options?.body) return { items:[row] };
         window.requests.push({url, body:options.body});
         if (url === '/api/term/new') {
-          const resumed = {...original, id:'13', exited:null};
+          const resumed = {...original, id:'13', startedAt:1300, exited:null};
           state.terms.push(resumed);
           return resumed;
         }

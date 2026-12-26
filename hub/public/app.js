@@ -1,12 +1,19 @@
 // ---------- Routing, Search, Command Palette & Boot ----------
 // ---------- views ----------
+const sessionKinds = ['term','recent','structured','gemini','console'];
+let openingHistory;
 function stopView() {
+  openingHistory?.abort();
+  sessionRefresh.reset();
   homeObserver?.disconnect();
+  $('#view #scr')?._consoleReads?.abort();
+  for (const host of document.querySelectorAll('#view [data-cw-host]')) host._disposeEditor?.();
   for (const host of document.querySelectorAll('#view .chat-comp-host')) host._disposeComposerUI?.();
   for (const feed of document.querySelectorAll('#view, #view .chat-scroll')) {
     clearTimeout(feed._railHideTimer);
     cancelAnimationFrame(feed._railFrame);
     feed._saveChatPosition?.();
+    feed._stopChatReads?.();
   }
   window.ACH_DOCK?.disposeWindows?.();
   if (typeof chatPollTimer !== 'undefined') clearTimeout(chatPollTimer);
@@ -17,11 +24,8 @@ function stopView() {
   if (window.closeMoreMenu) closeMoreMenu();
   viewGen++;
   clearTimeout(viewTimer);
-  if (xws) { xws.close(); xws = null; }
-  if (xterm) { xterm.dispose(); xterm = null; }
-  for (const m of [...minis]) unmountMini(m);
-  if (miniObserver) { miniObserver.disconnect(); miniObserver = null; }
-  minis = [];
+  disposeTerminalView?.();
+  stopMiniPreviews();
   for (const fr of document.querySelectorAll('#view iframe')) {
     try { fr.src = 'about:blank'; } catch {}
     try { fr.remove(); } catch {}
@@ -55,6 +59,16 @@ function saveRecentTab(tab) {
   try { localStorage.setItem('ach-recent-tab', tab); } catch {}
 }
 
+function saveLastSelection(sel) {
+  const payload = { sel, tab: state.tab };
+  if (sel.kind === 'term') payload.termStartedAt = state.terms.find(t => String(t.id) === String(sel.id))?.startedAt;
+  if (sel.kind === 'console' && !sel.session) {
+    const item = state.consoles.find(c => String(c.id) === String(sel.id));
+    if (item) payload.sel = {...sel,session:sessionOfConsole(item)?.sessionId};
+  }
+  try { localStorage.setItem('ach-last-sel', JSON.stringify(payload)); } catch {}
+}
+
 function select(sel, tab, persistTab = false) {
   if (sel.kind === 'hub-issue') return openCHBookActivity('local');
   if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('gemini-')) sel = { ...sel, kind: 'gemini' };
@@ -73,16 +87,22 @@ function select(sel, tab, persistTab = false) {
   const pageChanged = booted && (state.sel.kind !== sel.kind || state.sel.id !== sel.id ||
     state.sel.version !== sel.version || (sel.kind === 'apps' && $('#ast')) || (tab && state.tab !== tab));
   if (sel.kind !== state.sel.kind || String(sel.id) !== String(state.sel.id)) closeWorkspacePanel();
-  const sessionKinds = ['term','recent','structured','gemini','console'];
   const sessionView = sessionKinds.includes(sel.kind);
+  if (sessionView) document.getElementById('hubSplash')?.remove();
   const switching = sel.kind === state.sel.kind && sel.id === state.sel.id;
   const sessionChange = sessionView && !switching && sessionKinds.includes(state.sel.kind);
+  const switchAt = sessionChange && sel.kind === 'term' && !document.hidden ? performance.now() : 0;
   const previousTab = state.tab;
   const slide = tabGlide.current;
   stopViewMotion();
   const depart = !sessionChange && !slide && pageChanged && sessionView && viewMotionEnabled()
-    ? window.hubSakuga?.depart?.($('#view .chat-scroll')) : null;
+    ? window.hubStyleFx?.depart?.($('#view .chat-scroll')) : null;
   stopView();
+  const entry = select.chatSwitch = switchAt ? { gen: viewGen, at: switchAt, id: sel.id, peak: 0 } : null;
+  // Include the first toolbar frame even if the transcript arrives much later.
+  if (entry) requestAnimationFrame(() => {
+    if (entry.gen === viewGen && !document.hidden) entry.peak = performance.now() - entry.at;
+  });
   if (leaving) setTimeout(() => {
     if (state.sel.kind === 'term' && String(state.sel.id) === String(leaving.id)) return;
     api('/api/term/discard-unused', { method: 'POST', body: { id: leaving.id } })
@@ -93,6 +113,9 @@ function select(sel, tab, persistTab = false) {
     state.unreadTerms.delete(String(sel.id));
     markTermSeen(state.terms.find((x) => String(x.id) === String(sel.id)) || { id: sel.id });
     updateDocTitle();
+  } else if (sel.kind === 'recent') {
+    const term = state.terms.find(t=>t.sessionId===sel.id && t.exited===null);
+    if (term) markTermSeen(term);
   }
   if (persistTab && tab) {
     if (sel.kind === 'term' || sel.kind === 'console') {
@@ -109,13 +132,22 @@ function select(sel, tab, persistTab = false) {
   } else {
     state.tab = tab || 'dock';
   }
-  if (booted && sel.kind !== 'search') {
-    const payload = { sel, tab: state.tab };
-    try { localStorage.setItem('ach-last-sel', JSON.stringify(payload)); } catch {}
+  if (sel.kind !== 'search') {
+    saveLastSelection(sel);
     try {
       const version = sel.kind === 'projects' && sel.version ? `:${sel.version}` : '';
       const h = sel.id ? `#${sel.kind}:${sel.id}:${state.tab}${version}` : `#${sel.kind}`;
-      if (location.hash !== h) history.replaceState(null, '', h);
+      const launch = /^[tc]:\d+$/.test(qs.get('open')) || (!booted && qs.has('open'));
+      if (location.hash !== h || launch) {
+        let target = h;
+        // A launch link must not override the newly selected session on reload.
+        if (launch || (sessionView && location.hash && qs.has('open'))) {
+          qs.delete('open');
+          qs.delete('tab');
+          target = location.pathname + (qs.toString() ? '?' + qs : '') + h;
+        }
+        history.replaceState(null, '', target);
+      }
     } catch {}
   }
   pendingSidePaint = document.hidden || !hubSidebarVisible();
@@ -178,6 +210,7 @@ const tabGlide = (() => {
     const move = last = current = {dir: Math.sign(to.left-from.left)};
     setTimeout(() => { if (current === move) current = null; }, 0);
     clicks.set(event, move);
+    if (isMatrix()) return window.hubAscii?.glide(tab, from);
     const startTime = performance.now();
     const duration = hubVfx.level() === 'subtle' ? 170 : 235;
     requestAnimationFrame(function place() {
@@ -263,6 +296,8 @@ window.hubMotion.enterView = function (host, dir = 1, switching = false, slide =
       scroll._startEntry = release;
       signal.addEventListener('abort', release, {once:true});
     }
+  } else if (!slide && isMatrix()) {
+    window.hubAscii?.chatInk(targets[0],dir);
   } else if (!slide) {
     const r = targets[0].getBoundingClientRect();
     const x = r.left;
@@ -287,7 +322,22 @@ window.hubMotion.enterView = function (host, dir = 1, switching = false, slide =
     (host.closest('dialog[open]') || doc.body).append(edge);
   }
   signal.onabort = () => { edge?.remove(); animations.forEach(anim => anim.cancel()); };
-  for (const event of ['pointerdown','beforeinput','keydown']) {
+  // Cancelling a translation on pointerdown can move the button out from under
+  // pointerup. Hold this frame until the click has a stable target.
+  doc.addEventListener('pointerdown', e => {
+    if (!targets.some(el => el.contains(e.target))) return stopViewMotion();
+    for (const el of targets) el._startEntry?.();
+    for (const anim of animations) {
+      const time = anim.currentTime;
+      anim.pause();
+      if (time != null) anim.currentTime = time;
+    }
+    doc.addEventListener('pointerup', () => {
+      for (const anim of animations) anim.play();
+    }, {capture:true, once:true, signal});
+    doc.defaultView.addEventListener('blur', stopViewMotion, {once:true, signal});
+  }, {capture:true, signal});
+  for (const event of ['pointercancel','beforeinput','keydown']) {
     doc.addEventListener(event, stopViewMotion, {capture:true, signal});
   }
   animations[0].onfinish = animations[0].oncancel = () => { if (!signal.aborted) stopViewMotion(); };
@@ -329,6 +379,8 @@ function setBar(html) {
   unmountSubagents?.();
   window.ACH_TOOL_STREAM?.destroyAll();
   const bar = $('#bar');
+  // Keep the existing menu and alert controls in the same flex row as the session title.
+  const mobileTop = document.querySelector('.mtop');
   bar.innerHTML = html || '';
   const heading = $('h2', bar);
   if (heading) {
@@ -336,6 +388,9 @@ function setBar(html) {
     heading.setAttribute('aria-level', '1');
   }
   if (state.sel?.returnCard && html && typeof bindCardReturn === 'function') bindCardReturn($('#bar'),state.sel.returnCard);
+  const head = $('.session-head', bar);
+  if (head && mobileTop) head.prepend(mobileTop);
+  else if (mobileTop && !mobileTop.isConnected) $('#backdrop').before(mobileTop);
 }
 
 
@@ -352,7 +407,7 @@ let lastSearchCounts;
 function viewSearch() {
   const gen = viewGen;
   const S = state.search;
-  setBar(`<h2 style="flex:none">${ICO.search} 전체 검색</h2><input id="sq" class="btn-sm search-query" aria-label="전체 대화 검색어" type="search" value="${esc(S.q)}" placeholder="검색어 (공백 = AND)"><button class="primary btn-sm" id="sGo">검색</button>`);
+  setBar(`<h2 style="flex:none">${ICO.search} 전체 검색</h2><input id="sq" class="btn-sm search-query" aria-label="전체 대화 검색어" type="search" value="${esc(S.q)}" placeholder="${matchMedia('(max-width:420px)').matches ? '검색어 입력' : '검색어 (공백 = AND)'}" title="공백으로 구분한 단어를 모두 검색합니다"><button class="primary btn-sm" id="sGo">검색</button>`);
   const advanced = Number(!!S.cwd) + Number(!!S.auto) + Number(!!S.code) + Number(!!S.regex) + Number(!!S.days) + Number(S.role !== 'all') + Number(!S.screens);
   const filterBar = `<div class="subtoolbar search-tools">
     <details class="search-extra" ${S.details ? 'open' : ''}><summary>검색 조건 <span>${advanced || ''}</span></summary>
@@ -374,7 +429,7 @@ function viewSearch() {
       <button type="button" class="btn-sm" id="searchContext" ${S.q ? '' : 'hidden'} aria-pressed="${!!S.context}">문맥 더 보기</button>
     <button type="button" class="ghost btn-sm" id="resetSearch">필터 해제</button>
   </div>`;
-  $('#view').innerHTML = `${filterBar}<div id="searchBody" class="results">${S.q ? '검색 중…' : '<div class="empty" style="padding:12px 0">검색 예시 · 빌드 오류</div>'}</div>`;
+  $('#view').innerHTML = `${filterBar}<div id="searchBody" class="results">${S.q ? '검색 중…' : `<div class="empty search-start" style="padding:12px 0">${window.hubAscii?.emblem?.('search') || ''}검색 예시 · 빌드 오류</div>`}</div>`;
   $('#sRole').value = S.role;
   $('#sDays').value = S.days || '';
   const go = () => {
@@ -681,18 +736,19 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
   const wrap = document.createElement('div');
   wrap.className = 'cmdk-backdrop';
   wrap.innerHTML = `<div class="cmdk-box" role="dialog" aria-modal="true" aria-label="${fileOnly ? '파일 검색' : '빠른 이동 및 검색'}">
-    <div class="cmdk-top">${ICO.search}<button class="btn-sm" data-cmdk-mode type="button" aria-label="파일 검색 모드 해제" hidden>파일 ×</button><input id="cmdkIn" type="search" role="combobox" aria-expanded="true" aria-controls="cmdkList" aria-autocomplete="list" aria-label="${fileOnly ? '파일 검색' : '빠른 이동 및 검색'}" placeholder="${fileOnly ? '파일 이름 검색…' : '터미널 · 프로젝트 · 전체 대화 검색'}" autocomplete="off"><span class="snav-kbd">Esc</span></div>
+    <div class="cmdk-top">${ICO.search}<button class="btn-sm" data-cmdk-mode type="button" aria-label="파일 검색 모드 해제" hidden>파일 ×</button><input id="cmdkIn" type="search" role="combobox" aria-expanded="true" aria-controls="cmdkList" aria-autocomplete="list" aria-label="${fileOnly ? '파일 검색' : '빠른 이동 및 검색'}" placeholder="${fileOnly ? '파일 이름 검색…' : matchMedia('(max-width:460px)').matches ? '빠른 이동 및 검색' : '터미널 · 프로젝트 · 전체 대화 검색'}" autocomplete="off"><button class="ghost btn-sm cmdk-close" type="button" aria-label="검색 닫기" aria-keyshortcuts="Escape"><span class="snav-kbd">Esc</span>${ICO.close}</button></div>
     ${fileOnly && workspaces.length ? `<label class="cmdk-workspace"><span>작업 폴더</span><select data-file-workspace>${workspaces.map(cwd => `<option value="${esc(cwd)}">${esc(cwd)}</option>`).join('')}</select></label>` : ''}
     <div class="cmdk-list" id="cmdkList" role="listbox"></div>
     <div class="cmdk-foot"><span>↑↓ 이동</span><span data-cmdk-hint aria-live="polite"></span></div>
   </div>`;
   document.body.appendChild(wrap);
-  window.hubSakuga?.palette(wrap.firstElementChild);
+  window.hubStyleFx?.palette(wrap.firstElementChild);
   const inp = $('#cmdkIn', wrap), listEl = $('#cmdkList', wrap);
   inp.value = typeof initialQuery === 'string' ? initialQuery : '';
   let items = [], idx = 0;
   let fileHits = [], fileError = '', fileEngine = '', fileRequest = null, fileMode = false;
   const chip = $('[data-cmdk-mode]',wrap);
+  const dismiss = $('.cmdk-close',wrap);
   const placeholder = inp.placeholder;
   chip.onclick = () => { fileMode = false; inp.oninput(); inp.focus(); };
   const workspace = $('[data-file-workspace]', wrap);
@@ -830,7 +886,12 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.folder, title: '보관된 대화', sub: '보관함 열기 · 복원', keys: 'archive 보관함 아카이브', run: () => openArchivedSessions() },
       { icon: ICO.search, title: '워크스페이스 코드 검색', sub: '프로젝트 전체 파일 텍스트 · 정규식 검색 (Ctrl+Shift+F)', keys: 'code search grep find 코드 검색 찾기', run: () => window.HUB_CODE?.open({ mode: 'search' }) },
       { icon: ICO.monitor, title: '단축키 & 레이아웃 프리셋', sub: '코딩 · 리뷰 · 터미널 집중 프리셋 (?)', keys: 'shortcuts presets layout 단축키 프리셋 레이아웃', run: () => window.HUB_OPS?.openShortcutsModal() },
-      { icon: ICO.sun, title: '테마 전환 (시스템 · 라이트 · 다크)', sub: '화면 밝기 변경', keys: 'theme dark light 테마 다크 라이트', run: () => cycleTheme() },
+      { icon: ICO.sun, title: '테마 전환', sub: '다음 색상 테마로 변경', keys: 'theme 테마', run: () => cycleTheme() },
+      ...(q ? HUB_THEME_ORDER.map(id => ({
+        icon:HUB_THEMES[id].icon(), title:HUB_THEMES[id].label+' 테마', sub:'색상 테마 적용',
+        keys:'theme '+id+(id==='matrix'?' ASCII 아스키 매트릭스':''),
+        run:()=>applyTheme(id,{user:true})
+      })) : []),
     ].filter((a) => hit(a.title, a.sub, a.keys));
     pushGrp('빠른 이동 · 작업', actions);
 
@@ -869,29 +930,30 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
 
   const runIdx = (i) => { const it = items[i]; if (!it) return; close(); it.run(); };
   const onKey = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') { e.preventDefault(); close(); return; }
     if (e.key === 'Tab') {
-      const fields = [chip,inp,workspace].filter(field => field && !field.hidden);
+      const fields = [chip,inp,dismiss,workspace].filter(field => field && !field.hidden);
       e.preventDefault();
       fields[(fields.indexOf(e.target) + (e.shiftKey ? -1 : 1) + fields.length) % fields.length].focus();
       return;
     }
-    if (e.target === workspace || e.target === chip || e.isComposing || e.keyCode === 229) return;
+    if (e.target === workspace || e.target === chip || e.target === dismiss) return;
     if (e.key === 'Backspace' && !inp.value && fileMode && !fileOnly) { e.preventDefault(); chip.click(); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!items.length) return;
-      const old = window.hubSakuga?.enabled() && listEl.querySelector('.cmdk-item.on')?.getBoundingClientRect();
+      const old = window.hubStyleFx?.enabled() && listEl.querySelector('.cmdk-item.on')?.getBoundingClientRect();
       idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       render();
-      if (old) window.hubSakuga.glide?.(listEl.querySelector('.cmdk-item.on'), old);
+      if (old) window.hubStyleFx.glide?.(listEl.querySelector('.cmdk-item.on'), old);
       return;
     }
     if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); runIdx(idx); }
   };
   document.addEventListener('keydown', onKey, true);
   wrap.onclick = (e) => {
-    if (e.target === wrap) return close();
+    if (e.target === wrap || dismiss.contains(e.target)) return close();
     const b = e.target.closest('[data-ci]');
     if (b) runIdx(Number(b.dataset.ci));
   };
@@ -907,7 +969,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     inp.placeholder = fileMode ? '파일 이름 검색…' : placeholder;
     fileError = fileMode ? '파일을 찾는 중…' : '';
     render();
-    if (!fileMode && inp.value) window.hubSakuga?.reveal?.(listEl,'.cmdk-item',0,130);
+    if (!fileMode && inp.value) window.hubStyleFx?.reveal?.(listEl,'.cmdk-item',0,130);
     if (!fileMode) return;
     const cwd = searchCwd();
     if (!cwd) { fileError = '작업 폴더가 있는 세션을 선택하세요.'; render(); return; }
@@ -925,7 +987,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
         fileError = e.message;
       }
       render();
-      window.hubSakuga?.reveal?.(listEl,'.cmdk-item');
+      window.hubStyleFx?.reveal?.(listEl,'.cmdk-item');
     }, 180);
   };
   if (workspace) workspace.onchange = () => { inp.oninput(); inp.focus(); };
@@ -1144,7 +1206,33 @@ function refreshVisibleFeed(name) {
   pendingFeeds.delete(name);
   if (name === 'research') return refreshResearch();
   if (name === 'recent') return refreshRecent();
-  return refreshGpu().then(() => window.HUB_UX?.syncGpuChip?.());
+  return refreshGpu().then(result => {
+    if (result === false) return false;
+    window.HUB_UX?.syncGpuChip?.();
+  });
+}
+// A change notification may arrive after the server took a snapshot.
+// Share one trailing read per feed, including reads started by navigation.
+const feedChanges = new Map();
+function refreshChangedFeed(name) {
+  const reads = name === 'recent' && recentScan ? [recentScan.task] : [];
+  for (const [key, task] of hubReads) {
+    if (key.replace(/^strict /, '').split('?')[0] === '/api/' + name) reads.push(task);
+  }
+  const queued = feedChanges.get(name);
+  if (reads.length && queued && reads.every(task => queued.reads.includes(task))) return queued.next;
+  const refresh = () => {
+    feedChanges.delete(name);
+    if (name !== 'overview') return refreshVisibleFeed(name);
+    if (!document.hidden || (desktopInvoke && state.notifyEnabled)) return refreshOverview();
+  };
+  if (!reads.length) return refresh();
+  const entry = {reads};
+  feedChanges.set(name, entry);
+  entry.next = Promise.allSettled(reads).then(() => {
+    if (feedChanges.get(name) === entry) return refresh();
+  });
+  return entry.next;
 }
 function resumeVisibleFeeds() {
   if (document.hidden) return;
@@ -1154,12 +1242,33 @@ function resumeVisibleFeeds() {
   }
   for (const name of pendingFeeds) void refreshVisibleFeed(name);
 }
+// A phone wake can emit visibility, online and a stream handoff together.
+// Only coalesce these lifecycle reads. Input, output and manual refresh stay immediate.
+let pendingWake;
+function wakeVisibleView(feeds=false, ready=false) {
+  if (document.hidden) return;
+  const wake=pendingWake ??= {chat:$('.chat-scroll')};
+  wake.feeds ||= feeds;
+  wake.at=performance.now();
+  function flush(){
+    pendingWake=null;
+    if(document.hidden)return;
+    if(wake.feeds){
+      for (const name of ['overview','gpu','recent']) void refreshChangedFeed(name);
+    }
+    if(wake.chat?.isConnected)wake.chat._triggerPoll?.(wake.at);
+  }
+  if(ready){
+    clearTimeout(wake.timer);
+    flush();
+  }else wake.timer ??= setTimeout(flush,120);
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  refreshOverview();
-  for (const name of ['gpu','recent','research']) void refreshVisibleFeed(name);
-  $('.chat-scroll')?._triggerPoll?.();
+  wakeVisibleView(true);
+  void refreshVisibleFeed('research');
 });
+window.addEventListener('online',()=>wakeVisibleView(!!state.hubDown));
 
 // ---------- new terminal drawer ----------
 function sessionAccountAlias(label) {
@@ -1279,7 +1388,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       </div>
       <label id="nLocalCwdRow" style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">작업 폴더
         <div class="fp-input-row">
-          <input id="nCwd" list="cwdl" style="width:100%;font-weight:400;color:var(--text)" value="${esc(projectCwd || cwds[0] || '')}" placeholder="비우면 홈 폴더">
+          <input id="nCwd" list="cwdl" style="width:100%;font-weight:400;color:var(--text)" value="${esc(projectCwd || '')}" placeholder="비우면 홈 폴더">
           <button type="button" class="btn-sm" id="nPickDir" title="호스트 컴퓨터 경로 탐색기 열기">${ICO.folder || ''} 폴더 선택</button>
         </div>
         <datalist id="cwdl">${cwds.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
@@ -1289,7 +1398,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}</div>
       </details>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nSkip" checked> YOLO 모드 자동 승인 (Claude · Codex · Antigravity)</label>
-      <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nWorktree"> 격리 Git worktree로 시작 <span class="ums">(별도 브랜치 · 파일 충돌 방지)</span></label>
+      <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nWorktree"> 격리 Git worktree로 시작 <span class="ums">(현재 커밋 기준 · 미커밋 변경 제외)</span></label>
       <span id="nWorktreeTip" role="status" class="ums" hidden></span>
       ${groupName ? '' : '<label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nAdmin"> 관리자 권한으로 실행 (Windows UAC · 외부 콘솔 창)</label>'}
     </div>
@@ -1313,6 +1422,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   section.parentElement.prepend(section);
   const kindOf = () => $('input[name=k]:checked', d).value;
   const supportsME = (k) => k === 'claude' || k === 'codex' || k === 'agy';
+  const account = $('#nAccount',d);
   const nMeCtl = typeof createCliModelEffortController === 'function'
     ? createCliModelEffortController({
       modelPick: d.querySelector('[name=modelPick]'),
@@ -1322,6 +1432,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       initialKind: supportsME(resolvedKind) ? resolvedKind : 'claude',
       useSavedDefaults: true,
       persistDefaults: true,
+      getAccount: () => account.value,
+      onOptionsLoaded: () => explain(),
     })
     : null;
   const isRemoteCli = (k) => k === 'claude' || k === 'codex';
@@ -1350,7 +1462,6 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   summary.className = 'nt-summary';
   summary.innerHTML = '<summary></summary><p>자동 승인 시 CLI가 파일 수정과 명령 실행을 개별 확인 없이 진행할 수 있습니다. 관리자 실행은 Windows 권한을 높여 별도 창을 엽니다.</p>';
   $('.drw-foot',d).prepend(summary);
-  const account = $('#nAccount',d);
   const accountChoices = new Map();
   let accountSequence = 0;
   let accountKind = '', localCtl, launching = false;
@@ -1378,6 +1489,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const cwd = (remote ? remoteCwdIn : $('#nCwd',d)).value.trim();
     const admin = $('#nAdmin',d)?.checked;
     const worktree = $('#nWorktree',d)?.checked;
+    $('#nExt',d).hidden = !!worktree;
     suggestWorktree(remote || admin || worktree || $('#nWorktree',d).closest('label').hidden ? '' : cwd, worktree);
     const automatic = $('#nSkip',d).checked;
     const route = remote ? remoteHostSel.selectedOptions[0].text : k==='local' ? $('[data-local-server]',d).selectedOptions[0]?.text : '이 PC';
@@ -1412,7 +1524,13 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (saved && [...account.options].some(o=>o.value===saved)) account.value = saved;
     explain();
   };
-  account.onchange = () => accountChoices.set(kindOf(),account.value);
+  account.onchange = () => {
+    const kind = kindOf();
+    accountChoices.set(kind, account.value);
+    if (!nMeCtl) return;
+    const pref = readSavedAccountPref(account.value, kind);
+    nMeCtl.setCli(kind, pref.model, pref.effort);
+  };
   if (showLocalLlm) localCtl = bindNewLocalSession(d,explain);
   d.addEventListener('change',explain);
   d.addEventListener('input',explain);
@@ -1540,7 +1658,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (extBtn) extBtn.style.display = isRes || isGemini || isLocal || groupName || ownedShell || isRemote || structured ? 'none' : '';
     const wtBox = $('#nWorktree', d);
     if (wtBox) {
-      wtBox.closest('label').hidden = isRes || isGemini || isLocal || isRemote || structured;
+      wtBox.closest('label').hidden = isRes || isGemini || isLocal || isRemote || structured || !!$('#nAdmin', d)?.checked;
       if (wtBox.closest('label').hidden) wtBox.checked = false;
     }
     const adminBox = $('#nAdmin', d);
@@ -1855,9 +1973,9 @@ function bindPreferenceGroups(view, focus) {
   const input = $('.settings-find input', view);
   const basics = $('.settings-basics', view);
   const info = {
-    sgTheme: [null, '화면 밝기 theme light dark'],
-    sgStyle: [null, '스타일 VFX 라이트 다크 블랙'],
-    sgNavEffect: [null, '탭 버튼 모양 만화적 표현 사선 윤곽 사이드바 채팅 전송 파도 화면 전환 이동 애니메이션'],
+    sgTheme: [null, '화면 밝기 theme light dark 라이트 다크 블랙 ASCII 아스키 매트릭스 Matrix'],
+    sgStyle: [null, '스타일 VFX Sakuga 사쿠가 숫자 비 배경 매트릭스'],
+    sgNavEffect: [null, '탭 버튼 모양 문자 효과 만화적 표현 사선 윤곽 사이드바 채팅 전송 파도 화면 전환 이동 애니메이션'],
     sgVfx: [null, '시각 특수효과 이펙트 임팩트 스피드라인 파티클 완료 오류'],
     sgAlertCue: [null, '중요 이벤트 알림음'],
     sgTopRightApp: [null, '우상단 고정 앱'],
@@ -1877,7 +1995,7 @@ function bindPreferenceGroups(view, focus) {
   const sections = $('.settings-groups', view);
   const categories = [
     ['화면과 효과', 'sgTheme', 'sgStyle', 'sgNavEffect', 'sgAppearance', 'sgMotion', 'sgVfx', 'fxTestBar'],
-    ['작업 환경', 'sgTopRightApp', 'sgTerminal', 'sgStaleDays', 'sgAlertCue', 'sgTokenBudget'],
+    ['작업 환경', 'sgTopRightApp', 'sgTerminal', 'sgStaleDays', 'sgDormantHours', 'sgAlertCue', 'sgTokenBudget'],
     ['AI와 자동화', 'sgDelegation', 'sgOperator', 'sgLocalLlm'],
     ['파일과 기록', 'sgMemory', 'sgEverything'],
     ['연결과 업데이트', 'sgRemote', 'sgCHBook', 'sgHubUpdate'],
@@ -2214,12 +2332,20 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-caption"><span class="muted" role="status" data-quick-status>웹 · 모바일 · PWA 자동 동기화</span></div>
         <section class="settings-group" aria-labelledby="sgTheme">
           <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 색상 테마</label></h2>
-          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option><option value="black">블랙 (OLED)</option></select>
+          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option><option value="matrix">매트릭스 (ASCII)</option><option value="black">블랙 (OLED)</option></select>
         </section>
         <section class="settings-group" aria-labelledby="sgStyle">
           <div><h2 id="sgStyle"><label for="hubStyle">${ICO.spark} 화면 스타일</label></h2>
-            <small class="muted">모든 색상 테마와 호환</small></div>
-          <select id="hubStyle"><option value="default">기본 (앰버 도트)</option><option value="sakuga">Sakuga VFX</option></select>
+            <small class="muted" id="hubStyleHelp">버튼과 화면 전환에 적용됩니다</small></div>
+          <select id="hubStyle" aria-describedby="hubStyleHelp"><option value="default">기본 (앰버 도트)</option><option value="sakuga">Sakuga VFX</option></select>
+          <span class="matrix-controls" hidden>
+            <select id="matrixRain" aria-describedby="hubStyleHelp" hidden>
+              <option value="auto">기본 속도</option><option value="soft">천천히</option><option value="still">정지</option><option value="off">숨기기</option>
+            </select>
+            <button type="button" id="matrixToggle" aria-controls="matrixRain">
+              <canvas id="matrixSample" width="124" height="56" aria-hidden="true"></canvas>
+            </button>
+          </span>
         </section>
         <section class="settings-group nav-effects" aria-labelledby="sgNavEffect">
           <h2 id="sgNavEffect"><label for="hubNavEffect">${ICO.layers} 만화적 표현</label></h2>
@@ -2453,9 +2579,15 @@ function viewAppearance({ focusSection = '' } = {}) {
   theme.onchange = () => applyTheme(theme.value, { user: true, el: theme });
   const style = $('#hubStyle', view);
   if (style) {
-    style.value = document.documentElement.dataset.style || 'default';
+    style.value = preferredStyle;
     style.onchange = () => applyStyle(style.value, { user: true, el: style });
   }
+  const rain = $('#matrixRain', view);
+  rain.onchange = () => applyMatrixRain(rain.value, true);
+  $('#matrixToggle', view).onclick = () => {
+    const resume = rain.value === 'still' || rain.value === 'off';
+    applyMatrixRain(resume ? matrixSpeed : 'still', true);
+  };
   updateNavEffectHelp();
   $('#hubNavEffect', view).onclick = () => {
     let resume = 'full';
@@ -2502,8 +2634,10 @@ function viewAppearance({ focusSection = '' } = {}) {
   }
   const topAppSel = $('#hubTopRightApp', view);
   if (topAppSel) {
-    const curTop = window.__hubGetTopRightApp?.() || 'chbook';
+    topAppSel.value = window.__hubGetTopRightApp();
     api('/api/apps').then((res) => {
+      if (!topAppSel.isConnected) return;
+      const curTop = window.__hubGetTopRightApp();
       const list = Array.isArray(res?.apps) ? res.apps : [];
       const seen = new Set(['chbook', 'none']);
       for (const a of list) {
@@ -2521,16 +2655,16 @@ function viewAppearance({ focusSection = '' } = {}) {
         topAppSel.appendChild(opt);
       }
       topAppSel.value = curTop;
-    }).catch(() => { topAppSel.value = curTop; });
-    topAppSel.value = curTop;
+    }).catch(() => {});
     topAppSel.onchange = () => applyTopRightApp(topAppSel.value, { user: true, el: topAppSel });
   }
   const fxBar = $('#fxTestBar', view);
   if (fxBar) {
     const demo = document.createElement('div');
     demo.className = 'sk-compose-demo';
-    demo.innerHTML = '<textarea rows="1" aria-label="입력 효과 시험" placeholder="여기에 입력해 보세요 · 실제로 전송되지 않아요"></textarea><button class="ghost" type="button">전송 연습</button>';
+    demo.innerHTML = '<textarea rows="1" aria-label="입력 효과 시험" placeholder="전송 없이 입력 연습"></textarea><button class="ghost" type="button">전송 연습</button>';
     fxBar.querySelector('.fx-pad').after(demo);
+    window.hubAscii?.samples(demo);
     const sample = demo.firstChild;
     demo.lastChild.onclick = () => {
       if (!sample.value.trim()) sample.value = '안녕하세요!';
@@ -2546,13 +2680,13 @@ function viewAppearance({ focusSection = '' } = {}) {
     const pad = $('.fx-pad', fxBar);
     let last = null, drew = false;
     pad.onpointerdown = e => {
-      if (e.button !== 0 || !e.isPrimary || !window.hubSakuga?.enabled()) return;
+      if (e.button !== 0 || !e.isPrimary || !window.hubStyleFx?.enabled()) return;
       drew = false;
       pad.setPointerCapture(e.pointerId);
       last = e;
     };
     pad.onpointermove = e => {
-      if (!last || !pad.hasPointerCapture(e.pointerId) || !window.hubSakuga?.enabled()) return;
+      if (!last || !pad.hasPointerCapture(e.pointerId) || !window.hubStyleFx?.enabled()) return;
       const rect = pad.getBoundingClientRect();
       if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
         pad.releasePointerCapture(e.pointerId);
@@ -2562,7 +2696,8 @@ function viewAppearance({ focusSection = '' } = {}) {
       if (Math.hypot(dx,dy) < 10 || e.timeStamp-last.timeStamp < 48) return;
       drew = true;
       const soft = hubVfx.level() === 'subtle';
-      SakugaFX.windRibbon(last.pageX,last.pageY,{
+      if (isMatrix()) window.hubAscii.trail(pad,e);
+      else SakugaFX.windRibbon(last.pageX,last.pageY,{
         ang:Math.atan2(dy,dx),len:soft ? 24 : 44,thick:soft ? 2 : 4,curl:.32,life:.28
       });
       last = e;
@@ -2570,7 +2705,7 @@ function viewAppearance({ focusSection = '' } = {}) {
     pad.onlostpointercapture = () => { last = null; };
     pad.onclick = e => {
       if (drew && e.detail) return;
-      if (window.hubSakuga?.enabled()) hubVfx.burstEl(pad,'send',e);
+      if (window.hubStyleFx?.enabled()) hubVfx.burstEl(pad,'send',e);
     };
     const samples = $('.sk-samples', fxBar);
     const picker = $('select', samples);
@@ -2579,7 +2714,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       toggle:'스위치', button:'기본 버튼', secondary:'보조 버튼', 'agent-status':'AI 작업 상태',
       composer:'메시지 작성', input:'입력창', checkbox:'체크박스', radio:'라디오 버튼',
       select:'선택 메뉴', slider:'슬라이더', segmented:'분할 선택', tabs:'탭', progress:'진행률',
-      command:'명령 팔레트', copy:'복사', dropzone:'드롭 영역', 'pull-refresh':'당겨서 새로고침',
+      command:'명령 팔레트', copy:'복사', dropzone:'드롭 영역', 'pull-refresh':'세션 새로고침',
       'swipe-deck':'카드 넘기기', accordion:'아코디언', dialog:'대화상자', popover:'팝오버',
       toast:'알림', 'notify-stack':'알림 모음', tooltip:'도움말', sortable:'드래그 정렬',
       'hold-button':'길게 누르기', stepper:'숫자 증감', dial:'다이얼', otp:'인증 번호 예제',
@@ -2661,7 +2796,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       'command': '빠른 이동 및 검색',
       'copy': '메시지·코드 복사',
       'dropzone': '파일 변환기 · 파일 선택과 드롭',
-      'pull-refresh': '모바일 당겨서 새로고침',
+      'pull-refresh': '모바일 세션 새로고침',
       'swipe-deck': '모바일 메시지 밀기',
       'accordion': '접이식 정보',
       'dialog': '대화상자와 서랍',
@@ -2757,6 +2892,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         window.playHubSplash?.(true);
         return;
       }
+      if (isMatrix() && btn.dataset.fxTest === 'send') return demo.lastChild.click();
       window.hubVfx?.notify?.(btn.dataset.fxTest, btn);
     });
   }
@@ -2770,7 +2906,7 @@ function viewAppearance({ focusSection = '' } = {}) {
     staleSel.value = savedDays;
     staleSel.onchange = () => {
       try { localStorage.setItem('ach-side-stale-days', staleSel.value); } catch {}
-      void api('/api/ui-prefs', { method: 'POST', body: { sideStaleDays: Number(staleSel.value) } }).catch(() => {});
+      pushUiPrefs({ sideStaleDays: Number(staleSel.value) });
       renderSide();
       toast(staleSel.value === '0' ? '장기 미사용 자동 분류를 껐습니다.' : `장기 미사용 기준을 ${staleSel.value}일로 변경했습니다.`);
     };
@@ -2782,7 +2918,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       const h = Math.min(24, Math.max(1, Math.floor(Number(dormantSel.value) || 1)));
       dormantSel.value = String(h);
       try { localStorage.setItem('ach-dormant-hours', String(h)); } catch {}
-      void api('/api/ui-prefs', { method: 'POST', body: { dormantHours: h } }).catch(() => {});
+      pushUiPrefs({ dormantHours: h });
       renderSide();
       toast(`유휴 세션 기준을 ${h}시간으로 변경했습니다.`);
     };
@@ -2797,7 +2933,7 @@ function viewAppearance({ focusSection = '' } = {}) {
     budgetSel.value = savedBudget;
     budgetSel.onchange = () => {
       try { localStorage.setItem('ach-daily-token-budget', budgetSel.value); } catch {}
-      void api('/api/ui-prefs', { method: 'POST', body: { dailyTokenBudget: Number(budgetSel.value) } }).catch(() => {});
+      pushUiPrefs({ dailyTokenBudget: Number(budgetSel.value) });
       toast(budgetSel.value === '0' ? '일일 토큰 예산 알림을 껐습니다.' : `일일 토큰 예산 기준을 ${Number(budgetSel.value).toLocaleString()} 토큰으로 저장했습니다.`);
     };
   }
@@ -3198,21 +3334,26 @@ function viewAppearance({ focusSection = '' } = {}) {
   };
 }
 
-// ---------- Unified 2-Axis Theme (System / Light / Dark / Black) x Style (Default / Sakuga VFX) + SFX ----------
+// Matrix owns its effects while active. Other themes share the saved visual style.
 const HUB_THEMES = {
   system: { label: '시스템 자동', short: '시스템', scheme: 'light dark', color: '#1f1f23', icon: () => ICO.monitor },
   light:  { label: '라이트', short: '라이트', scheme: 'light', color: '#f6f7f9', icon: () => ICO.sun },
   dark:   { label: '다크', short: '다크', scheme: 'dark', color: '#0c0e13', icon: () => ICO.moon },
+  matrix: { label: '매트릭스', short: '매트릭스', scheme: 'dark', color: '#010604', icon: () => ICO.terminal },
   black:  { label: '블랙 (OLED)', short: '블랙', scheme: 'dark', color: '#000000', icon: () => ICO.moon },
 };
-const HUB_THEME_ORDER = ['system', 'light', 'dark', 'black'];
+const HUB_THEME_ORDER = Object.keys(HUB_THEMES);
 const HUB_STYLES = {
   default: { label: '기본 (앰버 도트)', short: '기본' },
   sakuga:  { label: 'Sakuga VFX', short: 'Sakuga' },
 };
+let preferredStyle = 'default';
+let matrixSpeed = 'auto';
+const isMatrix = () => document.documentElement.dataset.theme === 'matrix';
 
 function resolveEffectiveTheme() {
   const t = document.documentElement.dataset.theme;
+  if (t === 'matrix') return 'dark';
   if (t === 'light' || t === 'dark' || t === 'black') return t;
   try {
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
@@ -3226,6 +3367,11 @@ function syncThemeColorMeta() {
   if (!metaTheme) return;
   const rawTheme = document.documentElement.dataset.theme || 'system';
   const style = document.documentElement.dataset.style || 'default';
+  window.hubRefreshTermTheme?.();
+  if (rawTheme === 'matrix') {
+    metaTheme.content = getComputedStyle(document.documentElement).getPropertyValue('--ax-bg').trim();
+    return;
+  }
   if (style === 'sakuga') {
     const eff = resolveEffectiveTheme();
     metaTheme.content = eff === 'black' ? '#000000' : (eff === 'light' ? '#fafafa' : '#0c0c0d');
@@ -3249,8 +3395,8 @@ const hubVfx = (() => {
   };
 
   function getProfileKey() {
-    const style = document.documentElement.dataset.style === 'sakuga' ? 'sakuga' : 'default';
-    return `${style}:${resolveEffectiveTheme()}`;
+    const style = document.documentElement.dataset.style || 'default';
+    return isMatrix() ? 'matrix' : `${style}:${resolveEffectiveTheme()}`;
   }
 
   function canRun() {
@@ -3274,6 +3420,7 @@ const hubVfx = (() => {
 
   function emit(x, y, kind = 'click', target, bounds) {
     if (!canRun()) return false;
+    if (isMatrix()) return window.hubAscii?.emit(x, y, kind, target) || false;
     const spec = PROFILES[getProfileKey()] || PROFILES['default:dark'];
     const subtle = _level === 'subtle';
     if (spec.mode === 'sakuga') {
@@ -3445,6 +3592,7 @@ const hubVfx = (() => {
     }
     // Large surfaces and text fields keep a stable baseline.
     if (!target.matches('button, a, input, summary, [role="button"], [role="tab"], .tab, .srow-open, .nav-item, .snav-item, .att-chip, .smart-chip, .slash-option, .ts-sub-item, .h-stat')) return;
+    if (target.id === 'btnMenu' || target.querySelector('svg[data-hub-icon]')) return;
     const accent = kind === 'send' || kind === 'switch';
     if (window.SakugaFX) {
       // Sample the library spring into WAAPI so native controls need no persistent frame loop.
@@ -3501,6 +3649,7 @@ const hubVfx = (() => {
 
   function burstEl(el, kind = 'switch', click) {
     if (!el || !el.getBoundingClientRect) return false;
+    if ((el.id === 'hubDoneBanner' || el.id === 'hubNetBar') && matchMedia('(max-width:760px)').matches) return false;
     const anchor = kind === 'switch' && el.matches('.smart-switch') ? el.querySelector('i') || el : el;
     const r = anchor.getBoundingClientRect();
     if (!r.width && !r.height) return false;
@@ -3533,6 +3682,7 @@ const hubVfx = (() => {
     reconnect: [12, 24, 12],
   };
   function haptic(kind = 'click') {
+    if (isMatrix() && !window.hubAscii?.enabled() && ['click','switch','send','tab'].includes(kind)) return false;
     if (_level === 'off' && _alertCue === 'off') return false;
     if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return false;
     try { return !!navigator.vibrate(HAPTIC_PATTERNS[kind] || 10); } catch { return false; }
@@ -3609,6 +3759,7 @@ const hubVfx = (() => {
     const cards = document.querySelectorAll('.chat-msg.assistant, .msg.assistant');
     const last = cards.length ? cards[cards.length - 1] : null;
     if (!last) return;
+    if (isMatrix()) return window.hubAscii?.reply(last.querySelector('.msg-bubble'));
     last.classList.remove('vfx-reply-sweep');
     void last.offsetWidth;
     last.classList.add('vfx-reply-sweep');
@@ -3630,7 +3781,7 @@ const hubVfx = (() => {
     alertCue: () => _alertCue,
     setAlertCue: (v) => { _alertCue = v === 'important' ? 'important' : 'off'; },
     profile: getProfileKey,
-    profiles: Object.keys(PROFILES),
+    profiles: [...Object.keys(PROFILES), 'matrix'],
     emit,
     burstEl,
     sweepLatestReply,
@@ -3643,47 +3794,174 @@ const hubVfx = (() => {
 window.hubVfx = hubVfx;
 
 // Cross-Device (Web / Mobile / PWA) Shared UI Preferences Sync
-let _uiPrefsSyncAt = 0;
+// Compare server revisions only with other server revisions. Devices have different clocks.
+let _uiPrefsSyncAt = 0, uiPrefsRead, uiPrefsWriting, pendingUiPrefs, deferredUiPrefs;
+// Older Hub processes can serve the new UI before their preference whitelist reloads.
+let sharedMatrix = false;
+let pendingMatrix = false;
+function setMatrixPending(pending) {
+  pendingMatrix = pending;
+  try {
+    if (pending) localStorage.setItem('ach-matrix-pending','1');
+    else localStorage.removeItem('ach-matrix-pending');
+    localStorage.removeItem('ach-ascii-pending');
+  } catch {}
+}
 let _prefsChan = null;
 try {
   if (typeof BroadcastChannel === 'function') {
     _prefsChan = new BroadcastChannel('ach-ui-prefs');
     _prefsChan.onmessage = (ev) => {
-      if (ev?.data && typeof ev.data === 'object') applyRemoteUiPrefs(ev.data);
+      if (ev?.data && typeof ev.data === 'object') applyRemoteUiPrefs(ev.data, true);
     };
   }
 } catch {}
 
 function pushUiPrefs(patch) {
   if (!patch || typeof patch !== 'object') return;
-  const stamped = { ...patch, updatedAt: Date.now() };
-  _uiPrefsSyncAt = stamped.updatedAt;
-  try { _prefsChan?.postMessage(stamped); } catch {}
-  if (typeof api === 'function') {
-    void api('/api/ui-prefs', { method: 'POST', body: patch }).catch(() => {});
-  }
+  uiPrefsRead = null;
+  try { _prefsChan?.postMessage(patch); } catch {}
+  pendingUiPrefs = { ...pendingUiPrefs, ...patch };
+  if (!uiPrefsWriting) flushUiPrefs();
 }
 
-function applyRemoteUiPrefs(prefs) {
+// Keep a slow relay from committing older choices over newer ones.
+function flushUiPrefs() {
+  const body = pendingUiPrefs;
+  pendingUiPrefs = null;
+  uiPrefsWriting = api('/api/ui-prefs', {
+    method: 'POST', body, requireOk: true, signal: AbortSignal.timeout(12000),
+  }).then(({prefs}) => {
+    _uiPrefsSyncAt = Math.max(_uiPrefsSyncAt, Number(prefs?.updatedAt) || 0);
+    if (deferredUiPrefs && prefs?.updatedAt > deferredUiPrefs.updatedAt) deferredUiPrefs = prefs;
+    if (body.theme === 'matrix' && isMatrix() && prefs?.theme === 'matrix') {
+      sharedMatrix = true;
+      setMatrixPending(false);
+      updateStyleHint();
+    }
+  }).catch(() => toast('설정을 저장하지 못했습니다.', 4000, 'danger')).finally(() => {
+    uiPrefsWriting = null;
+    if (pendingUiPrefs) flushUiPrefs();
+    else if (deferredUiPrefs) {
+      const latest = deferredUiPrefs;
+      deferredUiPrefs = null;
+      applyRemoteUiPrefs(latest);
+    }
+  });
+}
+
+function updateStyleHint() {
+  const hint = $('#hubStyleHelp'), label = $('#sgStyle label');
+  if (!hint || !label) return;
+  const matrix = isMatrix();
+  const rain = $('#matrixRain');
+  rain.parentElement.hidden = !matrix;
+  rain.hidden = !matrix;
+  rain.value = document.documentElement.dataset.matrixRain || 'auto';
+  $('#hubStyle').hidden = matrix;
+  label.htmlFor = matrix ? rain.id : 'hubStyle';
+  label.lastChild.data = matrix ? ' 숫자 비' : ' 화면 스타일';
+  const contrast = matchMedia('(forced-colors: active)').matches;
+  const frozen = window.hubMotion.reduced() || hubVfx.level() === 'off';
+  if (matrix) {
+    const toggle = $('#matrixToggle');
+    const play = rain.value === 'still' || rain.value === 'off';
+    toggle.disabled = frozen || contrast;
+    toggle.dataset.play = String(play || toggle.disabled);
+    toggle.title = toggle.disabled ? '기기 또는 효과 설정으로 재생 중지' : play ? '숫자 비 재생' : '숫자 비 일시 정지';
+    toggle.setAttribute('aria-label', toggle.title);
+    $('#matrixSample').hidden = rain.value === 'off' || contrast;
+    window.hubMatrixPreview?.();
+  }
+  const note = !matrix ? '버튼과 화면 전환에 적용됩니다'
+    : contrast ? '고대비 모드에서 배경을 숨겼습니다'
+    : rain.value === 'off' ? '배경 숫자 비를 숨겼습니다'
+    : rain.value === 'still' ? '정지된 숫자 배경을 표시합니다'
+    : frozen ? '현재 정지됨 · 모션 또는 VFX 설정 우선'
+    : rain.value === 'soft' || hubVfx.level() === 'subtle' ? '느린 속도로 재생 중'
+    : '홈과 작업 화면의 배경 효과';
+  if (hint.textContent !== note) hint.textContent = note;
+  const status = document.querySelector('[data-quick-status]');
+  const sync = matrix && !sharedMatrix ? '매트릭스 · 이 기기에 저장됨' : '웹 · 모바일 · PWA 자동 동기화';
+  if (status && status.textContent !== sync) status.textContent = sync;
+}
+
+function applyRemoteUiPrefs(prefs, localTab = false, themes) {
   if (!prefs || typeof prefs !== 'object') return;
-  const ts = Number(prefs.updatedAt || 0);
-  if (ts && ts < _uiPrefsSyncAt) return;
-  if (ts) _uiPrefsSyncAt = ts;
-  if (prefs.style && Object.hasOwn(HUB_STYLES, prefs.style)) applyStyle(prefs.style, { remote: true });
-  if (['plain', 'ink', 'full'].includes(prefs.navEffect) && prefs.navEffect !== document.documentElement.dataset.navEffect) {
-    applyNavEffect(prefs.navEffect);
+  if (localTab) uiPrefsRead = null;
+  else {
+    const ts = Number(prefs.updatedAt) || 0;
+    if (ts && ts < _uiPrefsSyncAt) return;
+    if (uiPrefsWriting) {
+      // Push events contain full snapshots and can arrive ahead of the save response.
+      if (ts > (deferredUiPrefs?.updatedAt || _uiPrefsSyncAt)) deferredUiPrefs = prefs;
+      return;
+    }
+    if (ts) _uiPrefsSyncAt = ts;
   }
-  if (prefs.theme && Object.hasOwn(HUB_THEMES, prefs.theme)) applyTheme(prefs.theme, { remote: true });
-  if (prefs.vfx && ['vivid', 'subtle', 'off'].includes(prefs.vfx)) applyVfx(prefs.vfx, { remote: true });
-  if (prefs.alertCue && ['important', 'off'].includes(prefs.alertCue)) applyAlertCue(prefs.alertCue, { remote: true });
-  if (typeof prefs.topRightApp === 'string' && /^[a-z0-9._-]{1,64}$/i.test(prefs.topRightApp)) applyTopRightApp(prefs.topRightApp, { remote: true });
-  if (prefs.motion && ['standard', 'soft', 'off'].includes(prefs.motion)) {
-    window.hubMotion?.setMotion?.(prefs.motion);
+  const sharedBefore = sharedMatrix;
+  if (Array.isArray(themes)) sharedMatrix = themes.includes('matrix') || prefs.theme === 'matrix';
+  const migrate = themes && sharedMatrix && pendingMatrix && isMatrix() && prefs.theme !== 'matrix';
+  const data = document.documentElement.dataset;
+  let visuals = false;
+  const apply = (fn, value) => { fn(value, {remote:true}); visuals = true; };
+  const legacy = prefs.style === 'ascii';
+  const theme = legacy ? 'matrix' : prefs.theme;
+  if (Object.hasOwn(HUB_STYLES, prefs.style) && prefs.style !== preferredStyle) apply(applyStyle, prefs.style);
+  if (Object.hasOwn(HUB_THEMES, theme) &&
+      (localTab || theme === 'matrix' || !isMatrix() || (sharedMatrix && !pendingMatrix))) {
+    if (theme !== (data.theme || 'system')) apply(applyTheme, theme);
+    if (localTab) pendingMatrix = theme === 'matrix' && !sharedMatrix;
+    else if (!legacy && theme === 'matrix') {
+      sharedMatrix = true;
+      if (pendingMatrix) setMatrixPending(false);
+    }
+  }
+  if (migrate && pendingMatrix && isMatrix()) pushUiPrefs({theme:'matrix', matrixRain:data.matrixRain});
+  if (prefs.matrixRain && prefs.matrixRain !== data.matrixRain) applyMatrixRain(prefs.matrixRain);
+  if (prefs.vfx !== hubVfx.level() && ['vivid','subtle','off'].includes(prefs.vfx)) apply(applyVfx, prefs.vfx);
+  if (prefs.alertCue !== hubVfx.alertCue() && ['important','off'].includes(prefs.alertCue)) apply(applyAlertCue, prefs.alertCue);
+  if (typeof prefs.topRightApp === 'string' && /^[a-z0-9._-]{1,64}$/i.test(prefs.topRightApp) &&
+      prefs.topRightApp !== window.__hubGetTopRightApp()) applyTopRightApp(prefs.topRightApp);
+  if (prefs.motion !== data.motion && ['standard','soft','off'].includes(prefs.motion)) {
+    window.hubMotion.setMotion(prefs.motion);
     try { localStorage.setItem('ach-motion', prefs.motion); } catch {}
-    const mEl = $('#motionMode');
-    if (mEl) mEl.value = prefs.motion;
-    broadcastHubVisualsToFrames();
+    const motion = $('#motionMode');
+    if (motion) motion.value = prefs.motion;
+    visuals = true;
   }
+  // Navigation already broadcasts the final values to embedded apps.
+  if (prefs.navEffect !== data.navEffect && ['plain','ink','full'].includes(prefs.navEffect)) applyNavEffect(prefs.navEffect);
+  else if (visuals) broadcastHubVisualsToFrames();
+  else if (sharedBefore !== sharedMatrix) updateStyleHint();
+  syncSessionPrefs(prefs,localTab);
+}
+
+function syncSessionPrefs(prefs, localTab) {
+  let redraw = false;
+  function store(key, value, side) {
+    if (side && localTab) redraw = true;
+    try {
+      if (localStorage.getItem(key) === value) return;
+      localStorage.setItem(key, value);
+      if (side) redraw = true;
+    } catch {}
+  }
+  function number(id, key, min, max) {
+    const n = Number(prefs[id]);
+    if (!Number.isFinite(n) || n < min || n > max) return;
+    const value = String(Math.floor(n));
+    store(key, value, id !== 'dailyTokenBudget');
+    const field = document.getElementById(id);
+    if (field && field.value !== value && field.querySelector('option[value="'+value+'"]')) field.value = value;
+  }
+  number('sideStaleDays','ach-side-stale-days',0,365);
+  number('dormantHours','ach-dormant-hours',1,24);
+  number('dailyTokenBudget','ach-daily-token-budget',0,1_000_000_000);
+  const groups = prefs.sideStaleGroupDays;
+  if (groups && typeof groups === 'object' && !Array.isArray(groups))
+    store('ach-side-stale-group-days',JSON.stringify(groups),true);
+  if (redraw) queueHubPaint();
 }
 
 const TOP_RIGHT_APP_KEY = 'ach-top-right-app';
@@ -3694,7 +3972,6 @@ function getTopRightApp() {
   } catch {}
   return 'chbook';
 }
-window.__hubGetTopRightApp = getTopRightApp;
 
 function applyTopRightApp(appId, opts = {}) {
   const id = (typeof appId === 'string' && /^[a-z0-9._-]{1,64}$/i.test(appId)) ? appId : 'chbook';
@@ -3710,7 +3987,8 @@ function applyTopRightApp(appId, opts = {}) {
   window.__hubTopRightMounted = true;
   let appsCache = null;
   let currentId = getTopRightApp();
-  let open = false;
+  window.__hubGetTopRightApp = () => currentId;
+  let open = false, opening = null;
 
   const btn = document.createElement('button');
   btn.id = 'topRightAppBtn';
@@ -3761,14 +4039,14 @@ function applyTopRightApp(appId, opts = {}) {
   }
 
   function placeBtn() {
-    const mobile = matchMedia('(max-width: 760px)').matches;
-    const anchor = document.getElementById(mobile ? 'mBtnNew' : 'btnSideNew');
+    const anchor = document.getElementById(hubNarrow.matches ? 'mBtnNew' : 'btnSideNew');
     if (currentId === 'none' || !anchor) {
       btn.hidden = true;
       return;
     }
     btn.hidden = false;
-    if (anchor.previousElementSibling !== btn) anchor.before(btn);
+    const next = anchor.parentElement.querySelector('#pkFloat') || anchor;
+    if (next.previousElementSibling !== btn) next.before(btn);
     const lbl = labelFor(currentId);
     btn.textContent = badgeTextFor(currentId);
     btn.title = `${lbl} 빠르게 열기`;
@@ -3776,6 +4054,8 @@ function applyTopRightApp(appId, opts = {}) {
   }
 
   function setOpen(next) {
+    opening = null;
+    btn.removeAttribute('aria-busy');
     open = Boolean(next);
     panel.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
@@ -3797,8 +4077,13 @@ function applyTopRightApp(appId, opts = {}) {
 
   async function openPopup() {
     if (currentId === 'none') return;
-    if (open) { setOpen(false); return; }
-    const url = await resolveUrl(currentId);
+    if (open || opening) { setOpen(false); return; }
+    const request = opening = resolveUrl(currentId);
+    btn.setAttribute('aria-busy', 'true');
+    const url = await request.catch(() => null);
+    if (opening !== request) return;
+    opening = null;
+    btn.removeAttribute('aria-busy');
     if (!url) {
       if (currentId === 'chbook' && typeof openCHBookWeb === 'function') openCHBookWeb();
       else if (currentId === 'chbook') select({ kind: 'chbook' });
@@ -3822,14 +4107,14 @@ function applyTopRightApp(appId, opts = {}) {
     else select({ kind: 'apps', id: currentId });
   };
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && open) setOpen(false);
+    if (e.key === 'Escape' && (open || opening)) setOpen(false);
   });
   document.addEventListener('click', (e) => {
-    if (!open) return;
+    if (!open && !opening) return;
     if (panel.contains(e.target) || btn.contains(e.target)) return;
     setOpen(false);
   });
-  window.addEventListener('resize', placeBtn, { passive: true });
+  hubNarrow.addEventListener('change', placeBtn);
 
   window.__hubSyncTopRightApp = (id) => {
     const changed = currentId !== id;
@@ -3853,12 +4138,14 @@ function applyTopRightApp(appId, opts = {}) {
 
 function resolveHubTheme() {
   const t = document.documentElement.dataset.theme || 'system';
+  if (t === 'matrix') return 'dark';
   if (t === 'light' || t === 'dark' || t === 'black') return t;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
 function syncOneFrameVisuals(frame) {
   if (!frame || !frame.contentWindow) return;
+  if (frame.matches('.pv-frame') || frame.closest('.artifact-html-surface,.review-stage')) return;
   const theme = document.documentElement.dataset.theme || 'system';
   const resolvedTheme = resolveHubTheme();
   const style = document.documentElement.dataset.style || 'default';
@@ -3870,25 +4157,30 @@ function syncOneFrameVisuals(frame) {
     if (doc && doc.documentElement) {
       if (style === 'default') delete doc.documentElement.dataset.style;
       else doc.documentElement.dataset.style = style;
+      // Some apps also handle hub-theme and write light/dark over their own data-theme.
+      doc.documentElement.toggleAttribute('data-hub-matrix', theme === 'matrix');
       if (theme === 'system') delete doc.documentElement.dataset.theme;
-      else doc.documentElement.dataset.theme = theme;
+      else doc.documentElement.dataset.theme = theme === 'matrix' ? 'dark' : theme;
       doc.documentElement.dataset.motion = motion;
       doc.documentElement.dataset.navEffect = document.documentElement.dataset.navEffect || 'full';
       doc.documentElement.dataset.vfx = vfx;
 
-      // Sync Sakuga monochrome ink elements into same-origin embedded apps (Dots, AI Relay, proxied apps)
+      // Share the active controls and palette in same-origin embedded apps.
+      if (theme === 'matrix' || style === 'sakuga') {
+        const selectTheme = document.getElementById('hubSelectTheme');
+        if (selectTheme && !doc.getElementById('hubSelectTheme')) {
+          const link = selectTheme.cloneNode();
+          link.href = selectTheme.href;
+          link.dataset.hubSyncedControls = '';
+          (doc.head || doc.documentElement).appendChild(link);
+        }
+      } else doc.querySelector('link[data-hub-synced-controls]')?.remove();
       let st = doc.getElementById('hubSyncedSakuga');
       if (style === 'sakuga') {
         if (!st) {
           st = doc.createElement('style');
           st.id = 'hubSyncedSakuga';
           (doc.head || doc.documentElement).appendChild(st);
-        }
-        const selectTheme = document.getElementById('hubSelectTheme');
-        if (selectTheme && !doc.getElementById('hubSelectTheme')) {
-          const link = selectTheme.cloneNode();
-          link.href = selectTheme.href;
-          (doc.head || doc.documentElement).appendChild(link);
         }
         const dark = resolvedTheme === 'dark' || resolvedTheme === 'black';
         const ink = dark ? '#f5f5f5' : '#111111';
@@ -3903,7 +4195,6 @@ function syncOneFrameVisuals(frame) {
           }`;
       } else if (st) {
         st.remove();
-        doc.getElementById('hubSelectTheme')?.remove();
       }
 
       if (!doc.__hubVfxBound) {
@@ -3932,6 +4223,16 @@ function updateNavEffectHelp() {
     window.hubSakuga?.toggle(button);
   }
   $('#hubNavMove').disabled = mode === 'plain';
+  updateStyleHint();
+  const matrix = isMatrix();
+  const label = $('#sgNavEffect label');
+  if (label?.lastChild?.nodeType === 3) label.lastChild.data = matrix ? ' 버튼과 전송 효과' : ' 만화적 표현';
+  if (matrix) {
+    help.textContent = mode === 'plain' ? '버튼과 화면 이동 효과가 꺼져 있습니다.'
+      : window.hubMotion.reduced() || hubVfx.level() === 'off' ? '모션 또는 VFX 설정으로 효과가 꺼져 있습니다.'
+      : mode === 'full' ? '탭 이동 · 버튼 반응 · 입력창 강조' : '버튼 반응 · 입력창 강조';
+    return;
+  }
   if (viewMotionEnabled()) help.textContent = `${hubVfx.level() === 'subtle' ? 10 : 16}px 이동 · 탭 슬라이드 · 버튼 흔들림 · 전송 파도`;
   else if (mode === 'plain') help.textContent = '전송 파도와 화면 이동이 꺼져 있습니다.';
   else if (mode === 'ink' && !window.hubMotion.reduced() && hubVfx.level() !== 'off') help.textContent = '탭과 버튼 강조 · 전송 파도';
@@ -3939,9 +4240,10 @@ function updateNavEffectHelp() {
 }
 
 function broadcastHubVisualsToFrames() {
+  if (!window.hubAscii?.enabled()) window.hubAscii?.clear();
   if (!viewMotionEnabled()) stopViewMotion();
   updateNavEffectHelp();
-  document.querySelectorAll('#view iframe, #dotsFloat iframe, #topAppFloat iframe').forEach(syncOneFrameVisuals);
+  document.querySelectorAll('#view iframe, #dotsFloat iframe, #topAppFloat iframe, #pkFloat iframe').forEach(syncOneFrameVisuals);
 }
 window.__hubBroadcastVisuals = broadcastHubVisualsToFrames;
 document.addEventListener('load', (e) => {
@@ -3957,7 +4259,7 @@ function applyAlertCue(mode, opts = {}) {
   if (combo?.matches(':defined')) combo.value = m;
   else combo?.setAttribute('value', m);
   try { localStorage.setItem('ach-alert-cue', m); } catch {}
-  broadcastHubVisualsToFrames();
+  if (!opts.remote) broadcastHubVisualsToFrames();
   if (opts.user) {
     if (m === 'important') hubVfx.notify('done', opts.el || pref);
     pushUiPrefs({ alertCue: m });
@@ -3970,7 +4272,7 @@ function applyVfx(mode, opts = {}) {
   const pref = $('#hubVfx');
   if (pref) pref.value = m;
   try { localStorage.setItem('ach-vfx', m); } catch {}
-  broadcastHubVisualsToFrames();
+  if (!opts.remote) broadcastHubVisualsToFrames();
   if (opts.user) {
     if (m !== 'off') { hubVfx.burstEl(opts.el || pref, 'switch'); hubVfx.haptic('switch'); }
     pushUiPrefs({ vfx: m });
@@ -3981,6 +4283,15 @@ function applyVfx(mode, opts = {}) {
 let sakugaLoading;
 function loadSakuga() {
   if (!sakugaLoading) {
+    // Fetch independent assets together, but execute them in dependency order.
+    const preloads = ['hub','controls'].map(name => {
+      const link = document.createElement('link');
+      link.rel = 'preload';
+      link.as = 'script';
+      link.href = new URL('sakuga-' + name + '.js', document.baseURI);
+      document.head.append(link);
+      return link;
+    });
     const load = name => new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = new URL('sakuga-' + name + '.js', document.baseURI);
@@ -3991,7 +4302,7 @@ function loadSakuga() {
     sakugaLoading = load('core').then(() => load('hub')).then(() => load('controls')).catch(() => {
       sakugaLoading = null;
       console.warn('Sakuga VFX assets unavailable');
-    });
+    }).finally(()=>preloads.forEach(link=>link.remove()));
   }
   return sakugaLoading;
 }
@@ -4009,16 +4320,41 @@ function applyNavEffect(mode, user = false) {
   if (user) pushUiPrefs({ navEffect: value });
 }
 
+function applyMatrixRain(value, user = false) {
+  if (!['auto','soft','still','off'].includes(value)) return;
+  document.documentElement.dataset.matrixRain = value;
+  if (value === 'auto' || value === 'soft') matrixSpeed = value;
+  try {
+    localStorage.setItem('ach-matrix-rain', value);
+    localStorage.setItem('ach-matrix-speed', matrixSpeed);
+  } catch {}
+  updateStyleHint();
+  if (user) pushUiPrefs({ matrixRain:value });
+}
+
+function renderStyle() {
+  const data = document.documentElement.dataset;
+  if (isMatrix() || preferredStyle === 'default') delete data.style;
+  else {
+    data.style = preferredStyle;
+    loadSakuga();
+  }
+  if (isMatrix()) window.hubAsciiLandscape?.($('#view .h-hero'));
+  else window.hubAscii?.clear();
+}
+
 function applyStyle(mode, opts = {}) {
+  if (mode === 'ascii') return applyTheme('matrix', opts);
   const m = Object.hasOwn(HUB_STYLES, mode) ? mode : 'default';
-  if (m === 'default') delete document.documentElement.dataset.style;
-  else document.documentElement.dataset.style = m;
-  if (m === 'sakuga') loadSakuga();
+  preferredStyle = m;
+  renderStyle();
   const pref = $('#hubStyle');
   if (pref) pref.value = m;
-  try { localStorage.setItem('ach-style', m); } catch {}
+  try {
+    localStorage.setItem('ach-style', m);
+  } catch {}
   syncThemeColorMeta();
-  broadcastHubVisualsToFrames();
+  if (!opts.remote) broadcastHubVisualsToFrames();
   if (opts.user) {
     hubVfx.burstEl(opts.el || pref, 'switch');
     hubVfx.haptic('switch');
@@ -4031,12 +4367,14 @@ function applyTheme(mode, opts = {}) {
   const spec = HUB_THEMES[m];
   if (m === 'system') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = m;
+  if (opts.user || m !== 'matrix') setMatrixPending(m === 'matrix');
+  renderStyle();
   const pref = $('#hubTheme');
   if (pref) pref.value = m;
   const metaScheme = $('meta[name="color-scheme"]');
   if (metaScheme) metaScheme.content = spec.scheme;
   syncThemeColorMeta();
-  broadcastHubVisualsToFrames();
+  if (!opts.remote) broadcastHubVisualsToFrames();
   try { localStorage.setItem('ach-theme', m); } catch {}
   const btn = $('#btnTheme');
   if (btn) {
@@ -4047,7 +4385,7 @@ function applyTheme(mode, opts = {}) {
   if (opts.user) {
     hubVfx.burstEl(opts.el || btn || pref, 'switch');
     hubVfx.haptic('switch');
-    pushUiPrefs({ theme: m });
+    pushUiPrefs({ theme: m, style: preferredStyle });
   }
 }
 
@@ -4058,6 +4396,18 @@ function cycleTheme() {
   applyTheme(next, { user: true, el: $('#btnTheme') });
   toast(`테마를 ${HUB_THEMES[next].label} 모드로 변경했습니다`, 2200);
 }
+
+for (const media of ['(prefers-reduced-motion: reduce)','(forced-colors: active)']) {
+  window.matchMedia?.(media).addEventListener?.('change', () => {
+    if (isMatrix()) broadcastHubVisualsToFrames();
+  });
+}
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
+  if (!document.documentElement.dataset.theme) {
+    syncThemeColorMeta();
+    broadcastHubVisualsToFrames();
+  }
+});
 
 // Boot theme + style + visual VFX + alert cue (migrate legacy ach-theme='sakuga' to dark + sakuga style)
 (() => {
@@ -4070,7 +4420,13 @@ function cycleTheme() {
     const rawStyle = localStorage.getItem('ach-style');
     const rawVfx = localStorage.getItem('ach-vfx');
     const rawCue = localStorage.getItem('ach-alert-cue');
-    if (rawTheme === 'sakuga') {
+    if (localStorage.getItem('ach-matrix-speed') === 'soft') matrixSpeed = 'soft';
+    applyMatrixRain(localStorage.getItem('ach-matrix-rain') || 'auto');
+    pendingMatrix = localStorage.getItem('ach-matrix-pending') === '1';
+    if (rawStyle === 'ascii') {
+      savedTheme = 'matrix';
+      setMatrixPending(true);
+    } else if (rawTheme === 'sakuga') {
       savedTheme = 'dark';
       savedStyle = 'sakuga';
     } else {
@@ -4092,11 +4448,12 @@ function handleVisualClick(e) {
   if (tabGlide.clicks.has(e) || hubVfx.level() === 'off') return;
   const sakuga = document.documentElement.dataset.style === 'sakuga';
   const embedded = e.currentTarget !== document;
-  const selector = sakuga
+  const styled = sakuga || isMatrix();
+  const selector = styled
     ? 'button, a[href], summary, [role="button"], [role="menuitem"], [role="switch"], [role="tab"], input:is([type="checkbox"],[type="radio"],[type="button"],[type="submit"]), .srow-open, .snav-item, .nav-item, .tab, .h-stat, .smart-chip, .att-chip, .slash-option, .ts-sub-item'
     : embedded ? 'button, [role="tab"], input[type="checkbox"]' : 'button, .srow-open, .nav-item, .tab, .h-stat';
   const t = e.target?.closest?.(selector);
-  if (!t || t.closest('.sk-samples,.settings-index,.fx-pad,.settings-disclosure') || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
+  if (!t || t.closest('.sk-samples,.ax-samples,.sk-compose-demo,.settings-index,.fx-pad,.settings-disclosure') || t.id === 'btnTheme' || t.hasAttribute('data-fx-test') || t.matches('[aria-disabled="true"]')) return;
   if (sakuga && t.closest('sakuga-segmented[hub],sakuga-checkbox[hub],sakuga-button[hub]')) return;
   if (sakuga && !embedded && t.matches('.seg:not([role=tablist]) > button') &&
       !t.closest('.session-views,.session-filters,#bar') && window.hubSakuga?.enabled()) {
@@ -4107,23 +4464,25 @@ function handleVisualClick(e) {
     }
   }
   const toggle = t.matches('.sw, .smart-switch, [role="switch"], input[type="checkbox"]');
-  if ((e.eventPhase === Event.CAPTURING_PHASE) !== (sakuga && !toggle)) return;
+  if ((e.eventPhase === Event.CAPTURING_PHASE) !== (styled && !toggle)) return;
   if (t.disabled || t.matches(':disabled')) return;
   let kind = 'click';
   if (t.matches('.chat-send-btn, #btnSend, #tsend, #send, #pkSend')) kind = 'send';
   else if (toggle || t.matches('input[type="radio"]')) kind = 'switch';
   else if (t.matches('.seg button, [role="tab"], .srow-open, .snav-item, .nav-item, .tab')) kind = 'tab';
   else if (t.matches('.att-chip')) kind = 'attach';
-  if (embedded || sakuga || !(e.clientX || e.clientY)) hubVfx.burstEl(t, kind, e);
+  if (embedded || styled || !(e.clientX || e.clientY)) hubVfx.burstEl(t, kind, e);
   else hubVfx.emit(e.clientX, e.clientY, kind);
   if (embedded || kind === 'send' || kind === 'switch') hubVfx.haptic(kind);
 }
 
 // Navigation may rebuild the pressed control before the next paint.
 function wobbleButton(event) {
+  if (isMatrix()) return;
   if (tabGlide.clicks.has(event) || !viewMotionEnabled()) return;
   const button = event.target.closest?.('button, [role=tab]');
   if (!button || button.matches(':disabled, [aria-disabled=true], [role=switch], .smart-switch') ||
+      button.querySelector('svg[data-hub-icon]') || button.id === 'btnMenu' ||
       button.closest('.chat-comp-host, .chat-reply-in, .tdock-comp, .chat-send-btn, #tsend, #btnSend, #send, #pkSend')) return;
   const doc = button.ownerDocument;
   const row = button.matches('.srow-open') && button.closest('.srow');
@@ -4160,14 +4519,15 @@ function bindVisualControls(doc) {
   doc.addEventListener('click', handleVisualClick, { capture: true, passive: true });
   doc.addEventListener('click', handleVisualClick, { passive: true });
   doc.addEventListener('focusin', ({ target }) => {
-    if (document.documentElement.dataset.style !== 'sakuga' || hubVfx.level() === 'off' || window.hubMotion.reduced()) return;
     if (!target.matches?.('textarea, [contenteditable="true"], select, input:not([type]), input:is([type="text"],[type="search"],[type="number"],[type="email"],[type="password"],[type="url"],[type="range"])')) return;
-    const field = target.closest('.chat-reply-in') || target;
-    field.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
+    if (isMatrix()) return window.hubAscii?.signal(target.closest('.chat-reply-in') || target);
+    if (document.documentElement.dataset.style !== 'sakuga' || hubVfx.level() === 'off' || window.hubMotion.reduced()) return;
+    if (target.closest('.chat-reply-in')) return;
+    target.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
   });
   const lastInput = new WeakMap(), lastErase = new WeakMap();
   function inputPuff({target, isComposing, inputType = ''}) {
-    if (!window.hubSakuga?.enabled() || isComposing) return;
+    if (!window.hubStyleFx?.enabled() || isComposing) return;
     if (target.closest?.('.sk-samples') || target.matches?.('[autocomplete="one-time-code"],[type="password"]')) return;
     if (!target.matches?.('textarea,input[type="text"],input[type="search"],input[type="range"],[contenteditable="true"]')) return;
     const chat = target.matches('[data-chat-prompt],.chat-reply-in textarea,.sk-compose-demo textarea');
@@ -4184,7 +4544,11 @@ function bindVisualControls(doc) {
     const schedule = chat && !erase ? fn => requestAnimationFrame(() => requestAnimationFrame(fn)) : requestAnimationFrame;
     schedule(() => {
       if (recent.get(target) !== now || (chat && !erase && (doc.hidden || lastErase.get(target) > now))) return;
-      if (!target.isConnected || !window.hubSakuga.enabled()) return;
+      if (!target.isConnected || !window.hubStyleFx?.enabled()) return;
+      if (isMatrix()) {
+        if (doc.activeElement === target) window.hubAscii.typing(target, inputType);
+        return;
+      }
       const range = target.type === 'range';
       let pos;
       if (range) {
@@ -4193,7 +4557,7 @@ function bindVisualControls(doc) {
         pos = window.SakugaFX.at(target, fraction, .5);
       } else {
         if (doc.activeElement !== target) return;
-        pos = window.hubSakuga.caret(target);
+        pos = window.hubStyleFx.caret(target);
         if (!pos) return;
         pos.x += scrollX;
         pos.y += scrollY;
@@ -4221,7 +4585,7 @@ function bindVisualControls(doc) {
   doc.addEventListener('input', inputPuff);
   doc.addEventListener('compositionend', inputPuff);
   doc.addEventListener('change', ({ target }) => {
-    if (document.documentElement.dataset.style !== 'sakuga' || !target.matches?.('select,input[type="range"]')) return;
+    if ((!isMatrix() && !document.documentElement.dataset.style) || !target.matches?.('select,input[type="range"]')) return;
     if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
   });
 }
@@ -4233,80 +4597,136 @@ document.addEventListener('change', (e) => {
   }
 }, { passive: true });
 
-// Mobile PWA Elastic Pull-to-Refresh (top of #view, safe with terminal/chat scrolling)
-(() => {
-  if (typeof window === 'undefined' || !('ontouchstart' in window)) return;
-  let startY = 0;
-  let pulling = false;
-  let triggered = false;
-  let pill = null;
-
-  function ensurePill() {
-    if (pill && pill.isConnected) return pill;
-    pill = document.createElement('div');
-    pill.className = 'ptr-pill';
-    pill.setAttribute('aria-hidden', 'true');
-    pill.textContent = '↓ 당겨서 새로고침';
-    document.body.append(pill);
-    return pill;
-  }
-
-  document.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1) return;
-    const view = $('#view');
-    if (!view || view.scrollTop > 0) return;
-    const target = e.target;
-    if (target?.closest?.('.xterm, .chat-scroll, textarea, input, select, .drw, .dlg')) return;
-    startY = e.touches[0].clientY;
-    pulling = true;
-    triggered = false;
-  }, { passive: true });
-
-  document.addEventListener('touchmove', (e) => {
-    if (!pulling || e.touches.length !== 1) return;
-    const dy = e.touches[0].clientY - startY;
-    if (dy < 16) {
-      if (pill) { pill.style.opacity = '0'; pill.style.transform = 'translate(-50%, -48px) scale(0.86)'; }
-      return;
+// Manual refresh feedback belongs to the view that started the read.
+const sessionRefresh = (() => {
+  let drag, pill, busy, dismissal, pop;
+  const label=()=>sessionKinds.includes(state.sel.kind) || ['home','terms'].includes(state.sel.kind)
+    ? '세션 새로고침' : '새로고침';
+  const hide=()=>{
+    drag=null;
+    if(!pill || busy)return;
+    clearTimeout(dismissal);
+    pop?.cancel();
+    pill.classList.remove('ready','complete');
+    pill.setAttribute('aria-hidden','true');
+    pill.style.opacity='0';
+    pill.style.transform='translate(-50%,-100%)';
+  };
+  const reset=()=>{busy=null;hide();};
+  const show=(text,offset=14)=>{
+    if(!pill){
+      pill=document.createElement('div');
+      pill.className='ptr-pill';
+      pill.setAttribute('role','status');
+      document.body.append(pill);
     }
-    const damped = Math.min(82, (dy - 16) * 0.48);
-    const el = ensurePill();
-    el.style.opacity = String(Math.min(1, damped / 46));
-    el.style.transform = `translate(-50%, ${Math.round(damped - 28)}px) scale(${(0.9 + Math.min(0.1, damped / 640)).toFixed(3)})`;
-    const ready = damped >= 54;
-    if (ready !== triggered) {
-      triggered = ready;
-      el.classList.toggle('ready', ready);
-      el.textContent = ready ? '↻ 놓으면 새로고침' : '↓ 당겨서 새로고침';
-      if (ready) hubVfx.haptic('click');
-    }
-  }, { passive: true });
-
-  const endPull = () => {
-    if (!pulling) return;
-    pulling = false;
-    const shouldRefresh = triggered;
-    triggered = false;
-    if (pill) {
-      pill.style.opacity = '0';
-      pill.style.transform = 'translate(-50%, -48px) scale(0.86)';
-      pill.classList.remove('ready');
-    }
-    if (shouldRefresh) {
-      if (window.hubSakuga?.enabled()) window.SakugaFX.liquidBurst(innerWidth / 2 + scrollX, 48 + scrollY, {halfW: 50,topH: 24});
-      else hubVfx.notify('reconnect', pill);
-      void refreshOverview?.();
-      void refreshRecent?.();
-      void window.__hubSyncUiPrefs?.();
+    if(pill.textContent!==text)pill.textContent=text;
+    if(pill.hasAttribute('aria-hidden'))pill.removeAttribute('aria-hidden');
+    pill.style.opacity='1';
+    pill.style.transform=`translate(-50%,${offset}px)`;
+  };
+  const celebrate=()=>{
+    pill.classList.add('complete');
+    if(hubVfx.level()==='off' || window.hubMotion.reduced() || !pill.animate)return;
+    const vivid=hubVfx.level()==='vivid';
+    pop=pill.animate([{scale:'.96'},{scale:vivid?'1.06':'1.02',offset:.36},{scale:'1'}],
+      {id:'session-refreshed',duration:300,easing:'ease-out'});
+    if (isMatrix()) return window.hubAscii?.feedback(pill,'done');
+    if(vivid && document.documentElement.dataset.navEffect!=='plain' && window.hubSakuga?.enabled()){
+      const halfW=pill.offsetWidth/2, topH=pill.offsetHeight/2;
+      window.SakugaFX.liquidBurst(pill.offsetLeft+scrollX,pill.offsetTop+14+topH+scrollY,
+        {halfW,topH,life:.5});
     }
   };
-  document.addEventListener('touchend', endPull, { passive: true });
-  document.addEventListener('touchcancel', endPull, { passive: true });
+  async function run(list=false){
+    if(busy || document.hidden)return;
+    clearTimeout(dismissal);
+    pop?.cancel();
+    drag=null;
+    const job=busy={};
+    const kind=state.sel.kind;
+    const name=list?'세션 새로고침':label();
+    show(name+' 중…');
+    pill.classList.remove('ready','complete');
+    const pending=new Set();
+    let failed, sending, slow=false;
+    const showPending=()=>{
+      if(job===busy && pending.size===1)show(name+' · '+[...pending][0]+' 응답 대기');
+    };
+    const delay=setTimeout(()=>{slow=true;showPending();},1500);
+    async function watch(part,read){
+      pending.add(part);
+      try{
+        const value=await read();
+        if(value===false)failed ||= part;
+        if(value==='sending')sending=true;
+      }catch{failed ||= part;}
+      finally{
+        pending.delete(part);
+        if(slow)showPending();
+      }
+    }
+    try{
+      const chat=$('#view .chat-scroll');
+      const reads=[watch('허브',refreshOverview),watch('채팅',()=>chat?._refreshSession?.()),
+        watch('SMART',()=>window.ChatProgress?.refresh())];
+      if(list || kind==='recent' || kind==='terms')reads.push(watch('목록',()=>refreshRecent(true)));
+      if(!list && kind==='projects')reads.push(watch('프로젝트',refreshProjects));
+      if(!list && (kind==='gpu' || kind==='research'))reads.push(watch(kind==='gpu'?'GPU':'리서치',()=>refreshVisibleFeed(kind)));
+      await Promise.all(reads);
+      if(job!==busy || document.hidden)return;
+      if(kind==='terms' && state.termsTab==='recent')paintTermsBody();
+      if(state.hubDown)failed='허브';
+      show(failed ? name+' 실패 · '+failed+' 확인 필요' : sending ? '메시지 전송 후 갱신됩니다' : name+' 완료');
+      if(!failed && !sending)celebrate();
+      dismissal=setTimeout(hide,failed || sending ? 1700 : 1000);
+    }finally{
+      clearTimeout(delay);
+      if(job===busy)busy=null;
+    }
+  }
+  document.addEventListener('visibilitychange',reset);
+  if (!('ontouchstart' in window) && !navigator.maxTouchPoints) return {run,reset};
+  const top=()=>$('#view')?.scrollTop<=0 && !document.querySelector('dialog[open],.drw-backdrop:not([hidden])');
+  document.addEventListener('touchstart',e=>{
+    hide();
+    const target=e.target;
+    if(busy || e.touches.length!==1 || !target.closest?.('#view,#bar') ||
+      target.closest('.chat-progress-host,.smart-log,.smart-switch,.xterm,.chat-scroll,.chat-reply-in,.drw,.dlg,dialog,[role=dialog],#ast,textarea,input,select,[contenteditable=true],.dock-hd') || !top())return;
+    for(let el=target;el && !el.matches('#view,#bar');el=el.parentElement){
+      if(el.scrollHeight>el.clientHeight+1 && /auto|scroll/.test(getComputedStyle(el).overflowY))return;
+    }
+    const {clientX:x,clientY:y,identifier:id}=e.touches[0];
+    drag={x,y,id,gen:viewGen,ready:false,label:label()};
+  },{passive:true,capture:true});
+  document.addEventListener('touchmove',e=>{
+    if(!drag)return;
+    const touch=e.touches[0];
+    if(e.touches.length!==1 || touch.identifier!==drag.id || viewGen!==drag.gen || !top())return hide();
+    const dy=touch.clientY-drag.y, dx=Math.abs(touch.clientX-drag.x);
+    if(dy < -6 || (dx>10 && dx>dy*.8))return hide();
+    if(dy<16){
+      if(pill?.style.opacity==='1')hide();
+      return;
+    }
+    const ready=dy>=92;
+    show((ready?'↻ 놓으면 ':'↓ 당겨서 ')+drag.label,Math.min(54,Math.round(dy*.6)-28));
+    if(ready && !drag.ready)hubVfx.haptic('click');
+    drag.ready=ready;
+    pill.classList.toggle('ready',ready);
+  },{passive:true,capture:true});
+  document.addEventListener('touchend',e=>{
+    if(!drag?.ready || e.touches.length || viewGen!==drag.gen || !top())return hide();
+    void run();
+  },{passive:true,capture:true});
+  document.addEventListener('touchcancel',hide,{passive:true,capture:true});
+  return {run,reset};
 })();
 
 // App Launch Real Hub Icon (icon.svg) Orbital Assembly + Hero Fly-to-Header Splash
 function playHubSplash(force = false) {
   if (typeof document === 'undefined' || !document.body) return false;
+  if (isMatrix() && !window.hubAscii?.enabled()) return false;
   if (!force && window.hubMotion?.reduced?.()) return false;
   document.getElementById('hubSplash')?.remove();
   const splash = document.createElement('div');
@@ -4357,12 +4777,12 @@ function playHubSplash(force = false) {
   return true;
 }
 window.playHubSplash = playHubSplash;
-playHubSplash(false);
 
 // Liquid Stretch Pill Segmented Tabs, Live Chat Bubble Pop-in, Count-up, Touch Ripple & Icon Micro-Motions
 (() => {
   function syncSegPill(seg) {
-    if (!seg || !seg.isConnected) return;
+    // Dock toggles paint their own highlights and never display a sliding pill.
+    if (!seg?.isConnected || seg.matches('#bar .bar-dock-seg')) return;
     const active = seg.querySelector('button.on.is-focused') || seg.querySelector('button.on');
     let pill = seg.querySelector(':scope > .seg-pill');
     if (!active) {
@@ -4376,8 +4796,6 @@ playHubSplash(false);
       seg.prepend(pill);
       seg.classList.add('has-pill');
     }
-    // Multi-panel toggles draw their own highlight. Their pill is always hidden.
-    if (seg.matches('#bar .bar-dock-seg')) return;
     const left = active.offsetLeft;
     const top = active.offsetTop + 2;
     const width = active.offsetWidth;
@@ -4464,7 +4882,7 @@ playHubSplash(false);
   };
   if (viewRoot && typeof MutationObserver === 'function') {
     new MutationObserver((records) => {
-      if (window.hubMotion?.reduced?.()) return;
+      if (window.hubMotion?.reduced?.() || (isMatrix() && !window.hubAscii?.enabled())) return;
       const addedMsgs = [];
       for (const rec of records) {
         for (const node of rec.addedNodes) {
@@ -4478,6 +4896,10 @@ playHubSplash(false);
       if (addedMsgs.length === 0 || addedMsgs.length > 4) return;
       addedMsgs.forEach((el) => {
         if (el.matches('.msg.assistant') && el.closest('.chat-scroll[data-streaming]')) return;
+        if (isMatrix()) {
+          if (el.matches('.msg.assistant')) window.hubAscii.reply(el.querySelector('.msg-bubble'));
+          return;
+        }
         el.classList.add('hub-msg-enter');
         setTimeout(() => el.classList.remove('hub-msg-enter'), 440);
       });
@@ -4527,20 +4949,22 @@ playHubSplash(false);
     const has = ta.value.trim().length > 0;
     if (has && !ta._hadText) {
       const sendBtn = ta.closest('.chat-reply-in, .tdock-comp')?.querySelector('.chat-send-btn, #btnSend, #tsend');
-      if (sendBtn) pulseClass(sendBtn, 'hub-send-ready', 320);
+      if (sendBtn && isMatrix()) window.hubAscii?.signal(sendBtn);
+      else if (sendBtn && hubVfx.level() !== 'off') pulseClass(sendBtn, 'hub-send-ready', 320);
     }
     ta._hadText = has;
   }, { passive: true });
 
   document.addEventListener('change', (e) => {
     const grp = e.target && e.target.closest ? e.target.closest('.settings-group') : null;
-    if (grp && document.documentElement.dataset.style !== 'sakuga') pulseClass(grp, 'hub-setting-flash', 540);
+    if (grp && !isMatrix() && !document.documentElement.dataset.style) pulseClass(grp, 'hub-setting-flash', 540);
   }, { passive: true });
 
   document.addEventListener('click', (e) => {
     const t = e.target?.closest?.('button, [data-fav], .srow-open, .h-stat, .snav-item');
     if (tabGlide.clicks.has(e) || !t || t.disabled) return;
-    if (document.documentElement.dataset.style === 'sakuga') {
+    if (isMatrix()) return;
+    if (document.documentElement.dataset.style) {
       const seg = t.closest('.session-views .seg');
       if (seg) requestAnimationFrame(() => syncSegPill(seg));
       return;
@@ -4550,10 +4974,8 @@ playHubSplash(false);
     }
     if (t.id === 'btnTheme' || t.id === 'brandHome' || t.id === 'mBrandHome') pulseClass(t.querySelector('.ico, svg, img') || t, 'hub-icon-morph', 360);
     else if (t.id === 'mBtnNew' || t.id === 'btnSideNew') pulseClass(t.querySelector('svg') || t, 'hub-plus-spin', 440);
-    else if (t.id === 'btnEventInbox') pulseClass(t.querySelector('svg') || t, 'hub-bell-ring', 480);
-    else if (t.matches('.chat-send-btn, #btnSend, #tsend')) pulseClass(t, 'hub-send-launch', 300);
     else if (t.matches('.fav-btn, [data-fav]')) pulseClass(t.querySelector('svg') || t, 'hub-star-pop', 360);
-    else if (t.matches('.copy-btn, [data-copy], button[title*="복사"], button[aria-label*="복사"]')) pulseClass(t.querySelector('svg, .ico') || t, 'hub-copy-pop', 360);
+    else if (!t.querySelector('[data-hub-icon=copy]') && t.matches('.copy-btn, [data-copy], button[title*="복사"], button[aria-label*="복사"]')) pulseClass(t.querySelector('svg, .ico') || t, 'hub-copy-pop', 360);
     else if (t.closest('.session-views .seg')) requestAnimationFrame(() => syncSegPill(t.closest('.session-views .seg')));
   }, { passive: true });
 })();
@@ -4590,6 +5012,7 @@ function setSidebarOpen(open) {
   }
   document.body.classList.toggle('drawer', open);
   button.setAttribute('aria-expanded', String(open));
+  button.setAttribute('aria-label',open?'목록 닫기':'목록 열기');
   if (open) {
     resumeVisibleFeeds();
     $('#brandHome').focus();
@@ -4634,7 +5057,7 @@ if (sideFilterIn) {
   const updateResults = () => {
     state.sideFilter = sideFilterIn.value;
     renderSide();
-    window.hubSakuga?.reveal?.($('#side'), '.srow[data-key]:not([hidden])', 0, 140);
+    window.hubStyleFx?.reveal?.($('#side'), '.srow[data-key]:not([hidden])', 0, 140);
   };
   sideFilterIn.addEventListener('compositionend', () => { sideComposing = false; updateResults(); });
   sideFilterIn.addEventListener('input', (e) => { if (!sideComposing && !e.isComposing) updateResults(); });
@@ -4698,8 +5121,11 @@ $('#btnSideMore').onclick = (e) => {
       checked: !!state.notifyEnabled,
       icon: ICO.bell,
       onClick: async () => {
-        if (!desktopInvoke && !state.notifyEnabled && typeof Notification !== 'undefined' && Notification.permission === 'default') {
-          await Notification.requestPermission().catch(() => {});
+        if (!desktopInvoke && !state.notifyEnabled) {
+          if (!isSecureContext) return toast('HTTPS 주소로 Hub에 접속하세요.');
+          if (!window.Notification) return toast('이 브라우저에서는 지원하지 않습니다. iPhone은 홈 화면에 추가한 앱에서 여세요.');
+          if (Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
+          if (Notification.permission !== 'granted') return toast('기기 또는 브라우저 설정에서 Hub 알림을 허용하고 다시 시도하세요.');
         }
         state.notifyEnabled = !state.notifyEnabled;
         try { localStorage.setItem('ach-notify', state.notifyEnabled ? '1' : '0'); } catch {}
@@ -4711,7 +5137,7 @@ $('#btnSideMore').onclick = (e) => {
     {
       label: '숨은 콘솔 창 표시', checked: !!state.showHidden,
       icon: ICO.terminal,
-      onClick: () => { state.showHidden = !state.showHidden; renderSide(); if (state.sel.kind === 'terms') viewTerms(); else if (state.sel.kind === 'home') refreshHomeWidgets(); },
+      onClick: () => { state.showHidden = !state.showHidden; renderSide(); if (state.sel.kind === 'terms') paintTermsBody(); else if (state.sel.kind === 'home') refreshHomeWidgets(); },
     },
     {
       label: 'Claude 데스크톱 세션 표시', checked: !!state.showDesktop,
@@ -4793,19 +5219,118 @@ function terminalExists(id) {
   return state.terms.some((t) => String(t.id) === String(id));
 }
 
+// A missing first snapshot cannot identify a terminal. Keep the route until
+// the user navigates away or a fresh overview confirms the target.
+function restoreTerminalRoute(sel, tab, previous) {
+  const terminal = sel.kind === 'term';
+  const matches = item => String(item.id) === String(sel.id);
+  const prior = previous?.sel?.kind === sel.kind && matches(previous.sel) ? previous : null;
+  const gen = viewGen;
+  let pane, checked = false, scheduled = false;
+  function sync() {
+    if (gen !== viewGen) return;
+    const item = (terminal ? state.terms : state.consoles).find(matches);
+    const bound = !terminal && item && sessionOfConsole(item)?.sessionId;
+    const replaced = terminal ? prior?.termStartedAt && item?.startedAt && prior.termStartedAt !== item.startedAt
+      : prior?.sel.session && bound && prior.sel.session !== bound;
+    const pending = state.hubDown || (terminal && (item?.restoring || (!item && state.services?.ptyHost?.ok === false)));
+    const ready = item && (terminal || !prior?.sel.session || bound);
+    if (pending) checked = false;
+    else if (replaced || (!ready && checked)) {
+      select({kind:'home'});
+      toast(replaced ? '이전에 열었던 세션이 변경됐습니다. 목록에서 다시 선택하세요.' : '열려 있던 세션을 찾을 수 없습니다.', 4500);
+      return;
+    }
+    if (!pending && ready) return select(sel, tab);
+    if (!pane) {
+      const view = $('#view');
+      view.innerHTML = `<div class="page-wrap" data-restore-session>
+        <div class="h-empty-card"><b role="status"></b>
+          <button type="button" class="btn-sm">세션 목록 보기</button></div></div>`;
+      pane = view.firstElementChild;
+      pane._restore = sync;
+      $('button', pane).onclick = () => select({kind:'terms'});
+    }
+    const label = state.hubAuthRequired ? '허브 접속 인증이 필요합니다.' : state.hubDown
+      ? '연결이 복구되면 세션을 엽니다.' : '열려 있던 세션을 확인하고 있습니다.';
+    const status = $('[role=status]', pane);
+    if (status.textContent !== label) status.textContent = label;
+    if (state.hubDown || scheduled) return;
+    scheduled = true;
+    // Overview snapshots may be cached for 2.5 seconds during PTY recovery.
+    viewTimer = setTimeout(() => {
+      scheduled = false;
+      if (gen !== viewGen || document.hidden) return;
+      checked = !pending;
+      void refreshChangedFeed('overview');
+    }, 2700);
+  }
+  sync();
+}
+
 if (desktopInvoke) window.addEventListener('hashchange', () => {
   if (!booted || !/^#term:[1-9][0-9]{0,15}$/.test(location.hash)) return;
   const { sel } = selectionFromHash();
   select(terminalExists(sel.id) ? sel : { kind: 'home' });
 });
 
+function initialSelection(previous) {
+  let restored = null;
+  try {
+    const fromHash = selectionFromHash();
+    if (fromHash?.sel.kind === 'term' && previous?.sel?.kind === 'term' && previous.sel.id === fromHash.sel.id) {
+      fromHash.sel = { ...previous.sel, ...fromHash.sel };
+    }
+    if (fromHash?.sel.kind === 'recent' && previous?.sel?.archivedRecord?.sessionId === fromHash.sel.id) {
+      fromHash.sel.archivedRecord = previous.sel.archivedRecord;
+    }
+    const saved = fromHash || previous;
+    const s = saved?.sel;
+    if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research', 'gemini', 'structured'].includes(s.kind)) restored = saved;
+    else if (['term','console'].includes(s?.kind) && /^\d+$/.test(s.id)) restored = saved;
+  } catch {}
+  return restored;
+}
+
 (async () => {
-  await refreshOverview();
   const open = qs.get('open') || '';
-  if (open.startsWith('session:')) await refreshRecent();
-  else void refreshRecent();
-  if (open === 'projects' || open.startsWith('research:')) await refreshProjects();
-  else void refreshProjects();
+  let previous;
+  try { previous = JSON.parse(localStorage.getItem('ach-last-sel') || 'null'); } catch {}
+  const restored = initialSelection(previous);
+  const openingSession = open ? /^(?:[tc]:\d+$|session:|switch:)/.test(open) : sessionKinds.includes(restored?.sel.kind);
+  if (!openingSession) playHubSplash(false);
+  const historyTarget = open.startsWith('session:') ? {kind:'recent', id:open.slice(8)}
+    : !open && !qs.has('q') && restored?.sel.kind === 'recent' ? restored.sel : null;
+  const historyId = historyTarget?.id;
+  const needRecent = open.startsWith('switch:') || (historyId && !/^(chat-|gemini-)/.test(historyId));
+  const needProjects = open.startsWith('research:');
+  const startGen = viewGen;
+  let loadingText = '허브에 연결하는 중…';
+  const loading = setTimeout(() => {
+    if (startGen !== viewGen || $('#view').firstElementChild) return;
+    $('#view').innerHTML = '<div class="hub-skeleton session-loading" role="status">' + loadingText + '</div>';
+  }, 220);
+  const overview = refreshOverview();
+  const index = needRecent && refreshRecent();
+  await Promise.all([overview, needProjects && refreshProjects()]);
+  // The CLI can come from a connected session, its transcript or the index.
+  const linked = historyId && (state.terms.find(t => t.sessionId === historyId && t.exited === null) ||
+    state.live.find(s => s.sessionId === historyId));
+  if (index && !displayAgent(linked) && !historyTarget?.archivedRecord && startGen === viewGen) {
+    loadingText = '대화 정보를 확인하는 중…';
+    const label = $('#view > .session-loading');
+    if (label) label.textContent = loadingText;
+    const tab = open ? qs.get('tab') : restored?.tab;
+    // Navigation releases boot immediately. The shared index can still populate the sidebar.
+    const route = openingHistory = new AbortController();
+    const changed = new Promise(done=>route.signal.addEventListener('abort',done,{once:true}));
+    const history = historyId && !recentSession(historyId) && !state.hubDown && !document.hidden &&
+      navigator.onLine !== false && !(historyTarget.at >= 0) && !['files','floorplan'].includes(tab)
+      ? prepareOpeningTranscript(historyTarget, index, route) : index;
+    await Promise.race([history,changed]);
+    openingHistory = null;
+  }
+  clearTimeout(loading);
   setInterval(whenShown(() => { if (['home', 'calendar'].includes(state.sel.kind)) {
     const gen = viewGen;
     void loadCalendar().then(() => {
@@ -4814,7 +5339,6 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   } }), 60000);
   booted = true;
   bootedAt = Date.now();
-  window.HUB_OPS?.syncInboxBadge?.();
   const checkDailyTokenBudget = async () => {
     let budget = 0;
     try { budget = Number(localStorage.getItem('ach-daily-token-budget') || 0); } catch {}
@@ -4841,45 +5365,18 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   };
   setTimeout(() => { void checkDailyTokenBudget(); }, 4500);
   setInterval(whenShown(() => { void checkDailyTokenBudget(); }), 120000);
-  const syncSharedUiPrefs = () => api('/api/ui-prefs').then((r) => {
-    const prefs = r?.prefs;
-    if (!prefs || typeof prefs !== 'object') return;
-    applyRemoteUiPrefs(prefs);
-    let changed = false;
-    if (Number.isFinite(Number(prefs.sideStaleDays)) && Number(prefs.sideStaleDays) >= 0) {
-      const next = String(Math.floor(Number(prefs.sideStaleDays)));
-      try {
-        if (localStorage.getItem('ach-side-stale-days') !== next) {
-          localStorage.setItem('ach-side-stale-days', next);
-          changed = true;
-        }
-      } catch {}
-    }
-    if (Number.isFinite(Number(prefs.dormantHours)) && Number(prefs.dormantHours) >= 1 && Number(prefs.dormantHours) <= 24) {
-      const next = String(Math.floor(Number(prefs.dormantHours)));
-      try {
-        if (localStorage.getItem('ach-dormant-hours') !== next) {
-          localStorage.setItem('ach-dormant-hours', next);
-          changed = true;
-        }
-      } catch {}
-    }
-    if (prefs.sideStaleGroupDays && typeof prefs.sideStaleGroupDays === 'object') {
-      const next = JSON.stringify(prefs.sideStaleGroupDays);
-      try {
-        if (localStorage.getItem('ach-side-stale-group-days') !== next) {
-          localStorage.setItem('ach-side-stale-group-days', next);
-          changed = true;
-        }
-      } catch {}
-    }
-    if (Number.isFinite(Number(prefs.dailyTokenBudget)) && Number(prefs.dailyTokenBudget) >= 0) {
-      try { localStorage.setItem('ach-daily-token-budget', String(Math.floor(Number(prefs.dailyTokenBudget)))); } catch {}
-    }
-    if (changed) renderSide();
-  }).catch(() => {});
+  function syncSharedUiPrefs() {
+    if (uiPrefsWriting) return uiPrefsWriting.then(syncSharedUiPrefs);
+    if (uiPrefsRead) return uiPrefsRead;
+    const read = api('/api/ui-prefs', {signal:AbortSignal.timeout(10000)}).then(r => {
+      if (uiPrefsRead !== read || !r?.prefs) return;
+      applyRemoteUiPrefs(r.prefs, false, r.themes);
+    }).catch(() => {}).finally(() => {
+      if (uiPrefsRead === read) uiPrefsRead = null;
+    });
+    return uiPrefsRead = read;
+  }
   window.__hubSyncUiPrefs = syncSharedUiPrefs;
-  void syncSharedUiPrefs();
   setInterval(whenShown(() => { void syncSharedUiPrefs(); }), 15000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void syncSharedUiPrefs();
@@ -4888,13 +5385,15 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
     const attention = (state.terms || []).filter((t) => t && (t.state === 'input' || t.state === 'approval')).length;
     hubVfx.setBadge(attention);
   }), 5000);
-  api('/api/delegation/config').then((r) => { if (r?.config) window.__hubDelegationConfig = r.config; }).catch(() => {});
-  window.HUB_OPS?.syncDelegationApprovals?.();
   setInterval(whenShown(() => { if (state.sel.kind === 'research' || state.research?.length) void refreshVisibleFeed('research'); }), 10000);
   setInterval(whenShown(() => { if (['home', 'usage'].includes(state.sel.kind)) void refreshUsage(); }), 120000);
-  if (/^t:\d+$/.test(open)) select({ kind: 'term', id: open.slice(2) }, qs.get('tab') || undefined);
-  else if (/^c:\d+$/.test(open)) select({ kind: 'console', id: open.slice(2) }, qs.get('tab') || undefined);
-  else if (open.startsWith('session:')) select({ kind: 'recent', id: open.slice(8) }, qs.get('tab') || undefined);
+  if (startGen !== viewGen) resumeVisibleFeeds();
+  else if (/^[tc]:\d+$/.test(open)) {
+    const sel = {kind:open[0] === 't' ? 'term' : 'console', id:open.slice(2)};
+    restoreTerminalRoute(sel, qs.get('tab') || undefined, location.hash ? previous : null);
+  }
+  else if (open.startsWith('session:')) select(historyTarget, qs.get('tab') || undefined);
+  else if (open === 'projects') select({ kind: 'projects' });
   else if (open === 'usage') select({ kind: 'usage' });
   else if (open === 'calendar') select({ kind: 'calendar' });
   else if (open === 'schedules') select({ kind: 'schedules' });
@@ -4915,55 +5414,46 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
   else if (open.startsWith('research:')) { state.rtab = { [open.slice(9)]: qs.get('tab') || 'overview' }; select({ kind: 'research', id: open.slice(9) }); }
   else if (qs.get('q')) { runSearch(qs.get('q')); }
   else {
-    let restored = null;
-    try {
-      const fromHash = selectionFromHash();
-      const previous = JSON.parse(localStorage.getItem('ach-last-sel') || 'null');
-      if (fromHash?.sel.kind === 'term' && previous?.sel?.kind === 'term' && previous.sel.id === fromHash.sel.id) {
-        fromHash.sel = { ...previous.sel, ...fromHash.sel };
-      }
-      if (fromHash?.sel.kind === 'recent' && previous?.sel?.archivedRecord?.sessionId === fromHash.sel.id) {
-        fromHash.sel.archivedRecord = previous.sel.archivedRecord;
-      }
-      const saved = fromHash || previous;
-      const s = saved?.sel;
-      if (s && ['home', 'terms', 'projects', 'appearance', 'usage', 'calendar', 'schedules', 'apps', 'gpu', 'vault', 'operator', 'recent', 'research', 'gemini', 'structured'].includes(s.kind)) restored = saved;
-      else if (s?.kind === 'term' && terminalExists(s.id)) restored = saved;
-      else if (s?.kind === 'console' && state.consoles.some((c) => String(c.id) === String(s.id))) restored = saved;
-    } catch {}
-    if (restored) select(restored.sel, restored.tab);
+    if (['term','console'].includes(restored?.sel.kind)) restoreTerminalRoute(restored.sel, restored.tab, previous);
+    else if (restored) select(restored.sel, restored.tab);
     else select({ kind: 'home' });
   }
+  // Let the selected view claim the first network slots on a busy relay.
+  if (!needRecent) void refreshRecent();
+  if (!needProjects && state.sel.kind !== 'projects') void refreshProjects();
+  void syncSharedUiPrefs();
+  window.HUB_OPS?.syncInboxBadge?.();
+  api('/api/delegation/config').then((r) => { if (r?.config) window.__hubDelegationConfig = r.config; }).catch(() => {});
+  window.HUB_OPS?.syncDelegationApprovals?.();
   if (state.sel.kind === 'home') {
     void refreshUsage();
     void refreshGpu();
-  } else if (state.sel.kind === 'usage') {
-    void refreshUsage();
   } else if (state.sel.kind === 'gpu') {
     void refreshGpu();
-  } else {
-    // Pre-warm AI usage state in background even when starting in a terminal/project view
-    setTimeout(() => { void refreshUsage(); }, 150);
+  } else if (state.sel.kind !== 'usage') {
+    // viewUsage owns its initial load. Never duplicate it during a quick navigation.
+    setTimeout(() => { if (!state.usage && state.sel.kind !== 'usage') void refreshUsage(); }, 150);
   }
-  void refreshResearch();
+  void refreshVisibleFeed('research');
+  let disconnectTimer;
   const eventsOnline = window.startHubEvents({
+    'term-seen': receiveTermSeen,
+    'attention-seen': event => window.receiveAlertReads?.(event),
     'chat-progress': event => window.ChatProgress?.refresh(event),
     disconnected: () => {
-      window.ChatProgress?.disconnect();
-      if (!document.hidden) $('.chat-scroll')?._triggerPoll?.();
+      clearTimeout(disconnectTimer);
+      disconnectTimer=setTimeout(()=>window.ChatProgress?.disconnect(),180);
+      wakeVisibleView();
     },
     ready: event => {
-      void window.ChatProgress?.refresh();
+      clearTimeout(disconnectTimer);
       state.transcriptEvents = !!event?.transcript;
-      if (document.hidden) return;
-      void refreshOverview();
-      void refreshVisibleFeed('gpu');
-      void refreshVisibleFeed('recent');
-      $('.chat-scroll')?._triggerPoll?.();
+      void window.ChatProgress?.refresh();
+      wakeVisibleView(true,true);
     },
-    overview: () => { if (!document.hidden || (desktopInvoke && state.notifyEnabled)) return refreshOverview(); },
-    gpu: () => refreshVisibleFeed('gpu'),
-    recent: () => refreshVisibleFeed('recent'),
+    overview: () => refreshChangedFeed('overview'),
+    gpu: () => refreshChangedFeed('gpu'),
+    recent: () => refreshChangedFeed('recent'),
     transcript: event => {
       if (!document.hidden && event.sessionId && event.sessionId === currentSessionId()) {
         $('.chat-scroll')?._notifyOutput?.();
@@ -4993,10 +5483,10 @@ if (desktopInvoke) window.addEventListener('hashchange', () => {
       if ((!eventsOnline() || state.hubDown) && (!document.hidden || (desktopInvoke && state.notifyEnabled))) await refreshOverview();
     } finally {
       const active = !document.hidden && state.terms.some(t => termStateOf(t) === 'busy');
-      setTimeout(pollOverview, active ? 2000 : 4000);
+      setTimeout(pollOverview, state.hubDown ? 2000 : hubReadPace.delay(active ? 2000 : 4000));
     }
   };
-  setTimeout(pollOverview, state.terms.some(t => termStateOf(t) === 'busy') ? 2000 : 4000);
+  setTimeout(pollOverview, state.hubDown || state.terms.some(t => termStateOf(t) === 'busy') ? 2000 : 4000);
   setInterval(whenShown(() => { if (!eventsOnline()) void refreshVisibleFeed('recent'); }), 10000);
   setInterval(whenShown(() => { if (!eventsOnline() && ['home', 'gpu'].includes(state.sel.kind)) void refreshGpu(); }), 5000);
 })();

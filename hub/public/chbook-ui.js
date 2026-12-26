@@ -3,8 +3,8 @@
 async function openCHBookActivity(scope) {
   const drawer = openDrawer({ title:scope==='local'?'허브 로컬 오류':'CHBook · 에이전트 활동', width:600, focus:true,
     bodyHTML:`<p role="status" class="chbook-status"></p><div class="review-controls" style="display:flex;flex-wrap:wrap;gap:var(--sp-2)">
-      <button class="btn-sm" data-sync>지금 동기화</button>
-      <button class="btn-sm" data-note>담화 작성</button><button class="btn-sm" data-request>후속 작업 요청</button></div>
+      <button class="btn-sm" data-sync>${ICO.refresh} 지금 동기화</button>
+      <button class="btn-sm" data-note>${ICO.mail} 담화 작성</button><button class="btn-sm" data-request>후속 작업 요청</button></div>
       <details class="chbook-options"><summary>자동 처리 설정</summary>
       <form data-options class="schedule-form">
         <strong>수신 및 로컬 등록</strong>

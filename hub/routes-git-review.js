@@ -154,7 +154,9 @@ async function buildPrDraft(root, run = runCmd) {
   return { ok: true, root, branch, base: baseBranch, dirtyCount, title, body: parts.join('\n'), commitCount: subjects.length };
 }
 
-function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send, body, authed, local, run = runCmd, inspectCi = inspectProjectCi, cliReview = runCliCrossReview }) {
+function createGitReviewRoutes({ hub = {}, projects, gitCheckpoints, inspectGit, send, body, authed, local, run = runCmd, inspectCi = inspectProjectCi, cliReview = runCliCrossReview }) {
+  // Project routes create this handler per request. Keep fingerprints for the Hub lifetime.
+  const gitRows = hub.gitReviewRows ??= require('./remote-rows')();
   const resolveCwd = (pid, rawCwd) => {
     const proj = pid ? projects.list().find((x) => x.id === pid) : null;
     return String(rawCwd || proj?.cwd || '').trim();
@@ -206,22 +208,32 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
       if (p === '/api/git/history' && req.method === 'GET') {
         const data=await require('./git-history')(url.searchParams.get('cwd') || '',url.searchParams.get('ref') || '',run,url.searchParams.get('scope')==='local',
           Number(url.searchParams.get('skip')),url.searchParams.get('after'));
-        send(res,200,data);
+        send(res,200,data.ok ? gitRows(data,'refs:'+data.root,['branches','commits'],url.searchParams.get('rows')) : data);
         return true;
       }
       if (p === '/api/git/review' && req.method === 'GET') {
-        const cwd = resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
         const summary = url.searchParams.get('summary') === '1';
+        const id = url.searchParams.get('ownerTerm');
+        const startedAt=Number(url.searchParams.get('resolveStarted'));
+        const target = !summary && url.searchParams.has('resolveStarted')
+          ? await require('./git-target').target(hub,gitCheckpoints,{term:id,startedAt},false) : null;
+        const cwd = target ? target.suggested || target.cwd : resolveCwd(url.searchParams.get('id'), url.searchParams.get('cwd'));
+        function withTarget(data) {
+          if (!target) return data;
+          const owner=require('./git-workspace').owner(hub,id,startedAt);
+          if ((owner.gitTargetRevision || 0)!==target.revision) throw Error('Git 대상이 바뀌었습니다. 새로고침하세요.');
+          return {...data,target};
+        }
         const view = url.searchParams.get('view');
         const changesOnly = !summary && ['changes','checkpoints'].includes(view);
         const git = await inspectGit(cwd, summary ? { summary } : { includePushTarget:true, changesOnly });
-        if (!git.ok) { send(res, 200, git); return true; }
+        if (!git.ok) { send(res, 200, withTarget(git)); return true; }
         if (!summary) hub.watchEventGit?.(cwd);
-        const id = url.searchParams.get('ownerTerm');
-        const [ck, wt, shared] = await Promise.all([
+        const [ck, wt, shared, review] = await Promise.all([
           ['changes','worktrees'].includes(view) ? {} : gitCheckpoints.listCheckpoints(git.root, { resolved:true }).catch(() => ({ checkpoints: [] })),
           summary || changesOnly ? {} : gitCheckpoints.inspectWorktrees(git.root, collectWorktreeCtx()).catch(() => ({ worktrees: [], counts: { total: 0, safe: 0, referenced: 0, protected: 0 } })),
           !summary && id && hub.terms?.has(id) ? require('./git-workspace').peers(hub,git.root,gitCheckpoints,hub.terms.get(id)) : 0,
+          !summary && git.root && gitCheckpoints?.reviewStamp ? gitCheckpoints.reviewStamp(git.root) : null,
           !summary && view==='changes' && git.root ? require('./git-line-stats').changes(git, async (root,args) =>
             (await run('git',args,{cwd:root,timeout:3000,env:{GIT_OPTIONAL_LOCKS:'0',GIT_NO_LAZY_FETCH:'1'}})).stdout) : null,
         ]);
@@ -229,7 +241,8 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
           send(res,200,{ok:true,root:git.root,staged:git.staged,unstaged:git.unstaged,untracked:git.untracked,checkpoints:ck.checkpoints || []});
           return true;
         }
-        send(res, 200, { ...git, branchHistory:true, shared, lazyTabs:changesOnly ? view : false, checkpoints: ck.checkpoints || [], worktreeDetails: wt.worktrees || [], worktreeCounts: wt.counts || { total: 0, safe: 0, referenced: 0, protected: 0 } });
+        const result = { ...git, review, branchHistory:true, shared, lazyTabs:changesOnly ? view : false, checkpoints: ck.checkpoints || [], worktreeDetails: wt.worktrees || [], worktreeCounts: wt.counts || { total: 0, safe: 0, referenced: 0, protected: 0 } };
+        send(res,200,gitRows(withTarget(result),'files:'+git.root,['staged','unstaged','untracked'],url.searchParams.get('rows')));
         return true;
       }
       if (p === '/api/git/diff' && req.method === 'GET') {
@@ -289,7 +302,7 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
         if (p === '/api/git/unstage') { send(res, 200, await gitCheckpoints.unstageFile(cwd, b.file)); return true; }
         if (p === '/api/git/revert-file') { send(res, 200, await gitCheckpoints.revertFile(cwd, b.file, { untracked: !!b.untracked })); return true; }
         if (p === '/api/git/commit-message') { send(res, 200, await gitCheckpoints.draftCommitMessage(cwd)); return true; }
-        if (p === '/api/git/commit') { send(res, 200, await gitCheckpoints.commitChanges(cwd, b.message, { stageAll: !!b.stageAll, expectedStaged:b.expectedStaged })); return true; }
+        if (p === '/api/git/commit') { send(res, 200, await gitCheckpoints.commitChanges(cwd, b.message, { stageAll: !!b.stageAll, expectedStaged:b.expectedStaged, review:b.review || null })); return true; }
         if (p === '/api/git/push') { send(res, 200, await gitCheckpoints.pushChanges(cwd)); return true; }
         if (p === '/api/git/checkpoint') {
           send(res, 200, await gitCheckpoints.createCheckpoint(cwd, {
@@ -332,7 +345,7 @@ function createGitReviewRoutes({ hub, projects, gitCheckpoints, inspectGit, send
           if (String(b.commitMessage || '').trim()) {
             const { stdout: st } = await run('git', ['status', '--porcelain=v1'], { cwd: root });
             if (st.trim()) {
-              committed = await gitCheckpoints.commitChanges(root, String(b.commitMessage).trim(), { stageAll: b.stageAll !== false });
+              committed = await gitCheckpoints.commitChanges(root, String(b.commitMessage).trim(), { stageAll: b.stageAll !== false, review:b.review || null });
             }
           }
           let pushed = null;

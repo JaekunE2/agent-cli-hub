@@ -54,5 +54,36 @@ test('restart during a write never repeats it, known non-delivery permits retry'
   await receive(input, () => [409, { delivery: 'not-sent' }]);
   await assert.rejects(receive(input, () => { throw Error('interrupted'); }), /interrupted/);
   assert.equal((await terminalReceipts(root)(input, assert.fail))[1].code, 'DELIVERY_UNKNOWN');
-  assert.equal((await receive({ deliveryId: '../invalid' }, assert.fail))[1].code, 'INVALID_DELIVERY_ID');
+  const [,invalid]=await receive({ deliveryId: '../invalid' }, assert.fail);
+  assert.equal(invalid.code, 'INVALID_DELIVERY_ID');
+});
+
+test('receipt maintenance runs after acknowledgement and keeps recent or unrelated files',async t=>{
+  const {root,input,receive}=fixture(t);
+  const dir=path.join(root,'data','terminal-receipts');
+  fs.mkdirSync(dir,{recursive:true});
+  const paths=['a'.repeat(64)+'.json','b'.repeat(64)+'.json','other.json'].map(n=>path.join(dir,n));
+  for(const f of paths)fs.writeFileSync(f,'{}');
+  for(const f of [paths[0],paths[2]])fs.utimesSync(f,1,1);
+  const ack=await receive(input,async()=>[200,{ok:true}]);
+  assert.equal(ack[1].ok,true);
+  assert.equal(fs.existsSync(paths[0]),true);
+  for(let i=0;i<100 && fs.existsSync(paths[0]);i++)await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual(paths.map(file=>fs.existsSync(file)),[false,true,true]);
+  assert.equal((await receive(input))[1].replayed,true);
+});
+
+test('interrupted acknowledgement uses the same PTY queue without another write',async t=>{
+  const {root,input,receive}=fixture(t);
+  const id=require('../terminal-receipts').queueKey(input.deliveryId);
+  const term={startedAt:11,exited:null,meta:{queuedChat:[{id,text:'changed after enqueue'}]}};
+  const restarted=terminalReceipts(root,false,new Map([['10',term]]));
+  await assert.rejects(receive(input,async()=>{throw Error('connection lost')}));
+  assert.equal((await restarted({...input,text:'other'}))[1].code,'DELIVERY_CONFLICT');
+  assert.equal((await restarted(input,assert.fail))[1].queueId,id);
+  term.startedAt++;
+  assert.equal((await restarted(input))[1].code,'DELIVERY_UNKNOWN');
+  term.startedAt--;
+  term.meta={queuedChatReceipts:[{id,state:'confirmed'}]};
+  assert.deepEqual(await restarted(input),[200,{ok:true,replayed:true}]);
 });

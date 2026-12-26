@@ -49,3 +49,25 @@ test('push clicks only open Hub session routes, reuse main Hub windows without r
   assert.deepEqual(calls,['focused']);
   assert.equal(await click({url:'/#term:1:chat'}),'reload');
 });
+
+test('relay notification clicks and icons stay with the subscribing Hub', async () => {
+  const origin='https://relay.test', path='/h/alpha/';
+  let routed, notice;
+  const handlers={};
+  const self={
+    location:{origin}, addEventListener(type,fn){handlers[type]=fn;},
+    registration:{scope:origin+path,showNotification(title,opts){notice=opts;}},
+    clients:{matchAll:()=>[{url:origin+'/h/other/',focused:true},{url:origin+'/'}],
+      openWindow:url=>{routed=url;}},
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../plugins/mobile-web/push-worker'),'utf8'),{self,URL});
+  handlers.push({data:{json:()=>({target:'term:7',status:'done'})},waitUntil(){}});
+  assert.equal(notice.icon,path+'icon-192.png');
+  assert.notEqual(notice.tag,'hub-term:7');
+  let work;
+  for (const [data,expected] of [[notice.data,path+'#term:7:chat'],[{url:origin+'/h/other/'},path]]) {
+    handlers.notificationclick({notification:{data,close(){}},waitUntil:p=>work=p});
+    await work;
+    assert.equal(routed,expected);
+  }
+});

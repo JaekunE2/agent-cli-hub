@@ -7,10 +7,28 @@ window.smartDiagnose=async(view,term,cwd,turn)=>{
   health.replaceChildren();
   const timing=document.createElement('details');
   timing.innerHTML='<summary>지연 측정</summary><span role="status"></span>';
+  const recent=document.createElement('div');
+  recent.className='ums';
+  timing.append(recent);
+  const update=()=>{
+    const sample=hubReadPace.diagnosis();
+    timing.querySelector('summary').textContent='지연 측정'+(sample.label?' · '+sample.label:'');
+    recent.replaceChildren();
+    const lines=[sample.detail,...sample.measurements].filter(Boolean);
+    if(!lines.length)return;
+    recent.append('최근 30초');
+    for (const line of lines){
+      const div=document.createElement('div');
+      div.textContent=line;
+      recent.append(div);
+    }
+  };
+  update();
   view.append(timing);
   timing.ontoggle=async()=>{
     if(!timing.open||timing.busy)return;
     timing.busy=true;
+    update();
     const output=$('span',timing);
     output.textContent='측정 중…';
     const start=performance.now();
@@ -22,6 +40,9 @@ window.smartDiagnose=async(view,term,cwd,turn)=>{
         '화면 두 프레임'+' '+await frame+' ms';
     }catch(e){output.textContent=e.message;}
     finally{timing.busy=false;}
+    const recent=term?.id && clientIncidents.find(row=>row.kind==='세션 전환' &&
+      row.id===String(term.id) && row.at>=Math.max(term.startedAt||0,Date.now()-900000));
+    if(recent) output.append(document.createElement('br'),'최근 세션 전환 · '+recent.detail);
   };
   function check(label,read,format) {
     const line=document.createElement('div');

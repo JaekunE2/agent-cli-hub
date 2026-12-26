@@ -106,7 +106,27 @@ function readWorkspaceFile(cwd, filePath) {
   };
 }
 
-async function writeWorkspaceFile(cwd, filePath, content, { expectedHash = '', expectedMtimeMs = 0, force = false, beforeWrite = null } = {}) {
+function checkWorkspaceVersion(full, {expectedHash,expectedMtimeMs,expectedMissing,force}={}) {
+  const stat=fs.statSync(full,{throwIfNoEntry:false});
+  if (stat && !stat.isFile()) throw new Error('일반 파일만 열 수 있습니다.');
+  if (stat?.size>MAX_FILE_BYTES*2) throw new Error('저장 가능한 최대 크기(2MB)를 초과했습니다.');
+  const hash=stat && sha256(fs.readFileSync(full));
+  if (!force) {
+    if (!stat && (expectedHash || expectedMtimeMs)) {
+      throw Object.assign(new Error('파일이 외부에서 삭제되었습니다. 새로고침 후 확인하거나 강제 저장하세요.'),
+        {conflict:true,missing:true});
+    }
+    const changed=expectedHash ? hash!==expectedHash :
+      expectedMtimeMs && Math.round(stat.mtimeMs)!==Math.round(Number(expectedMtimeMs));
+    if ((expectedMissing && stat) || changed) {
+      throw Object.assign(new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.'),
+        {conflict:true,currentHash:hash});
+    }
+  }
+  return stat ? {expectedHash:hash} : {expectedMissing:true};
+}
+
+async function writeWorkspaceFile(cwd, filePath, content, options = {}) {
   const root = normalizeRoot(cwd);
   const { rel, full } = assertInsideRoot(root, filePath);
   if (!rel) throw new Error('파일 경로를 지정하세요.');
@@ -114,39 +134,23 @@ async function writeWorkspaceFile(cwd, filePath, content, { expectedHash = '', e
   if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES * 2) {
     throw new Error('저장 가능한 최대 크기(2MB)를 초과했습니다.');
   }
-  if (!force && (expectedHash || expectedMtimeMs)) {
-    if (!fs.existsSync(full)) {
-      const err = new Error('파일이 외부에서 삭제되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
-      err.conflict = true;
-      throw err;
-    }
-    if (expectedHash) {
-      const curHash = sha256(fs.readFileSync(full));
-      if (curHash !== String(expectedHash)) {
-        const err = new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
-        err.conflict = true;
-        throw err;
-      }
-    } else if (expectedMtimeMs) {
-      const curMtime = Math.round(fs.statSync(full).mtimeMs);
-      if (curMtime !== Math.round(Number(expectedMtimeMs))) {
-        const err = new Error('파일이 외부에서 변경되었습니다. 새로고침 후 확인하거나 강제 저장하세요.');
-        err.conflict = true;
-        throw err;
-      }
-    }
-  }
-  if (typeof beforeWrite === 'function') {
-    await beforeWrite({ root, rel, full });
-  }
-  assertInsideRoot(root, rel);
-  if (!force && expectedHash && (!fs.existsSync(full) || sha256(fs.readFileSync(full)) !== expectedHash)) {
-    throw Object.assign(new Error('파일이 저장 중 변경되었습니다.'), { conflict: true });
+  const version=checkWorkspaceVersion(full,options);
+  if (typeof options.beforeWrite==='function') {
+    await options.beforeWrite({root,rel,full});
+    assertInsideRoot(root,rel);
   }
   fs.mkdirSync(path.dirname(full), { recursive: true });
-  const tmp = `${full}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, content, 'utf8');
-  fs.renameSync(tmp, full);
+  const tmp = `${full}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp,content,{encoding:'utf8',flag:'wx'});
+    // The original can change while the temporary file is written.
+    assertInsideRoot(root,rel);
+    checkWorkspaceVersion(full,version);
+    fs.renameSync(tmp,full);
+  } catch (err) {
+    if (err.code!=='EEXIST') fs.rmSync(tmp,{force:true});
+    throw err;
+  }
   const st = fs.statSync(full);
   return {
     ok: true,
@@ -172,13 +176,13 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   }
   const needle = caseSensitive ? q : q.toLowerCase();
   let scannedBytes = 0;
-  const scanSingleFile = (full, relFile, matches) => {
+  const scanSingleFile = async (full, relFile, matches) => {
     let st;
-    try { st = fs.lstatSync(full); } catch { return false; }
+    try { st = await fs.promises.lstat(full); } catch { return false; }
     if (!st.isFile() || st.size === 0 || st.size > 512 * 1024) return false;
     if ((scannedBytes += st.size) > 32 * 1024 * 1024) return true;
     let buf;
-    try { buf = fs.readFileSync(full); } catch { return false; }
+    try { buf = await fs.promises.readFile(full,{signal}); } catch { signal?.throwIfAborted(); return false; }
     if (isProbablyBinary(buf)) return false;
     const lines = buf.toString('utf8').split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
@@ -200,16 +204,18 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
     const args = ['grep', '-z', '-n', '-I', '--no-color', ...(caseSensitive ? [] : ['-i']), ...(regex ? ['-E'] : ['-F']), '-e', q, '--', '.', ...exclusions];
     const { stdout } = await execFileAsync('git', args, {
       cwd: root,
-      timeout: 8000,
+      signal, timeout: 8000,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
     });
     isGitRepo = true;
     for (const m of stdout.matchAll(/([^\0]+)\0(\d+)\0([^\n]*)\n/g)) {
+      if (matchFile && !matchFile(m[1])) continue;
       if (gitMatches.length >= cap) { gitTruncated = true; break; }
       gitMatches.push({ file: m[1], line: Number(m[2]), text: m[3].slice(0, 260) });
     }
   } catch (e) {
+    signal?.throwIfAborted();
     // git grep returns exit code 1 when there are 0 matches inside a valid git repo
     if (e && e.code === 1 && !String(e.stderr || '').trim()) {
       isGitRepo = true;
@@ -221,23 +227,25 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
       try {
         const { stdout: untrackedRaw } = await execFileAsync('git', ['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...exclusions], {
           cwd: root,
-          timeout: 5000,
+          signal, timeout: 5000,
           maxBuffer: 4 * 1024 * 1024,
           windowsHide: true,
         });
         let visited = 0;
         for (const relFile of untrackedRaw.split('\0').filter(Boolean)) {
+          signal?.throwIfAborted();
           if (gitTruncated) break;
           if (relFile.split('/').some(part => SKIP_DIRS.has(part.toLowerCase()))) continue;
+          if (matchFile && !matchFile(relFile)) continue;
           if (++visited > 1500) { gitTruncated = true; break; }
           if (visited % 50 === 0) await new Promise(resolve => setImmediate(resolve));
           const full = path.resolve(root, relFile);
-          if (scanSingleFile(full, relFile.replace(/\\/g, '/'), gitMatches)) {
+          if (await scanSingleFile(full, relFile.replace(/\\/g, '/'), gitMatches)) {
             gitTruncated = true;
             break;
           }
         }
-      } catch { gitTruncated = true; }
+      } catch { signal?.throwIfAborted(); gitTruncated = true; }
     }
     return { ok: true, root, query: q, matches: gitMatches, truncated: gitTruncated, engine: 'git-grep' };
   }
@@ -247,26 +255,27 @@ async function searchWorkspaceCode(cwd, query, { regex = false, caseSensitive = 
   let truncated = false;
   let visited = 0;
 
-  const walk = (dir, relBase) => {
+  const walk = async (dir, relBase) => {
     if (truncated || visited > 1500) return;
     let ents;
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of ents) {
       signal?.throwIfAborted();
       if (truncated || visited > 1500) return;
       const relative = relBase ? `${relBase}/${ent.name}` : ent.name;
       if (allowPath && !allowPath(relative)) continue;
       if (ent.isDirectory()) {
-        if (!SKIP_DIRS.has(ent.name.toLowerCase())) walk(path.join(dir, ent.name), relative);
+        if (!SKIP_DIRS.has(ent.name.toLowerCase())) await walk(path.join(dir, ent.name), relative);
       } else if (ent.isFile()) {
         visited++;
         if (matchFile && !matchFile(relative)) continue;
         const full = path.join(dir, ent.name);
-        if (scanSingleFile(full, relative, matches)) { truncated = true; return; }
+        if (await scanSingleFile(full, relative, matches)) { truncated = true; return; }
       }
     }
   };
-  walk(root, '');
+  await walk(root, '');
+  signal?.throwIfAborted();
   return { ok: true, root, query: q, matches, truncated: truncated || visited > 1500, engine: 'fs-scan' };
 }
 
@@ -275,6 +284,7 @@ module.exports = {
   SKIP_DIRS,
   listTree,
   readWorkspaceFile,
+  checkWorkspaceVersion,
   writeWorkspaceFile,
   searchWorkspaceCode,
   assertInsideRoot,

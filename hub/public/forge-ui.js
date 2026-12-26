@@ -23,7 +23,7 @@ function mountForgeReview(drawer,query) {
       area.replaceChildren();
       if (ref) {
         const ready=commit && commit===ref.commit;
-        status.textContent=notes ? '리뷰 의견 '+notes.length+'건'+(ready?'':' · 읽기 전용. 작업 폴더와 요청 커밋을 일치시켜야 등록할 수 있습니다.') : '요청을 확인하세요.';
+        status.textContent=notes ? '외부 의견 '+notes.length+'건 · 검토 자료로만 등록'+(ready?'':' · 읽기 전용. 작업 폴더와 요청 커밋을 일치시켜야 등록할 수 있습니다.') : '요청을 확인하세요.';
         if(data.reviewError)status.textContent=data.reviewError;
         area.innerHTML=`<a href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">#${ref.number} 열기</a>`;
         for(const note of notes || []) {

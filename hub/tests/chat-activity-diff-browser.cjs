@@ -17,6 +17,11 @@ const {chromium} = require('playwright');
       div.innerHTML=md('```diff\n'+text+'\n```');
       document.body.append(div);
       const count=div.querySelector('.diff-counts');
+      // The work card owns file counts. The turn footer only summarizes activity.
+      const result=document.createElement('div');
+      result.innerHTML=chatWorkCardHTML({id:'turn',checks:[],files:[
+        {path:'demo.js',hasDiff:true,added:2,removed:1}
+      ]},true)+HUB_UX.buildTurnFooterHTML({toolCount:1});
       return [
         meta({}).dormant,meta({lastInputAt:now}).dormant,meta({needsInput:true}).dormant,
         meta({turnActive:true,status:'busy'}).state,meta({agent:'shell'}).dormant,
@@ -24,10 +29,13 @@ const {chromium} = require('playwright');
         count.textContent,div.querySelector('pre').textContent===text,
         div.querySelectorAll('img').length,
         getComputedStyle(div.querySelector('.pg-dl-add')).color!==getComputedStyle(div.querySelector('.pg-dl-del')).color,
-        HUB_UX.buildTurnFooterHTML({toolCount:1,hasEdits:true}).includes('diff-counts')
+        result.querySelector('.chat-work-summary .diff-counts').textContent,
+        result.querySelector('.chat-work-file .diff-counts').textContent,
+        result.querySelector('.turn-ux-meta').textContent.includes('도구 1건'),
+        result.querySelectorAll('.turn-ux-foot .diff-counts').length
       ];
     });
-    assert.deepEqual(result,[true,false,false,'busy',false,true,'+2 -1',true,0,true,true]);
+    assert.deepEqual(result,[true,false,false,'busy',false,true,'+2 -1',true,0,true,'+2 −1','+2 −1',true,0]);
     console.log('PASS idle Codex redraws and diff markup');
   }finally{await browser.close();await app.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

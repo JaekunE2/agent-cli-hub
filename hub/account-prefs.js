@@ -31,11 +31,11 @@ function createAccountPrefsStore({ file = DEFAULT_FILE, cleanModelEffort } = {})
 
   let state = load();
 
-  const persist = () => {
+  const persist = (next) => {
     const dir = path.dirname(file);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
     fs.renameSync(tmp, file);
   };
 
@@ -58,16 +58,22 @@ function createAccountPrefsStore({ file = DEFAULT_FILE, cleanModelEffort } = {})
     return { model: '', effort: '' };
   };
 
-  const save = ({ account = '', agent = '', model = '', effort = '', updateCli = true } = {}) => {
+  const save = ({ account = '', agent = '', model = '', effort = '', updateCli = true, expected } = {}) => {
     const ag = VALID_AGENTS.has(agent) ? agent : 'claude';
     const key = normalizeAccountKey(account, ag);
     const me = clean(model, effort);
-    const now = Date.now();
-    state.byAccount[key] = { agent: ag, model: me.model, effort: me.effort, updatedAt: now };
-    if (updateCli) {
-      state.byCli[ag] = { account: key, model: me.model, effort: me.effort, updatedAt: now };
+    const prev = state.byAccount[key], cli = state.byCli[ag];
+    const same = entry => entry?.model === me.model && entry?.effort === me.effort;
+    if (prev?.agent === ag && same(prev) && (!updateCli || (cli?.account === key && same(cli)))) return get();
+    if (expected && (expected.account !== (prev?.updatedAt || 0) || expected.cli !== (cli?.updatedAt || 0))) {
+      throw Object.assign(new Error('Account preferences have changed'), {code: 'PREF_CHANGED'});
     }
-    persist();
+    const now = Math.max(Date.now(), (Number(prev?.updatedAt) || 0)+1, (Number(cli?.updatedAt) || 0)+1);
+    const next = get();
+    next.byAccount[key] = { agent: ag, model: me.model, effort: me.effort, updatedAt: now };
+    if (updateCli) next.byCli[ag] = { account: key, model: me.model, effort: me.effort, updatedAt: now };
+    persist(next);
+    state = next;
     return get();
   };
 
@@ -104,4 +110,10 @@ function buildRecoveryLaunchArgs({ cli, rawArgs = [], sessionId = '', model = ''
   return [...rawArgs];
 }
 
-module.exports = { createAccountPrefsStore, normalizeAccountKey, buildRecoveryLaunchArgs };
+// A preferences write must never turn a successful launch into a retryable failure.
+function rememberLaunchPrefs(store, prefs) {
+  try { store.save(prefs); }
+  catch { console.warn('[account-prefs] Could not save launch defaults'); }
+}
+
+module.exports = { createAccountPrefsStore, normalizeAccountKey, buildRecoveryLaunchArgs, rememberLaunchPrefs };

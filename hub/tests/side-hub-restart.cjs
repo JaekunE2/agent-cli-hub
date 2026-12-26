@@ -9,9 +9,20 @@ const {wait}=require('./side-hub-fixture.cjs');
     const first=await f.boot();
     assert.deepEqual(first.terms,[]);
     console.log('side instance connected',f.url);
+    const stamp=kind=>fs.statSync(path.join(f.cwd,'data','ui-cache',kind+'.pack'),{throwIfNoEntry:false})?.mtimeMs;
+    await wait(()=>stamp('js') && stamp('css'));
+    const jsAt=stamp('js'),cssAt=stamp('css');
     const page=await (await fetch(f.url)).text();
     const urls=[...page.matchAll(/(?:src|href)="(\/[^"]+\.(?:css|js)(?:\?[^"]*)?)"/g)].map(m=>m[1]);
-    assert.ok(urls.length>90);
+    for(const kind of ['js','css']){
+      const bundle=urls.find(u=>u.startsWith('/hub-bundle.'+kind+'?'));
+      assert.ok(bundle,'missing '+kind+' bundle');
+      assert.equal(new URL(bundle,f.url).searchParams.get('v'),first.uiRevision);
+    }
+    const source=fs.readFileSync(path.join(f.cwd,'public','index.html'),'utf8');
+    const assets=[...source.matchAll(/(?:src|href)="(\/[^"?#]+\.(?:css|js))"/g)].map(m=>m[1]);
+    assert.ok(assets.length>90);
+    urls.push(...assets);
     for(const u of urls){
       const r=await fetch(f.url+u);
       await r.body.cancel();
@@ -34,6 +45,8 @@ const {wait}=require('./side-hub-fixture.cjs');
     fs.appendFileSync(path.join(f.cwd,'public','styles.css'),'/* new version */');
     const o=await f.boot();
     assert.notEqual(o.uiRevision,first.uiRevision);
+    await wait(()=>stamp('css')>cssAt);
+    assert.equal(stamp('js'),jsAt,'unchanged JS should survive both restarts');
     assert.equal(o.terms.length,1);
     const restored=o.terms[0];
     const info=(await wait(async()=>{

@@ -150,6 +150,7 @@ function createProjectCandidates(hub, runner) {
       const screen = require('./candidate-screen').settings(input.screen);
       const test = screen && !input.path ? null : await testFile(cwd, input.path);
       const id = randomUUID();
+      require('./git-internal-paths').assertOutside(base.root);
       const parent = path.join(base.root, '.hub-worktrees');
       await fs.mkdir(parent, { recursive: true });
       const realParent = await fs.realpath(parent);

@@ -31,7 +31,7 @@ async function evaluate(name,source,security=false,content){
       await fs.writeFile(path.join(dest,'SKILL.md'),content);
     }
     await fs.access(path.join(dest,'SKILL.md'));
-    const args=['--offline','--python','3.13','--from','skillevaluator==1.4.0','skillevaluator',
+    const args=['--offline','--python','3.13','--from','skillevaluator==1.5.0','skillevaluator',
       'tier1',dest,'--no-llm','--checks','schema,quality,unicode,harness'+(security?',security':''),'-r','json','-o',dir];
     const env={UV_OFFLINE:'1',PYTHONUTF8:'1'};
     for(const [key,value] of Object.entries(process.env))

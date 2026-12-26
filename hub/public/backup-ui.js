@@ -8,7 +8,7 @@
       width: 520,
       focus: true,
       bodyHTML: `<div data-bk-root style="display:flex;flex-direction:column;gap:12px">
-        <div class="ums">UI 설정·세션 그룹·프롬프트 스니펫·플레이북(SKILL.md)을 단일 JSON으로 백업/복원합니다. <b>토큰·API 키·웹훅 시크릿·대화 기록은 포함되지 않습니다.</b></div>
+        <div class="ums">프로젝트 위키는 각 위키의 문서 목록에서 따로 백업하고 복원합니다. UI 설정·세션 그룹·프롬프트 스니펫·플레이북(SKILL.md)을 단일 JSON으로 백업/복원합니다. <b>토큰·API 키·웹훅 시크릿·대화 기록은 포함되지 않습니다.</b></div>
         <section class="pg-card" style="padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <strong>1. 현재 설정 내보내기</strong>
           <button type="button" class="primary btn-sm" data-bk-export>JSON 백업 다운로드</button>

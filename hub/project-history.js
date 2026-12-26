@@ -18,12 +18,16 @@ function projectSession(term, agent, docs, agySessionId) {
   const { projectPrompt, spawnedAt } = term.meta;
   if (!projectPrompt || !spawnedAt || !term.cwd) return null;
   const cwd = path.resolve(term.cwd).toLowerCase();
-  const matches = [...docs].filter(d => {
-    if (d.agent !== 'codex' || !d.cwd || path.resolve(d.cwd).toLowerCase() !== cwd) return false;
-    const first = d.msgs.find(m => m.role === 'user');
-    return first && Date.parse(first.ts) >= spawnedAt - 1000 && (first.promptDigest || fingerprint(first.text)) === projectPrompt;
-  });
-  return matches.length === 1 ? sessionId(matches[0].id) : null;
+  let match;
+  for (const d of docs) {
+    if (d.agent !== 'codex' || !d.cwd) continue;
+    const first = d.msgs?.find(m => m.role === 'user');
+    if (!first || !(Date.parse(first.ts) >= spawnedAt - 1000) || path.resolve(d.cwd).toLowerCase() !== cwd ||
+        (first.promptDigest || fingerprint(first.text)) !== projectPrompt) continue;
+    if (match) return null;
+    match = d;
+  }
+  return sessionId(match?.id);
 }
 function projectDeliveryResult(hub, term, { includeReply = false } = {}) {
   const at = term.meta?.projectDelivery?.at || term.meta?.spawnedAt;

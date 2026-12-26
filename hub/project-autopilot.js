@@ -58,7 +58,7 @@ function execGit(cwd, args, timeout = 8000, overrides) {
  * Return planned tasks whose prerequisites (`after`) are all `done`, not `autoExclude`, and have no live terminal running.
  */
 function automaticProjectTask(project, task) {
-  return project.autopilot || (task?.leaderTurnId && !task.autoExclude);
+  return !project.pausedAt && (project.autopilot || (task?.leaderTurnId && !task.autoExclude));
 }
 
 function managedTask(project, task) {
@@ -125,7 +125,7 @@ function reviewWorkspace(project, task) {
 const reviewDir = (hub, run) => path.join(hub.baseDir || __dirname, 'data', 'review-runs', run.id);
 
 async function ensureTaskWorktree(projectCwd, taskId, base, canAdvance) {
-  if (!projectCwd || !taskId || !fs.existsSync(projectCwd)) return '';
+  if (!projectCwd || !taskId || !fs.existsSync(projectCwd) || require('./git-internal-paths').internal(projectCwd)) return '';
   if (!base) base = (await execGit(projectCwd, ['rev-parse', '--verify', 'HEAD'], 5000)).stdout.trim();
   if (!/^[a-f0-9]{40,64}$/.test(base)) return '';
   const id8 = taskBranchId(taskId);
@@ -140,7 +140,13 @@ async function ensureTaskWorktree(projectCwd, taskId, base, canAdvance) {
   return added.ok && fs.existsSync(wtPath) ? wtPath : '';
 }
 
-async function prepareTaskMerge(projectCwd, taskId, worktreePath, { commitChanges = true, repo } = {}) {
+async function reviewGit(cwd,args,{timeout,env}={}) {
+  const result=await execGit(cwd,args,timeout,env);
+  if(!result.ok)throw Error(result.stderr.trim()||'Git 검토 기준을 확인하지 못했습니다.');
+  return result.stdout;
+}
+
+async function prepareTaskMerge(projectCwd, taskId, worktreePath, { commitChanges = true, repo, stamp } = {}) {
   if (!projectCwd || !worktreePath || !fs.existsSync(worktreePath)) return { ok: false, error: '격리 작업 폴더를 찾을 수 없습니다.' };
   const id8 = taskBranchId(taskId);
   const workspace = folderKey(worktreePath);
@@ -157,12 +163,15 @@ async function prepareTaskMerge(projectCwd, taskId, worktreePath, { commitChange
     return { ok: false, error: '격리 작업 브랜치가 일치하지 않습니다.' };
   }
   if (!st.ok) return { ok: false, error: st.stderr.trim() };
-  if (!st.stdout.trim()) return { ok: true, branch, commit: source.commit };
+  if (!st.stdout.trim()) {
+    if(commitChanges && stamp && (await require('./git-review-stamp')(source.root,reviewGit)).all!==stamp.all)
+      return {ok:false,error:'검토 후 작업 트리가 변경되었습니다.'};
+    return { ok: true, branch, commit: source.commit };
+  }
   if (!commitChanges) return { ok: false, error: '격리 폴더에 검토 이후 변경된 파일이 있습니다. 다시 검토하세요.' };
-  const added = await execGit(worktreePath, ['add', '-A'], 8000);
-  if (!added.ok) return { ok: false, error: added.stderr.trim() };
-  const committed = await execGit(worktreePath, ['commit', '-m', `hub: task ${id8}`], 10_000);
-  if (!committed.ok) return { ok: false, error: (committed.stderr || committed.stdout).trim() };
+  try {
+    await require('./git-reviewed-commit')(source.root,reviewGit,stamp,true,`hub: task ${id8}`);
+  } catch(error) { return {ok:false,error:error.message}; }
   const head = await execGit(worktreePath, ['rev-parse', 'HEAD']);
   return head.ok ? { ok: true, branch, commit: head.stdout.trim() } : { ok: false, error: head.stderr.trim() };
 }
@@ -287,7 +296,7 @@ async function runProjectIntegration(hub, project, retryId, maxRetries) {
     return { reason, started: [] };
   }
   const byId = new Map(queue.map((task) => [task.id, task]));
-  const resolver = require('./project-execution-settings').mergeTarget(project, hub.projectHarness?.get?.());
+  const resolver = require('./project-execution-settings').mergeTarget(project, hub.projectHarness?.get?.(), hub);
   const apiMerge = ['local', 'claude-api'].includes(resolver.agent);
   if (!retryId && !run?.ids) {
     const delay = require('./project-merge-window').mergeDelay(project, byId, run?.queuedAt);
@@ -363,7 +372,8 @@ async function runProjectIntegration(hub, project, retryId, maxRetries) {
   const prepared = await prepareAll([...order.values()], task =>
     prepareTaskMerge(cwd, task.id, task.worktreePath, { commitChanges: false, repo }));
   const entries = prepared.entries;
-  let result = entries ? null : prepared;
+  const conflict=[...order.values()].map(task=>require('./project-writer').conflict(hub,project,task,null,true)).find(Boolean);
+  let result = conflict ? {ok:false,error:conflict} : entries ? null : prepared;
   if (!result) {
     update('merge-integrating', '통합 진행 중');
     try {
@@ -460,18 +470,19 @@ async function runProjectIntegration(hub, project, retryId, maxRetries) {
   return { approved: true, started };
 }
 
-async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxConcurrent = DEFAULT_MAX_CONCURRENT } = {}) {
-  if (!projectId || inFlight.has(projectId)) return { started: [] };
+async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxConcurrent = DEFAULT_MAX_CONCURRENT, onlyTurnId } = {}) {
+  if (!projectId || inFlight.has(projectId)) return { started: [], ...(onlyTurnId && {busy:true}) };
+  const inScope=t=>!onlyTurnId || require('./project-leader-outcome').available(t,onlyTurnId);
   inFlight.add(projectId);
   const started = [];
   try {
     let cur = hub.projects.list().find((x) => x.id === projectId);
-    if (!cur || (!cur.autopilot && !cur.tasks.some(task => task.leaderTurnId && !task.autoExclude && task.stage !== 'done'))) return { started };
-    if (require('./project-api-resume').dispatchAnswers(hub, cur)) {
+    if (!cur || cur.pausedAt || (!cur.autopilot && !cur.tasks.some(task => task.leaderTurnId && !task.autoExclude && task.stage !== 'done'))) return { started };
+    if (!onlyTurnId && require('./project-api-resume').dispatchAnswers(hub, cur)) {
       cur = hub.projects.list().find(x => x.id === projectId);
       if (!cur) return { started };
     }
-    const retries = cur.tasks.filter(t => queuedRetry(t) && managedTask(cur, t));
+    const retries = onlyTurnId?[]:cur.tasks.filter(t => queuedRetry(t) && managedTask(cur, t));
     if (retries.length) {
       await Promise.all(retries.map(async t => {
         const result = await retryTask(hub, projectId, t.id, dispatchRetryFeedback);
@@ -480,11 +491,11 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
       cur = hub.projects.list().find(x => x.id === projectId);
       if (!cur) return { started };
     }
-    if (hub.projectEvents && rollups(cur).length) hub.projectEvents.parents(projectId);
+    if (!onlyTurnId && hub.projectEvents && rollups(cur).length) hub.projectEvents.parents(projectId);
     const slots = freeSlots(hub, cur, null, maxConcurrent);
     const activeRuns = new Set(cur.tasks.map((task) => task.lastRun?.fileRunId));
     const completing = new Set((cur.fileRuns || []).filter((run) => activeRuns.has(run.id) && run.completingAt && !run.finishedAt).map((run) => run.cwd));
-    const ready = findReadyTasks(cur, [...hub.terms.values()]).filter(task => managedTask(cur, task) && !completing.has(versionWorkspace(cur, task.version)));
+    const ready = findReadyTasks(cur, [...hub.terms.values()]).filter(task => inScope(task) && managedTask(cur, task) && !completing.has(versionWorkspace(cur, task.version)));
     if (!ready.length) return { started };
     if (!slots) {
       dispatch.record(hub, cur, new Map(), new Map(ready.map(t => [t.id, { type: 'limit', message: '동시 실행 한도 대기' }])));
@@ -509,7 +520,8 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
     const isolatedGit = cur.worktreeIsolation !== false && projectGit?.ok;
     const regularEligible = rooted && !isolatedGit ? regular.slice(0, workingMain ? 0 : 1) : regular;
     const eligible = new Set([...regularEligible, ...isolated]);
-    const useWorktrees = isolatedGit && (workingMain || regular.length > 1 || regular.some(t => t.worktreePath || t.writePaths));
+    const writers=regular.filter(t=>t.writePaths?.length!==0 || t.worktreePath);
+    const useWorktrees = isolatedGit && writers.length && (workingMain || writers.length > 1 || writers.some(t => t.worktreePath || t.writePaths));
     const base = useWorktrees ? await baseline(execGit, cur.cwd, projectGit.stdout.trim()) : {};
     const preparing = new Set();
     const checkout = async t => {
@@ -545,14 +557,23 @@ async function runProjectAutopilot(hub, projectId, { autoDispatch = true, maxCon
       }
     }
     const latest = hub.projects.list().find(item => item.id === projectId);
-    if (!latest || latest.cwd !== cur.cwd || latest.maxConcurrent !== cur.maxConcurrent) return { started };
+    if (!latest || latest.pausedAt || latest.cwd !== cur.cwd || latest.maxConcurrent !== cur.maxConcurrent) return { started };
     if (freeSlots(hub, latest, null, maxConcurrent) < launchable.length) return { started };
-    const stillReady = new Map(findReadyTasks(latest, [...hub.terms.values()]).filter(task => managedTask(latest, task)).map(t => [t.id, t]));
+    const stillReady = new Map(findReadyTasks(latest, [...hub.terms.values()]).filter(task => inScope(task) && managedTask(latest, task)).map(t => [t.id, t]));
     if (ready.some(t => {
       const next = stillReady.get(t.id);
       return !next || next.version !== t.version || next.title !== t.title || next.detail !== t.detail
         || JSON.stringify(next.writePaths) !== JSON.stringify(t.writePaths) || hub.isProjectTaskStarting?.(projectId, t.id);
     }) || launchable.some(t => dispatch.owner(latest, t))) return { started };
+    for (let i=launchable.length-1;i>=0;i--) {
+      const task=launchable[i];
+      if(worktreeByTask.has(task.id))continue;
+      const reason=require('./project-writer').conflict(hub,latest,task);
+      if(reason){
+        waits.set(task.id,{type:'owner',message:reason});
+        launchable.splice(i,1);
+      }
+    }
     const starts = new Map(launchable.map(t => [t.id, worktreeByTask.has(t.id)
       ? { worktreePath: worktreeByTask.get(t.id), startBase: { commit: base.head, prefix: base.prefix, localChanges: base.dirty.length } }
       : { startBase: { current: true } }]));
@@ -835,7 +856,7 @@ async function inspectFileCopy(hub, project, task, group, copy, batch, recovery)
     return spec;
   });
   if (result.sessionId) hub.projects.remember?.([{ projectId: project.id, taskId: task.id, agent: result.agent,
-    accountId: result.account, sessionId: result.sessionId, tokens: result.tokens }]);
+    usageRole:"review", accountId: result.account, sessionId: result.sessionId, tokens: result.tokens }]);
   return result.verdict;
 }
 
@@ -944,8 +965,10 @@ function readReviewResult(spec, stdout) {
 
 async function dispatchRetryFeedback(hub, projectId, task, reason, retryNum, priorSessionId = '') {
   const project = hub.projects.list().find(p => p.id === projectId);
+  if(project?.pausedAt)return false;
   const retryPrompt = [
     `[자동 검토 반려 · 재시도 ${retryNum}/${MAX_AUTO_RETRIES}]`,
+    project.decisions && '[프로젝트 공유 결정] '+require('./project-harness').decisionVersion(project)+'\n'+project.decisions,
     `대상 작업: ${task.title}`,
     `반려 사유: ${reason}`,
     '위 지적 사항을 수정하고 검증 기준을 다시 확인한 뒤 완료해 주세요.',
@@ -957,6 +980,8 @@ async function dispatchRetryFeedback(hub, projectId, task, reason, retryNum, pri
   const liveTerm = !task.apiExecution && findTaskTerminal(hub, projectId, task.id, { liveOnly: true });
   if (liveTerm && task.lastRun?.termId && task.lastRun.termId !== liveTerm.id) throw new Error('기존 작업 터미널이 변경되었습니다.');
   if (liveTerm && hub.ptyPost) {
+    const sid=hub.termSessionId?.(liveTerm)||liveTerm.meta?.sessionId;
+    if(sid)hub.projects.remember?.([{projectId,taskId:task.id,sessionId:sid,usageRole:'mixed'}]);
     if (liveTerm._pendingPrompt || liveTerm._projectDispatchPending || hub.termInfo?.(liveTerm)?.status === 'busy') {
       throw new Error('기존 작업 터미널의 실행 또는 입력 요청을 먼저 확인하세요.');
     }
@@ -1015,7 +1040,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
   }
   const initialProject = hub.projects.list().find((x) => x.id === projectId);
   const initialTask = initialProject?.tasks?.find((x) => x.id === taskId);
-  if (!initialProject || !initialTask) return { started: [] };
+  if (!initialProject || !initialTask || (initialProject.pausedAt && (!force || autoMerge))) return { started: [] };
   if (initialTask.stage === 'doing' && ((initialTask.reviewStatus === 'awaiting-input' && !terminal)
     || terminal?._pendingPrompt || (initialTask.lastRun?.apiChatId && hub.structuredChat?.wait?.(initialTask.lastRun.apiChatId)))) {
     return { awaitingInput: true, started: [] };
@@ -1101,6 +1126,8 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
       if (!isReviewing(project)) return { skipped: true, started: [] };
       const wsDir = reviewWorkspace(project, taskOut ? initialTask : (project.tasks.find((x) => x.id === taskId) || initialTask));
       const scopeError = (initialTask.writePaths || initialTask.startBase?.commit) && await scopeProblem(execGit, initialTask, run);
+      const tree=initialTask.worktreePath && !scopeError && await metadata(execGit,initialTask.worktreePath);
+      const stamp=tree && await require('./git-review-stamp')(tree.root,reviewGit).catch(()=>null);
       const summary = scopeError ? '' : await readGitSummary(wsDir).catch(() => '');
       const lint = scopeError ? { ok: false, reason: scopeError } : lintEvidence(summary, taskOut || '');
       if (!lint.ok) {
@@ -1147,7 +1174,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
             return spec;
           });
           if (result.sessionId) {
-            hub.projects.remember?.([{ projectId, taskId, agent: result.agent, accountId: result.account, sessionId: result.sessionId, tokens: result.tokens }]);
+            hub.projects.remember?.([{ projectId, taskId, agent: result.agent, usageRole:"review", accountId: result.account, sessionId: result.sessionId, tokens: result.tokens }]);
             hub.overviewStale?.();
           }
           return result.verdict;
@@ -1208,7 +1235,7 @@ async function completeAutopilotTask(hub, projectId, taskId, { maxRetries = MAX_
       if (verdict?.verdict === 'APPROVE') {
         if (curTask.worktreePath) {
           const issue = await scopeProblem(execGit, curTask, run);
-          const prepared = issue ? { error: issue } : await prepareTaskMerge(curP.cwd, curTask.id, curTask.worktreePath);
+          const prepared = issue ? { error: issue } : await prepareTaskMerge(curP.cwd, curTask.id, curTask.worktreePath,{stamp});
           const changed = prepared.ok && curTask.startBase?.commit && prepared.commit !== curTask.startBase.commit
             && await scopeProblem(execGit, curTask, run);
           const unchanged = prepared.ok && ['plan', 'review', 'test'].includes(curTask.kind)
@@ -1311,13 +1338,14 @@ async function finishMergeSession(hub, project, targets, term) {
 }
 
 async function checkAutopilotCompletions(hub, sessionId) {
-  if (watcherBusy || !hub?.terms || !hub?.projects) return [];
+  if (hub?.stopping || watcherBusy || !hub?.terms || !hub?.projects) return [];
   watcherBusy = true;
   const scheduled = [];
   try {
     const now = Date.now();
     const recovering = (sessionId ? [] : hub.projects.list()).flatMap((project) => (project.tasks || [])
-      .filter((task) => task.stage === 'review' && task.reviewStatus === 'reviewing' && !task.reviewPaused
+      .filter((task) => task.stage === 'review' && !task.reviewPaused && !project.pausedAt && !project.archivedAt
+        && (task.reviewStatus === 'reviewing' || (!task.reviewStatus && task.reviewRun?.queuedAt && managedTask(project,task)))
         && (task.reviewRun?.retryAt || 0) <= now
         && !reviewInFlight.has(`${project.id}:${task.id}`) && !pendingReReview.has(`${project.id}:${task.id}`))
       .map((task) => {
@@ -1559,7 +1587,7 @@ async function checkAutopilotCompletions(hub, sessionId) {
     const activeMergeKeys = new Map(terms.filter(t => t.meta?.projectMerge?.projectId)
       .map(t => [String(t.id), t.meta.projectMerge]));
     for (let project of hub.projects.list()) {
-      if (!Array.isArray(project.tasks)) continue;
+      if (project.pausedAt || !Array.isArray(project.tasks)) continue;
       let recoveredMergeSession = false;
       const checkedMergeTasks = await Promise.all(project.tasks.map(async (tk) => {
         if (tk.stage === 'merge' && tk.reviewStatus === 'merge-session' && !tk.reviewPaused) {
@@ -1619,7 +1647,8 @@ async function checkAutopilotCompletions(hub, sessionId) {
       const recoveredTasks = project.tasks.map((tk) => {
         const tkKey = `${project.id}:${tk.id}`;
         if (tk.stage === 'doing' && tk.reviewStatus !== 'awaiting-input' && !tk.lastRun?.apiChatId && managedTask(project, tk) && !tk.reviewPaused && !inFlight.has(project.id) && !reviewInFlight.has(tkKey)) {
-          if (activeTermTaskKeys.has(tkKey)) {
+          if (activeTermTaskKeys.has(tkKey) || hub.isProjectTaskStarting?.(project.id,tk.id) ||
+              hub.getPtyHostPid && !hub.getPtyHostPid()) {
             orphanDoingTicks.delete(tkKey);
           } else {
             const ticks = (orphanDoingTicks.get(tkKey) || 0) + 1;
@@ -1627,6 +1656,10 @@ async function checkAutopilotCompletions(hub, sessionId) {
             if (ticks >= 4) {
               orphanDoingTicks.delete(tkKey);
               recoveredDoing = true;
+              if (tk.lastRun?.termId || tk.handoff?.termId) {
+                return { ...tk, reviewPaused:true,reviewStatus:'error',
+                  reviewNote:'이전 실행의 전송 결과를 확인할 수 없습니다. 중복 실행을 막았습니다. 대화 기록을 확인하세요.' };
+              }
               return { ...tk, stage: 'planned' };
             }
           }
@@ -1656,6 +1689,7 @@ async function checkAutopilotCompletions(hub, sessionId) {
 
 module.exports = {
   attachProjectEvents(hub) {
+    hub.projectWorkCount=()=>inFlight.size+reviewInFlight.size+operationLocks.size+sending.size;
     hub.projectEvents = require('./project-execution-events').executionEvents(hub, {
       start: runProjectAutopilot, complete: completeAutopilotTask, launching: inFlight, check: checkAutopilotCompletions,
       busy: key => reviewInFlight.has(key) || sending.has(key),

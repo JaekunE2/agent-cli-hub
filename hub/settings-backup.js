@@ -27,6 +27,9 @@ function exportHubSettings({ baseDir, vaultDir } = {}) {
   const uiPrefs = readJsonSafe(baseDir ? path.join(baseDir, 'data', 'ui-prefs.json') : '', {}) || {};
   const sessionGroups = readJsonSafe(baseDir ? path.join(baseDir, 'session-groups.json') : '', { groups: [], assignments: {} }) || { groups: [], assignments: {} };
 
+  if (baseDir && Array.isArray(sessionGroups.groups))
+    sessionGroups.groups=sessionGroups.groups.map(g=>g?.wikiRef?require('./wiki-storage').expand(baseDir,g):g);
+
   const snippetCandidates = [
     vaultDir ? path.join(vaultDir, 'slash-snippets.json') : '',
     baseDir ? path.join(baseDir, 'data', 'slash-snippets.json') : '',
@@ -114,7 +117,8 @@ function importHubSettings(bundle, { baseDir, vaultDir, dryRun = false } = {}) {
     const mergedGroups = [...(cur.groups || [])];
     for (const g of (Array.isArray(sessionGroups.groups) ? sessionGroups.groups : [])) {
       if (g?.id && !existingIds.has(g.id)) {
-        mergedGroups.push(g);
+        const {wikiRef,...portable}=g;
+        mergedGroups.push(portable);
         existingIds.add(g.id);
       }
     }

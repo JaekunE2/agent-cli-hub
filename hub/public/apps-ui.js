@@ -403,7 +403,7 @@
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;">
             ${!isRemote ? `<button type="button" class="primary btn-sm" id="btnExpOpenDir">${ICO.folder} 탐색기에서 열기</button>` : ''}
             <button type="button" class="btn-sm" id="btnExpCopyPath">${ICO.copy} 경로 복사</button>
-            <a class="btnlike btn-sm" id="btnExpBrowserDl" href="#" download>${ICO.upload} 파일 다운로드</a>
+            <a class="btnlike btn-sm" id="btnExpBrowserDl" href="#" download>${ICO.download} 파일 다운로드</a>
           </div>
         </div>
 
@@ -641,6 +641,7 @@
 
   function showAppSetup(body) {
     body.insertAdjacentHTML('beforeend', `<div class="h-empty-card apps-first">
+      ${window.hubAscii?.emblem?.('apps') || ''}
       <b>추가로 설치한 앱이 없습니다.</b>
       <div><button type="button" class="primary" id="btnEmptyStore">스토어에서 찾기</button>
         <span class="ums">등록된 카탈로그에서 앱을 골라 설치하세요.</span></div>

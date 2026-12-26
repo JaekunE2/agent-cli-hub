@@ -1,6 +1,59 @@
 let unmountSubagents;
 let positionSubagents;
 
+function subagentQuery({termId, sessionId}) {
+  const query = new URLSearchParams();
+  if (termId) {
+    query.set('termId', termId);
+    const term = state.terms?.find(t => String(t.id) === String(termId));
+    if (term?.startedAt) query.set('expectedStartedAt', term.startedAt);
+  }
+  if (sessionId) query.set('sessionId',sessionId);
+  return query;
+}
+
+const subagentStatus = { running:'실행 중', waiting:'대기 중', done:'완료', stopped:'중단', failed:'실패' };
+
+function openSubagentTarget(query, item) {
+  if (item.targetTermId) {
+    const target = state.terms.find(t => String(t.id) === String(item.targetTermId));
+    if ((item.targetStartedAt && target?.startedAt !== item.targetStartedAt) ||
+        (target?.sessionId && item.targetSessionId && target.sessionId !== item.targetSessionId)) {
+      toast('세션 상태가 변경되었습니다. 다시 열어 주세요.');
+      return;
+    }
+    select({kind:'term', id:item.targetTermId});
+  } else if (item.targetSessionId) select({kind:'recent', id:item.targetSessionId}, 'chat');
+  else return openSubagentViewerModal(query, item);
+}
+
+// Each view keeps its own base. A missing delta falls back to the original full response.
+function subagentReader(query, field, lifetime) {
+  const feed = field === 'events' ? 'subagent-detail' : 'subagents';
+  const path = `/api/session/${feed}?${query}`;
+  let base, active;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) active?.abort();
+  }, {signal:lifetime});
+  return async () => {
+    active = new AbortController();
+    const signal = AbortSignal.any([lifetime, active.signal, AbortSignal.timeout(15000)]);
+    const options = {requireOk:true, signal};
+    try {
+      const version = base?.revision ? '&revision=' + encodeURIComponent(base.revision) : '';
+      const raw = await api(path + '&rows=' + encodeURIComponent(base?.rowRevision || 'new') + version, options);
+      const key = field === 'events' ? 'revision' : 'rowRevision';
+      if (raw?.unchanged && raw[key] && raw[key] === base?.[key]) return base;
+      const data = raw?.unchanged ? null : expandHubRows(raw,base,[field]);
+      base = data || await api(path,options);
+      return base;
+    } catch (error) {
+      if (lifetime.aborted || active.signal.aborted) return null;
+      throw error;
+    }
+  };
+}
+
 function mountSubagents(bar, params) {
   const host = document.createElement('div');
   host.className = 'ts-subagent-control';
@@ -22,8 +75,9 @@ function mountSubagents(bar, params) {
   function setText(node, text) {
     if (node.textContent !== text) node.textContent = text;
   }
-  const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value));
+  const query = subagentQuery(params);
   const request = new AbortController();
+  const read = subagentReader(query,'subagents',request.signal);
   let viewer;
   positionSubagents = () => {
     const toolboxes = document.querySelectorAll('#view [data-ts-bar] .ts-right');
@@ -31,6 +85,13 @@ function mountSubagents(bar, params) {
     const target = toolbox || bar;
     if (host.parentElement !== target) target.append(host);
   };
+  const durations = new Map();
+  function elapsedText(ms) {
+    const unit = ms < 60_000 ? 'second' : ms < 3_600_000 ? 'minute' : 'hour';
+    const key = uiLocale() + unit;
+    if (!durations.has(key)) durations.set(key, new Intl.NumberFormat(uiLocale(), {style:'unit',unit}));
+    return durations.get(key).format(Math.floor(ms / {second:1000,minute:60_000,hour:3_600_000}[unit]));
+  }
   let items = [], pending = false, failure = '';
   let refreshQueued = false, updated = '';
   const shortcut = document.createElement('button');
@@ -61,21 +122,26 @@ function mountSubagents(bar, params) {
     const services = items.filter(item => item.status === 'running' && item.daemon);
     const waiting = items.filter(item => item.status === 'waiting');
     const past = items.filter(item => ['done','stopped','failed'].includes(item.status));
-    shortcut.hidden = !running.length || !!failure;
-    shortcut.setAttribute('aria-label', '서브에이전트 실행 ' + running.length);
+    const active = running.length + waiting.length;
+    const count = [label, running.length && '실행 ' + running.length,
+      waiting.length && '대기 ' + waiting.length].filter(Boolean).join(' ');
+    shortcut.hidden = !active || !!failure;
     shortcut.setAttribute('aria-expanded', String(!list.hidden));
-    if (shortcut.dataset.count !== String(running.length)) {
+    if (shortcut.getAttribute('aria-label') !== count) {
+      shortcut.setAttribute('aria-label',count);
+      shortcut.title=count;
       shortcut.dataset.count = String(running.length);
-      shortcut.innerHTML = '<span class="dot busy"></span>' + running.length;
+      shortcut.dataset.waiting = String(waiting.length);
+      shortcut.innerHTML = '<span class="dot '+(waiting.length?'wait':'busy')+'"></span>' + active;
     }
     button.classList.toggle('busy', !!running.length);
-    button.classList.toggle('active', !!running.length);
-    button.querySelector('.dot').hidden = !running.length;
-    const count = running.length
-      ? `${label} 실행 ${running.length}`
-      : label;
+    button.classList.toggle('active', !!active);
+    const dot=button.querySelector('.dot');
+    dot.hidden = !active;
+    dot.classList.toggle('wait', !!waiting.length);
+    dot.classList.toggle('busy', !waiting.length);
     if (counter.textContent !== count) counter.textContent = count;
-    button.title = running.length
+    button.title = waiting.length ? count : running.length
       ? `실행 중인 서브에이전트: ${running.map(x => x.name || x.tool).join(', ')}`
       : services.length ? '백그라운드 서비스 보기' : '실행 중인 작업이 없습니다.';
     if (list.hidden) return;
@@ -117,9 +183,7 @@ function mountSubagents(bar, params) {
         setText(row.querySelector('strong'), item.name || item.tool || '');
         setText(row.querySelector('small'), [providerName(item.agent), description].filter(Boolean).join(' · '));
         const elapsed = Math.max(0, (item.finishedAt || now) - item.startedAt);
-        const unit = elapsed < 60_000 ? 'second' : elapsed < 3_600_000 ? 'minute' : 'hour';
-        const duration = item.startedAt ? new Intl.NumberFormat(uiLocale(), {style:'unit',unit})
-          .format(Math.floor(elapsed / {second:1000,minute:60_000,hour:3_600_000}[unit])) : '';
+        const duration = item.startedAt ? elapsedText(elapsed) : '';
         setText(row.lastElementChild, duration + (opens ? ' ↗' : ' ›'));
         if (row !== cursor) group.insertBefore(row, cursor);
         cursor = row.nextElementSibling;
@@ -130,30 +194,38 @@ function mountSubagents(bar, params) {
       (focused.getClientRects().length ? focused : list).focus({preventScroll:true});
     }
   }
-  async function refresh(afterHook = false) {
+  async function refresh(afterHook = false, draining = false) {
     if (document.hidden || request.signal.aborted) return;
     if (pending) {
       refreshQueued ||= afterHook;
       return;
     }
     pending = true;
+    let redraw = false;
     try {
-      const data = await api(`/api/session/subagents?${query}`, { requireOk: true, signal: request.signal });
-      if (request.signal.aborted || refreshQueued) return;
-      items = Array.isArray(data) ? data : data.subagents || [];
+      const data = await read();
+      if (!data || document.hidden || request.signal.aborted || (refreshQueued && !draining)) return;
+      const next = Array.isArray(data) ? data : data.subagents || [];
+      redraw = !!failure || !list.hidden || next !== items;
+      items = next;
       updated = new Date().toLocaleTimeString(uiLocale());
       failure = '';
     } catch (error) {
-      if (!request.signal.aborted && !refreshQueued) failure = error.message;
+      if (!request.signal.aborted && (!refreshQueued || draining)) {
+        failure = error.message;
+        redraw = true;
+      }
     } finally {
       pending = false;
-      if (!request.signal.aborted) {
-        if (refreshQueued) {
-          refreshQueued = false;
-          void refresh();
-        } else {
+      if (document.hidden) refreshQueued = false;
+      if (!request.signal.aborted && !document.hidden) {
+        if (redraw) {
           positionSubagents();
           paint();
+        }
+        if (refreshQueued) {
+          refreshQueued = false;
+          void refresh(false,true);
         }
       }
     }
@@ -172,12 +244,10 @@ function mountSubagents(bar, params) {
     if (anchor() !== button) list.focus({ preventScroll: true });
   };
   list.onclick = event => {
-    const item = items.find(x => x.id === event.target.closest('[data-ts-item]')?.dataset.tsItem);
+    const item = items.find(x => String(x.id) === event.target.closest('[data-ts-item]')?.dataset.tsItem);
     if (!item) return;
     close();
-    if (item.targetTermId) return select({ kind: 'term', id: item.targetTermId });
-    if (item.targetSessionId) return select({ kind: 'recent', id: item.targetSessionId }, 'chat');
-    viewer = openSubagentViewerModal(query, item);
+    viewer = openSubagentTarget(query, item);
   };
   function outside(event) { if (!host.contains(event.target) && !shortcut.contains(event.target)) close(); }
   document.addEventListener('pointerdown', outside);
@@ -191,7 +261,7 @@ function mountSubagents(bar, params) {
     void refresh(true);
     if (viewer?.open) viewer.dispatchEvent(new Event('hook-event'));
   }
-  document.addEventListener('visibilitychange', refreshFromHook, {signal:request.signal});
+  document.addEventListener('visibilitychange', () => refresh(true), {signal:request.signal});
   function connect(reconnecting = false) {
     ws = new WebSocket(socketUrl);
     ws.onopen = () => { if (reconnecting) refreshFromHook(); };
@@ -207,17 +277,23 @@ function mountSubagents(bar, params) {
     };
   }
   connect();
-  let idleTicks = 0;
-  const timer = setInterval(() => {
+  let idleTicks = 0, timer;
+  function schedule(){
+    timer=setTimeout(tick,typeof hubReadPace==='undefined'?1500:hubReadPace.delay(1500));
+  }
+  function tick(){
+    if(request.signal.aborted)return;
+    schedule();
     if (document.hidden) return;
     if (ws.readyState === WebSocket.OPEN && list.hidden && !items.some(x => x.status === 'running') && ++idleTicks < 2) return;
     idleTicks = 0;
     refresh();
-  }, 1500);
+  }
+  schedule();
   unmountSubagents = () => {
     shortcut.remove();
     document.removeEventListener('pointerdown', outside);
-    clearInterval(timer);
+    clearTimeout(timer);
     clearTimeout(reconnectTimer);
     request.abort();
     viewer?.close();

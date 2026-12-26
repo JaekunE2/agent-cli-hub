@@ -70,20 +70,6 @@ async function startMockHub() {
   return { server, wss, port: server.address().port, internalSecret };
 }
 
-async function startCHBook(dataFile) {
-  const tsxBin = path.join(CHBOOK_DIR, 'node_modules', '.bin', process.platform === 'win32' ? 'tsx.cmd' : 'tsx');
-  const child = spawn(tsxBin, ['server/index.ts'], {
-    cwd: CHBOOK_DIR,
-    shell: process.platform === 'win32',
-    windowsHide: true,
-    env: { ...process.env, PORT: '0', DATA_FILE: dataFile, DATABASE_URL: '' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  // PORT=0 isn't printed with actual port by index.ts; pick a free port first instead.
-  child.kill();
-  throw new Error('unused');
-}
-
 async function getFreePort() {
   return new Promise((resolve) => {
     const s = http.createServer();
@@ -95,30 +81,59 @@ async function getFreePort() {
 }
 
 async function bootCHBookOnPort(port, dataFile) {
-  const tsxJs = path.join(CHBOOK_DIR, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const child = spawn(process.execPath, [tsxJs, 'server/index.ts'], {
+  // The tsx CLI forks a second process. Own the server itself so even a failed
+  // test or a disconnected test runner cannot leave it listening on Windows.
+  const entry = "process.once('disconnect',()=>process.exit(0)); import('./server/index.ts');";
+  const child = spawn(process.execPath, ['--import', 'tsx', '--eval', entry], {
     cwd: CHBOOK_DIR,
     windowsHide: true,
-    env: { ...process.env, PORT: String(port), DATA_FILE: dataFile, DATABASE_URL: '' },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_FILE: dataFile, DATABASE_URL: '' },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });
+  let failure;
+  const exited = new Promise(resolve => {
+    child.once('exit', resolve);
+    child.once('error', error => {
+      failure = error;
+      if (!child.pid) resolve();
+    });
+  });
+  const stop = async () => {
+    if (child.connected) child.disconnect();
+    await exited;
+  };
   const baseUrl = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 200));
+    if (failure || child.exitCode !== null || child.signalCode) break;
     try {
-      const r = await fetch(`${baseUrl}/api/health`);
-      if (r.ok) return { child, baseUrl };
+      const r = await fetch(`${baseUrl}/api/health`, {signal:AbortSignal.timeout(1000)});
+      if (r.ok) return { stop, baseUrl };
     } catch {}
   }
-  child.kill();
-  throw new Error('CHBook server failed to start in time');
+  await stop();
+  throw failure || new Error('CHBook server failed to start in time');
 }
 
-test('CHBook fixed-URL relay enforces max 3 devices, 1-time pairing, readonly RBAC, WS echo, and revoke', { skip: !fs.existsSync(path.join(CHBOOK_DIR, 'server', 'hub-relay.ts')) }, async () => {
+test('CHBook fixed-URL relay enforces max 3 devices, 1-time pairing, readonly RBAC, WS echo, and revoke', { skip: !fs.existsSync(path.join(CHBOOK_DIR, 'server', 'hub-relay.ts')) }, async t => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-chb-relay-'));
   const hubMock = await startMockHub();
+  let service;
+  t.after(async () => {
+    try { await service?.stop(); }
+    finally {
+      hubMock.wss.close();
+      hubMock.server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    if (service) await new Promise((resolve,reject) => {
+      const probe = http.createServer();
+      probe.once('error',reject).listen(chPort,'127.0.0.1',()=>probe.close(resolve));
+    });
+  });
   const chPort = await getFreePort();
-  const { child, baseUrl } = await bootCHBookOnPort(chPort, path.join(tmpDir, 'chbook.json'));
+  service = await bootCHBookOnPort(chPort, path.join(tmpDir, 'chbook.json'));
+  const { baseUrl } = service;
   const hubId = 'chb-test-1234';
   const relay = createCHBookRelayClient({
     hub: { chbook: { getConfig: () => ({ hubId, url: baseUrl }), ensureIssued: async () => ({ hubId }) } },
@@ -253,6 +268,9 @@ test('CHBook fixed-URL relay enforces max 3 devices, 1-time pairing, readonly RB
 
     // Revoking Device #1 invalidates cookie and frees slot
     const st = await relay.status();
+    assert.equal(st.remoteVerified, true);
+    assert.equal(st.devicesVerified, true);
+    assert.equal(st.connected, true);
     assert.equal(st.maxDevices, 3);
     assert.equal(st.devices.length, 3);
     const dev1 = st.devices.find((d) => d.label === 'My Phone');
@@ -266,9 +284,5 @@ test('CHBook fixed-URL relay enforces max 3 devices, 1-time pairing, readonly RB
     assert.ok(p3.code);
   } finally {
     relay.stop();
-    child.kill();
-    hubMock.wss.close();
-    hubMock.server.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

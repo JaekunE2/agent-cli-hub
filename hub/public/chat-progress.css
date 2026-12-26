@@ -30,10 +30,10 @@
   --ink:var(--accent); flex:none; min-width:0; border-bottom:1px solid var(--line);
   padding:0 var(--sp-3); background:var(--panel); font-size:12px; font-variant-numeric:tabular-nums;
 }
-:is(.chat-progress-host,.hint-progress):is([data-status=approval],[data-status=waiting],[data-status=unverified],[data-status=reconnecting]) { --ink:var(--warn); }
+:is(.chat-progress-host,.hint-progress):is([data-status=approval],[data-status=waiting],[data-status=unverified],[data-status=blocked],[data-status=reconnecting]) { --ink:var(--warn); }
 :is(.chat-progress-host,.hint-progress)[data-status=done] { --ink:var(--ok); }
 :is(.chat-progress-host,.hint-progress)[data-status=failed] { --ink:var(--danger); }
-:is(.chat-progress-host,.hint-progress):is([data-status=stopped],[data-status=no-report]) { --ink:var(--muted); }
+:is(.chat-progress-host,.hint-progress):is([data-status=stopped],[data-status=paused],[data-status=no-report]) { --ink:var(--muted); }
 .chat-progress-host > button {
   width:100%; justify-content:flex-start; min-height:34px; padding:0;
   color:var(--muted); font:inherit; gap:var(--sp-2);
@@ -53,6 +53,16 @@
   opacity:.72; background:repeating-linear-gradient(110deg,var(--ink) 0 4px, transparent 4px 8px);
 }
 .smart-count, .chat-progress-host > button time { color:var(--muted); font-size:11px; font-weight:400; }
+.smart-tool-chart:not([hidden]) {
+  display:flex; gap:var(--sp-2); align-items:center; padding-block:var(--sp-1);
+  color:var(--muted); font-size:11px; white-space:nowrap;
+}
+.smart-tool-chart i {
+  flex:1; min-width:0; display:grid; grid-template-columns:repeat(24,minmax(0,1fr));
+  height:16px; column-gap:2px; align-items:end; border-bottom:1px solid var(--line-strong);
+}
+.smart-tool-chart i span { background:var(--muted); border-radius:2px 2px 0 0; }
+.smart-tool-chart i span:last-child { background:var(--ink); }
 .smart-clock { display:contents; }
 .chat-progress-host > button[aria-expanded=false] .smart-count, .smart-activity:empty { display:none; }
 .smart-activity { color:var(--text); line-height:1.6; padding-block:var(--sp-1); overflow-wrap:anywhere; }
@@ -86,7 +96,7 @@
 }
 @media (prefers-reduced-motion:no-preference) {
   :root[data-motion=standard]:is([data-vfx=vivid],[data-vfx=subtle]) {
-    & .chat-progress-host[data-status=running] .smart-meter i {
+    & .chat-progress-host[data-status=running] .smart-meter:not([data-activity]) i {
       position:relative; overflow:hidden;
       &::after {
         content:""; position:absolute; inset:0 auto 0 0; width:26%;
@@ -237,3 +247,19 @@
 .hub-hint.session-hint.compact { padding:var(--sp-2); }
 .session-hint.compact dl { row-gap:0; margin-top:var(--sp-1); padding-top:var(--sp-1); }
 .session-hint.compact :is(strong,dd,p) { -webkit-line-clamp:1; }
+
+[data-smart-report] :is(summary,h4,[data-smart-signals],[data-smart-check],[data-smart-usage] div) {
+  padding-block:var(--sp-1);
+}
+[data-smart-report] summary { cursor:pointer; font-weight:600; }
+[data-smart-report] :is([data-smart-timing],[data-smart-usage]) {
+  border-bottom:1px solid var(--line);
+  font-variant-numeric:tabular-nums;
+}
+[data-smart-timing] div {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;
+  gap:var(--sp-1);
+  align-items:center;
+}
+[data-smart-timing] meter { width:100%; min-width:0; }

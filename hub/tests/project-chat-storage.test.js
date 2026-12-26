@@ -1,0 +1,27 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const store=require('../projects');
+test('긴 카드 대화는 목록과 분리하고 접수증과 본문은 재시작 뒤 복구한다',t=>{
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'hub-chat-store-'));
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const file=path.join(cwd,'db.json'), db=store(file);
+  const task={id:'t',title:'Task',stage:'planned',detail:'',termId:'',after:[]};
+  const p=db.save({name:'Project',goal:'Keep',cwd,tasks:[task],termIds:[]});
+  const turn={id:'b'.repeat(32),state:'running'};
+  const messages=[{role:'user',text:'x'.repeat(12000),turn},{role:'assistant',text:'y'.repeat(12000)}];
+  const first=db.saveSubChat(p.id,'t',{id:'a',messages});
+  db.saveSubChat(p.id,'t',{id:'b',messages});
+  assert.equal(fs.readdirSync(file+'.chats').length,1);
+  assert.ok(fs.statSync(file).size<5000);
+  const restart=store(file);
+  assert.equal(restart.subChatReceipt(p.id,'t',turn.id).state,'running');
+  assert.deepEqual(restart.listSubChats(p.id,'t')[0],first);
+  assert.equal(restart.board([],null)[0].subChats.t[0].messages[1].text,messages[1].text);
+  restart.deleteSubChat(p.id,'t','b');
+  assert.equal(fs.readdirSync(file+'.chats').length,1);
+  const body=path.join(file+'.chats',fs.readdirSync(file+'.chats')[0]);
+  fs.writeFileSync(body,'[]');
+  assert.ok(restart.board([],null,p.id)[0].subChats.t[0].unloaded);
+  assert.throws(()=>restart.listSubChats(p.id,'t'),/내용/);
+});

@@ -17,7 +17,7 @@ export function authorized(key){
   const value=Buffer.from(key)
   return [secret,scoped].some(s=>value.length===Buffer.byteLength(s)&&timingSafeEqual(value,Buffer.from(s)))
 }
-async function request(path,data,proof){
+export async function request(path,data,proof){
   const res=await fetch('http://'+local+':'+hub+'/api/'+path,{
     method:data?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(data?600000:15000),
     headers:{'x-token':token(),...(proof&&{'x-relay-workflow':proof}),'content-type':'application/json'},

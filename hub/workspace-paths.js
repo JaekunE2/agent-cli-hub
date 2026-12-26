@@ -28,47 +28,46 @@ function localPath(value) {
   return path.resolve(value);
 }
 
-let _cachedFixedDrives = null;
-let _cachedFixedDrivesAt = 0;
+let fixedDrives, discovery, discoveredAt = 0;
 const FIXED_DRIVES_TTL_MS = 10 * 60_000;
 
-async function folderInspector() {
-  const fixed = new Set();
-  if (windows) {
-    if (_cachedFixedDrives && Date.now() - _cachedFixedDrivesAt < FIXED_DRIVES_TTL_MS) {
-      for (const d of _cachedFixedDrives) fixed.add(d);
-    } else {
-      const command = "[IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq Fixed | ForEach-Object Name";
-      try {
-        const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
-          { windowsHide: true, timeout: 12000 });
-        for (const root of stdout.split(/\s+/)) if (root) fixed.add(key(root));
-        if (fixed.size) {
-          _cachedFixedDrives = [...fixed];
-          _cachedFixedDrivesAt = Date.now();
-        }
-      } catch (err) {
-        if (_cachedFixedDrives) {
-          for (const d of _cachedFixedDrives) fixed.add(d);
-        } else {
-          throw err;
-        }
-      }
+async function loadDrives() {
+  const command = "[IO.DriveInfo]::GetDrives() | Where-Object DriveType -eq Fixed | ForEach-Object Name";
+  try {
+    const { stdout } = await execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+      { windowsHide: true, timeout: 12000 });
+    const drives = new Set(stdout.split(/\s+/).filter(Boolean).map(key));
+    if (drives.size) {
+      fixedDrives = drives;
+      discoveredAt = Date.now();
     }
+    return drives;
+  } catch (err) {
+    if (!fixedDrives) throw err;
+    return fixedDrives;
   }
+}
 
-  // The overview resolves every session's folder (and each ancestor for trust rules) several times per poll:
-  // realpath + two bigint stats each time kept the event loop busy for ~0.4 s per overview and made
-  // terminal output arrive in bursts. Answers are reused for a moment (INSPECT_TTL_MS); errors too.
+function getDrives() {
+  if (fixedDrives && Date.now() - discoveredAt < FIXED_DRIVES_TTL_MS) return fixedDrives;
+  return discovery ??= loadDrives().finally(() => { discovery = null; });
+}
+
+async function folderInspector({ displayOnly = false } = {}) {
+  const fixed = windows ? await getDrives() : null;
+
+  // Only list rendering may reuse identities. Launch and input must see a moved directory immediately.
   const INSPECT_TTL_MS = 2000;
-  const memo = new Map();
+  const memo = displayOnly ? new Map() : null;
   function inspect(value) {
+    if (!memo) return inspectNow(value);
     const k = typeof value === 'string' ? key(value) : null;
     const hit = k && memo.get(k);
     if (hit && Date.now() - hit.at < INSPECT_TTL_MS) { if (hit.err) throw hit.err; return { ...hit.value }; }
+    if (memo.size >= 5000) memo.clear();
     try {
       const v = inspectNow(value);
-      if (k) { if (memo.size > 5000) memo.clear(); memo.set(k, { at: Date.now(), value: v }); }
+      if (k) memo.set(k, { at: Date.now(), value: v });
       return { ...v };
     } catch (err) {
       if (k && err instanceof WorkspaceError) memo.set(k, { at: Date.now(), err });
