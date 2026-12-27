@@ -1,0 +1,38 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const context=require('../project-context');
+const impact=require('../project-impact');
+test('project scope includes subfolders, isolates worktrees and checks changes without executing them',async t=>{
+  const cwd=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'project-context-'));
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const child=path.join(cwd,'child'),other=path.join(cwd,'other');
+  fs.mkdirSync(child);
+  const git=(...args)=>execFileSync('git',args,{cwd,windowsHide:true,stdio:'pipe'});
+  git('init','-q');
+  const write=(file,data)=>fs.writeFileSync(path.join(cwd,file),data);
+  write('child/widget.js','throw Error("must never run");\n');
+  write('widget.test.js',"require('./child/widget');\n");
+  git('add','-A');git('-c','user.name=Test','-c','user.email=t@test.invalid','commit','-qm','init');
+  fs.mkdirSync(other);fs.mkdirSync(path.join(other,'.git'));
+  const agents=[cwd,child,other].map((cwd,i)=>({id:String(i),sessionId:'sid'+i,cwd}));
+  const hub={agentOf:()=> 'codex',index:new Map(agents.map(t=>[t.sessionId,{cwd:t.cwd,mtime:Date.now(),
+    _work:{files:[{path:path.join(child,'widget.js')}]}}]))};
+  const info=await context(hub,agents,child);
+  assert.equal(info.sessions.length,2);
+  assert.equal(info.overlaps[0].path,'child/widget.js');
+  assert.equal(info.overlaps[0].agents.length,2);
+  assert.ok((await impact(child,'widget.js')).refs.includes('widget.test.js'));
+  write('child/widget.js','const x = (   \n');
+  const broken=await impact(cwd);
+  assert.deepEqual(broken.regression.errors,['child/widget.js']);
+  assert.ok(broken.check.length);
+  write('child/widget.js','throw Error("only parse");\n');
+  const fixed=await impact(cwd);
+  assert.equal(fixed.regression.checked,1);
+  assert.deepEqual(fixed.regression.errors,[]);
+  assert.deepEqual(fixed.check,[]);
+});

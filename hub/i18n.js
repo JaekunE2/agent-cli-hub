@@ -34,19 +34,28 @@ function dictionary() {
 
 // ---------- text pieces ----------
 // A "piece" is a run of Korean-containing text between HTML tags / line breaks, or an HTML attribute value.
-const PIECE = /[^<>\n]*[가-힣][^<>\n]*/g;
+const PIECE = /[^<>\n]+/g;
+// Regex fragments used by credential redaction are program logic, even in templates.
+const pattern = text => text.includes('|password|passwd|passcode|') || /^(?:\(\?:|\)\()/.test(text) && text.includes('\\\\s');
 // whole tags, plus a tag cut by a ${...} expression: its end at the start of a run, its start at the end
 const TAG = /<[^<>]*>|^[^<>]*>|<[^<>]*$/g;
+// An interpolation can split a quoted label directly before its localized suffix.
+const ATTR_TAIL = /^(?=[ \t가-힣])[^"<>\n]*[가-힣][^"<>\n]*(?="(?:\s|>))/;
+const CLI_PLACEHOLDER = /^<(?=[^<>\n]*[가-힣])[^<>"'=\n]+>$/;
 function* pieces(text) {
+  if (!HANGUL.test(text) || pattern(text)) return;
   for (const tag of text.match(TAG) || []) {
+    if (CLI_PLACEHOLDER.test(tag)) yield tag;
+    const tail = tag.match(ATTR_TAIL);
+    if (tail) yield tail[0].trim();
     for (const m of tag.matchAll(/=\s*"([^"]*[가-힣][^"]*)"/g)) yield m[1].trim();
   }
   const outside = text.replace(TAG, '\n').replace(/\\n/g, '\n');
-  for (const m of outside.match(PIECE) || []) { const t = m.trim(); if (t) yield t; }
+  for (const m of outside.match(PIECE) || []) { const t = m.trim(); if (HANGUL.test(t)) yield t; }
 }
 /** translate the pieces of one text run; quote = the delimiter of the JS string it sits in (to escape) */
 function translateText(text, quote = '') {
-  if (!HANGUL.test(text)) return text;
+  if (!HANGUL.test(text) || pattern(text)) return text;
   const d = dictionary();
   const esc = (s, inAttr) => {
     let r = s;
@@ -59,14 +68,20 @@ function translateText(text, quote = '') {
     return r;
   };
   const one = (m, inAttr) => {
+    if (!HANGUL.test(m)) return m;
     const t = m.trim();
-    const tr = d[t]; // "" is a real translation (Korean counters like 개 / 건 have no English word)
+    const tr = overlay && typeof overlay[t] === 'string' ? overlay[t] : d[t]; // "" is a real translation (Korean counters like 개 / 건 have no English word)
     return typeof tr === 'string' ? m.replace(t, () => esc(tr, inAttr)) : m;
   };
   // attribute values inside tags, then the text between tags (split on \n escapes as well)
   // tags (and cut tags) are set aside first so their text is only touched through attribute values
   const tags = [];
-  let out = text.replace(TAG, (tag) => { tags.push(tag.replace(/(=\s*")([^"]*[가-힣][^"]*)(")/g, (_, a, v, b) => a + one(v, true) + b)); return `\u0001${tags.length - 1}\u0002`; });
+  let out = text.replace(TAG, (tag) => {
+    tags.push(CLI_PLACEHOLDER.test(tag) ? one(tag, false)
+      : tag.replace(ATTR_TAIL, m => one(m, true))
+        .replace(/(=\s*")([^"]*[가-힣][^"]*)(")/g, (_, a, v, b) => a + one(v, true) + b));
+    return `\u0001${tags.length - 1}\u0002`;
+  });
   out = out.split(/(\u0001\d+\u0002)/).map((seg) => (/^\u0001\d+\u0002$/.test(seg) ? seg
     : seg.split('\\n').map((part) => part.replace(PIECE, (m) => one(m, false))).join('\\n'))).join('');
   return out.replace(/\u0001(\d+)\u0002/g, (_, k) => tags[Number(k)]);
@@ -147,14 +162,20 @@ function extract(src, kind) {
 // ---------- runtime ----------
 const cache = new Map();
 /** a browser file's text in the current language (null → serve the file as is) */
-function forFile(file) {
+// a plugin's own i18n/en.json, used for that plugin's files only (App Store plugins carry their translations)
+let overlay = null;
+function forFile(file, extraDict) {
   if (language() !== 'en') return null;
   const st = fs.statSync(file);
+  let extra = null, em = 0;
+  if (extraDict) { try { em = fs.statSync(extraDict).mtimeMs; extra = JSON.parse(fs.readFileSync(extraDict, 'utf8')); } catch {} }
   const hit = cache.get(file);
-  if (hit && hit.m === st.mtimeMs) return hit.text;
+  if (hit && hit.m === st.mtimeMs && hit.em === em) return hit.text;
   const src = fs.readFileSync(file, 'utf8');
-  const text = /\.html?$/i.test(file) ? translateHtml(src) : /\.m?js$/i.test(file) ? translateJs(src) : src;
-  cache.set(file, { m: st.mtimeMs, text });
+  overlay = extra;
+  let text;
+  try { text = /\.html?$/i.test(file) ? translateHtml(src) : /\.m?js$/i.test(file) ? translateJs(src) : src; } finally { overlay = null; }
+  cache.set(file, { m: st.mtimeMs, em, text });
   return text;
 }
 /** a message built at runtime (API errors, notes) */

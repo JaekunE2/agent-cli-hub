@@ -1,0 +1,36 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const os=require('node:os');
+const path=require('node:path');
+
+test('memory isolates workspaces, preserves revisions and counts saved Markdown', async t=>{
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'hub-memory-'));
+  t.after(()=>fs.rm(temp,{recursive:true,force:true}));
+  const root=path.join(temp,'Vault');
+  const memory=require('../project-memory')(root,'fixture-auth-secret');
+  const cwd=path.join(temp,'한글 프로젝트');
+  assert.deepEqual(await memory(),{root,notes:0,bytes:0});
+  const save=text=>memory({action:'save',cwd,text,source:'agy #3'});
+  assert.ok((await save(' '.repeat(4))).error);
+  assert.ok((await save('x'.repeat(12001))).error);
+  const first=await save('검색 fixture-auth-secret password=not-a-real-secret');
+  await save('수정 후');
+  const [dir]=await fs.readdir(root);
+  const files=await fs.readdir(path.join(root,dir));
+  const sizes=await Promise.all(files.map(f=>fs.stat(path.join(root,dir,f))));
+  assert.deepEqual(await memory(),{root,notes:2,bytes:sizes[0].size+sizes[1].size});
+  assert.equal((await memory({action:'list',cwd,query:'검색'})).notes.length,1);
+  const read=id=>memory({action:'read',cwd,id});
+  const note=await read(first.id);
+  assert.match(note.text,/검색/);
+  assert.doesNotMatch(note.text,/secret/);
+  assert.ok((await read('../'+first.id)).error);
+  assert.ok((await memory({action:'read',cwd:temp,id:first.id})).error);
+  const file=path.join(root,dir,first.id);
+  await fs.writeFile(file,'# 직접 편집\nObsidian');
+  assert.match((await read(first.id)).text,/Obsidian/);
+  await fs.link(file,path.join(temp,'link'));
+  assert.ok((await read(first.id)).error);
+});

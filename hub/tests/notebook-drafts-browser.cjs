@@ -1,0 +1,41 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
+(async()=>{
+  const b=await chromium.launch();
+  try{
+    const p=await b.newPage({viewport:{width:390,height:820}});
+    const mock=await require('./notebook-fixture.cjs')(p);
+    await p.click('#btnToggleAddSrc');
+    await p.fill('#srcUrl','https://source.invalid');
+    await p.getByText(/이름 또는 주소 중복/).waitFor();
+    await p.click('[value=text]');
+    await p.fill('#srcText','같이 전송하지 않기');
+    await p.click('[value=file]');
+    await p.setInputFiles('#srcFile',{name:'test.txt',mimeType:'text/plain',buffer:Buffer.from('test')});
+    await p.click('#btnCancelSrc');
+    await p.click('#btnToggleAddSrc');
+    assert(await p.isChecked('[value=file]'));
+    assert.equal(await p.evaluate(()=>document.querySelector('#srcFile').files.length),1);
+    await p.click('[value=web]');
+    await p.fill('#srcUrl','https://next.invalid');
+    await p.click('#addSourceForm [type=submit]');
+    await p.locator('#addSourceForm').waitFor({state:'detached'});
+    assert.deepEqual(mock.calls[0].body,{kind:'web',displayName:'',url:'https://next.invalid'});
+    mock.save={note:{title:'요약'}};
+    await p.click('[data-tab=qa]');
+    await p.check('#qaSaveNote');
+    await p.fill('#qaInput','질문');
+    await p.click('#btnAsk');
+    await p.getByText(/저장 완료 · 테스트 0/).waitFor();
+    await p.click('[data-tab=studio]');
+    await p.click('#btnToggleNewNote');
+    await p.fill('#noteContent','텍스트');
+    await p.click('#newNoteForm [type=submit]');
+    await p.waitForSelector('[data-view-note]');
+    await p.click('#btnToggleNewNote');
+    assert.equal(await p.inputValue('#noteContent'),'');
+    assert.deepEqual(mock.errors,[]);
+    console.log('PASS source format, file draft, note and answer persistence');
+  }finally{await b.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

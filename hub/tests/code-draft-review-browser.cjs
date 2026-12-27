@@ -1,0 +1,22 @@
+'use strict';
+const assert=require('node:assert/strict');
+require('./editor-fixture')(async({p,ta,edit,open,hooks,writes})=>{
+  let reads=0;
+  hooks.history=({send})=>{reads++;return send({ids:[]})};
+  hooks.file=({key,send})=>send({path:key,abs:'D:\\demo\\'+key,content:'same\nold\nkeep\nold2\nlast',hash:'v0',mtimeMs:10});
+  await open();
+  const value='same\nnew\nextra\nkeep\nnew2\nlast';
+  await edit(value);
+  await p.locator('[data-cw-dirty]').click();
+  const nav=p.locator('.cw-history-nav');
+  await nav.waitFor();
+  assert.equal(await nav.locator('[data-history-counts]').textContent(),'+3 -2');
+  assert.equal(await p.locator('[data-history-restore]').count(),0);
+  assert.ok(await nav.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await nav.locator('[data-history-next]').click();
+  await nav.locator('[data-change-open]').click();
+  await p.locator('[data-cw-line-badge]').getByText('L5',{exact:true}).waitFor();
+  assert.equal(await ta.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),'new2');
+  assert.equal(await ta.inputValue(),value);
+  assert.deepEqual([reads,writes.length],[0,0]);
+},[320,390,1280]).catch(e=>{console.error(e);process.exitCode=1});

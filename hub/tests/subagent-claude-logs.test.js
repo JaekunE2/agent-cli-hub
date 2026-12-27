@@ -1,0 +1,35 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {listSubagents,readSubagentDetail}=require('../subagent-monitor');
+
+test('an unmatched Claude call does not rescan unchanged child logs or reuse a stale prompt',t=>{
+  const tmp=fs.realpathSync(os.tmpdir());
+  const root=fs.mkdtempSync(path.join(tmp,'sub-logs-'));
+  t.after(()=>{assert.equal(path.dirname(fs.realpathSync(root)),tmp);fs.rmSync(root,{recursive:true,force:true})});
+  const sessionId='session-a',file=path.join(root,sessionId+'.jsonl');
+  const dir=path.join(root,sessionId,'subagents');
+  fs.mkdirSync(dir,{recursive:true});
+  const call={type:'tool_use',name:'Agent',id:'use1',input:{prompt:'requested'}};
+  fs.writeFileSync(file,JSON.stringify({type:'assistant',message:{content:[call]}})+'\n');
+  const text=(role,content)=>JSON.stringify({type:role,message:{content}})+'\n';
+  const log=i=>path.join(dir,'agent-child'+i+'.jsonl');
+  for(let i=0;i<24;i++)fs.writeFileSync(log(i),text('user','other')+text('assistant','a'.repeat(32000)));
+  const hub={index:new Map([[sessionId,{file,agent:'claude'}]]),terms:new Map()};
+  const list=()=>listSubagents(hub,{sessionId});
+  const original=fs.readSync;
+  const open=t.mock.method(fs,'openSync');
+  let reads=0;
+  t.mock.method(fs,'readSync',(...args)=>{reads++;return original(...args)});
+  assert.equal(list()[0].logPath,undefined);
+  reads=0;open.mock.resetCalls();
+  for(let i=0;i<10;i++)list();
+  assert.equal(open.mock.callCount(),0);
+  const unchanged=reads;reads=0;
+  fs.writeFileSync(log(3),text('user','requested')+text('assistant','found'));
+  assert.equal(list()[0].logPath,log(3));
+  console.log({unchanged,updated:reads});
+  assert.deepEqual([unchanged,reads],[0,1]);
+  assert.equal(readSubagentDetail(hub,{id:'use1',sessionId}).lastMessage,'found');
+});

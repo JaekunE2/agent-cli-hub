@@ -1,0 +1,43 @@
+const assert=require('node:assert/strict');
+module.exports=async function dropTests(p,image){
+  const zone=p.locator('#view .hub-ded-wrap');
+  const target=p.frameLocator('#view iframe');
+  const clear=()=>p.getByText('비우기',{exact:true}).click();
+  const drop=names=>zone.evaluate((el,names)=>{
+    const dt=new DataTransfer();
+    for(const name of names)dt.items.add(new File(['a,b\n1,2'],name));
+    el.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}));
+  },names);
+  const tasks=async()=>{
+    await target.locator('select option').first().waitFor({state:'attached'});
+    return target.locator('select option').evaluateAll(nodes=>nodes.map(n=>n.value));
+  };
+  await clear();
+  await drop(['one.csv','two.csv']);
+  assert.deepEqual(await tasks(),['csv-merge','zip']);
+  await drop(['photo.png']);
+  assert.deepEqual(await tasks(),['zip']);
+  await zone.getByText('photo.png ×').click();
+  assert.deepEqual(await tasks(),['csv-merge','zip']);
+  await clear();
+  const file={name:'duplicate.png',mimeType:'image/png',buffer:image};
+  await p.getByLabel('원본 파일').setInputFiles([file,file]);
+  await p.locator('[data-task=jelly]').click();
+  const resize=target.locator('[data-tool="image/batch-image-resizer"]');
+  await resize.waitFor();
+  assert.equal(await target.locator('[data-tool="image/image-cropper"]').count(),0);
+  await resize.click();
+  await target.getByText(/files\s*\(2\)/i).first().waitFor();
+  await p.locator('[data-task=quick]').click();
+  await p.locator('[data-task=filee]').click();
+  await p.getByLabel('저장 형식',{exact:true}).selectOption('bmp');
+  await p.getByText('변환하기',{exact:true}).click();
+  await p.locator('#view a[download]').waitFor();
+  const dl=p.waitForEvent('download');
+  await p.locator('#view a[download]').click();
+  const bytes=require('node:fs').readFileSync(await (await dl).path());
+  const parts=Object.values(require('../office/artifact-deps').zip.unzipSync(bytes));
+  assert.equal(parts.length,2);
+  assert(parts.every(b=>b[0]===66&&b[1]===77));
+  console.log('PASS mixed drops, removal, editor filtering, batch ZIP');
+};

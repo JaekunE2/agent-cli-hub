@@ -1,0 +1,47 @@
+'use strict';
+const assert=require('node:assert/strict');
+const verify=require('./sidechat-fixture.cjs');
+
+async function run({p,panel,feed,field,open,change,jobs,cancels}){
+  await open('검토 질문','선택한 내용');
+  await panel.locator('[data-sc-pin]').click();
+  assert.equal(await field.inputValue(),'검토 질문');
+  await field.press('Enter');
+  await panel.getByText('시작 side0').waitFor();
+  await panel.locator('[data-sc-close]').click();
+  await open('다음 질문');
+  assert.ok(await field.isDisabled());
+  assert.equal(await panel.locator('[data-sc-send]').count(),0);
+  await panel.locator('[data-sc-cancel]').waitFor();
+  assert.deepEqual(cancels,[]);
+  await change('1');
+  assert.ok(await panel.isHidden());
+  await open('다른 세션');
+  assert.equal(await panel.locator('.sidechat-msg').count(),0);
+  await field.press('Enter');
+  await panel.getByText('시작 side1').waitFor();
+  jobs[0].delta(' 이어짐');
+  await change('2');
+  await panel.getByText('시작 side0 이어짐').waitFor();
+  assert.equal(await field.inputValue(),'다음 질문');
+  jobs[1].finish('다른 세션 답변');
+  assert.ok(await feed.evaluate(e=>e._jumpToIndex(12)));
+  await feed.locator('.msg.target[data-gi="12"]').waitFor();
+  await panel.locator('[data-sc-cancel]').waitFor();
+  jobs[0].finish('검토 결과');
+  await panel.getByText('검토 결과',{exact:true}).waitFor();
+  await feed.locator('.btn-latest').evaluate(el=>el.click());
+  await feed.locator('[data-load-older]').waitFor();
+  await panel.locator('[data-sc-send]').waitFor();
+  assert.deepEqual(await panel.locator('.sidechat-msg').allTextContents(),['검토 질문','검토 결과']);
+  assert.equal(await field.inputValue(),'다음 질문');
+  assert.equal(await panel.locator('.chat-bottom-float').count(),1);
+  await change('1');
+  await panel.getByText('다른 세션 답변').waitFor();
+  assert.deepEqual(await panel.locator('.sidechat-msg').allTextContents(),['다른 세션','다른 세션 답변']);
+  assert.deepEqual(jobs.map(j=>j.payload.sessionId.slice(-1)),['2','1']);
+  assert.equal(jobs[0].payload.selectedText,'선택한 내용');
+  assert.deepEqual(cancels,[]);
+  console.log('PASS independent side conversations survive navigation, close and history');
+}
+(async()=>{for(const width of [390,1280])await verify(run,width)})().catch(e=>{console.error(e);process.exitCode=1});

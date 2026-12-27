@@ -1,0 +1,132 @@
+name: Hub CI
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 20 * * 0' # Monday 05:17 KST
+  push:
+    branches: [dev_side, main]
+  pull_request:
+    branches: [dev_side, main]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo check --locked --manifest-path desktop/Cargo.toml --tests
+
+  apps:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix apps/ai-relay/muse --ignore-scripts
+      - run: npm ci --prefix apps/muse-dots --ignore-scripts
+      - run: node apps/ai-relay/muse/setup.mjs --driver-only
+      - run: node apps/muse-dots/setup.mjs --driver-only
+      - run: npm run test:apps --prefix hub
+
+  verify:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: hub/package-lock.json
+      - name: Check repository sources
+        run: npm run check:sources
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare Chromium for preview and browser tests
+        run: npx --no-install playwright install chromium
+      - name: Check stylesheets and embedded HTML scripts
+        run: node tests/product-assets-browser.cjs
+      - name: Run unit tests
+        env:
+          HUB_PLAYWRIGHT: playwright
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm test
+      - name: Check session states, SMART details and chat navigation
+        shell: pwsh
+        run: |
+          node tests/release-continuity.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/project-leader-browser.cjs --recovery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/project-leader-browser.cjs --linked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/project-leader-browser.cjs --cursor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/project-leader-browser.cjs --approval
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $browserTests = @(
+            'chat-ime-paint','chat-session-stability','chat-typing-live','chat-progress-race','smart-refresh','mobile-header-status'
+            'project-leader','project-dependency-links','project-layout','mobile-layout'
+            'chat-pending-render','chat-queue-refresh','chat-queue-timeout','chat-queue-selection','queue-edit'
+            'queue-edit-conflict','queue-edit-recovery','queue-edit-tabs'
+            'chat-storage','chat-durable','chat-held','chat-offline','chat-offline-save','chat-outbox'
+            'chat-reconnect','chat-reconnect-relay','chat-reconnect-uncertain','chat-reconnect-storage'
+            'chat-reconnect-scope','chat-receipt-rebind','chat-receipt-switch'
+            'chat-tabs-order','chat-tabs-handoff','chat-tabs-isolation','chat-tabs-offline','chat-tabs-resume','chat-tabs-receipt','chat-tabs-follow','chat-tabs-guard'
+            'chat-tabs-startup','chat-tabs-binding','chat-tabs-restoring'
+            'chat-tabs-warm','chat-tabs-suspended','chat-tabs-handoff-switch','chat-tabs-missed-receipt'
+            'chat-storage-order','chat-storage-pressure','chat-storage-hold'
+            'chat-echo-retry','chat-repeat-confirm','chat-receipt-delay','terminal-receipt-delay','terminal-receipt-repair','terminal-receipt-transient','terminal-receipt-stall','terminal-receipt-http','terminal-receipt-timeout'
+            'terminal-receipt-wire','terminal-receipt-wake','terminal-receipt-poll','terminal-receipt-pending','terminal-receipt-wait'
+            'chat-session-rebind','chat-draft-files','chat-attachment-retry','chat-offline-files','chat-pipeline-return','chat-pipeline-scope'
+            'prompt-relay-scope','chat-draft-tabs','chat-draft-rebind','terminal-draft-scope','terminal-attachments','sidebar-draft-read'
+            'web-push','web-push-relay','web-push-permission','web-push-tabs','web-push-online','web-push-order','web-push-worker-recovery'
+            'hud-draft','calendar','calendar-connection','relay-recovery','relay-status','relay-startup','relay-probe','remote-feed-during-read','gpu-read-order','remote-wake'
+            'chat-goal-mobile','chat-goal-confirm','chat-progress-marker','chat-tool-groups','chat-tool-window','smart-rebind','smart-hidden','smart-snapshot-order','smart-wake','smart-continuous','smart-goal-states','smart-goal-refresh'
+            'sidebar-selection','sidebar-retained','attention-sync','attention-race','attention-offline','completion-batch','completion-auto','icon-motion'
+            'wiki-lazy','session-callers','session-group-note','wiki-recovery','wiki-relay'
+            'status-tabs','smart-evidence','smart-detail','smart-activity-focus'
+            'chat-navigation','chat-image-history','chat-preview-batch','chat-preview-refresh'
+            'question-rail','question-rail-delay','question-rail-drag'
+            'mobile-chat-stream','mobile-chat-position','chat-window-slide'
+            'refresh-motion','gpu-dial','gpu-refresh'
+            'chat-turn-files','chat-work-undo','work-review'
+            'smart-trial','smart-diagnosis','chat-typing','chat-input-follow','chat-long-session','chat-session-soak','hub-pace'
+            'code-draft-review','code-responsive','code-symbol','code-trace','code-diagnostics','code-indent','code-columns','code-paste','remote-workspace','remote-continuity','workspace-relay'
+            'code-save-order','code-save-recovery','code-drafts','code-reload','code-history','code-concurrent'
+            'chat-work-pending','chat-work-render','chat-activity-diff','chat-console-delay','console-read-scope','console-cards','preview-card-state','terminal-preview','chat-answer-first','chat-answer-resume','answer-stream','remote-chat-delay'
+            'preview-membership','preview-visible','preview-text','session-list-input','recent-row-refresh','recent-relay'
+            'terminal-lifetime','terminal-stream-scope','terminal-control-scope','chat-queue-scope','terminal-fallback','terminal-relay-heartbeat','terminal-redraw'
+            'terminal-stream-order','terminal-stream-receipt','terminal-stream-dock','terminal-stream-cache'
+            'terminal-hidden-stream','terminal-viewer-order','terminal-viewer-dock','terminal-viewer-stall','terminal-hidden-http','console-hidden','console-delivery','console-uncertain'
+            'window-visibility','window-frame','window-order','window-mirrors'
+            'subagent-sync','subagent-window','subagent-sidebar','subagent-burst','subagent-transport','smart-subagent','session-monitor'
+            'artifact-path-delivery','artifact-review-destination','artifact-review-history','artifact-region-comments'
+            'artifact-review-rebind','artifact-review-uncertain','artifact-menu-layout'
+            'compare-layout','compare-refresh','compare-visibility','compare-delivery','monitor-identity'
+            'session-startup','session-motion','ui-prefs-stable','ui-prefs-order','header-shortcuts','cli-option-reuse','cli-pref-refresh','cli-model-save','cli-pref-order','cli-pref-recovery','matrix-embedded','remote-frames','remote-mobile-frames'
+            'session-start-recovery','session-start-index','session-start-page','session-start-retry'
+            'session-start-history','session-start-navigation','session-start-wake','session-start-errors','chat-hidden-history'
+            'chat-older-retry','chat-history-jump','chat-history-send'
+            'chat-account-wait','chat-account-resume','chat-account-retry','chat-resume-target'
+            'sidechat-navigation','sidechat-resume','sidechat-compact','sidechat-stream','sidechat-rebind',
+            'direct-navigation','direct-result-order','direct-comparison',
+            'direct-review-delivery','direct-review-offline','chat-review-handoff','chat-plan-delivery','chat-live-target',
+            'direct-remote','direct-rebind','direct-background',
+            'direct-storage','chat-cache-budget','chat-cache-return'
+            'chat-restore-send','chat-restore-offline','chat-restore-eviction','chat-deferred-page'
+            'chat-stream-recovery','chat-stream-isolation'
+            'structured-reading','structured-stream','structured-delivery','structured-resume','structured-drafts','gemini-reading'
+            'gemini-drafts','gemini-timeout','gemini-first','api-session-recovery','api-composer-input','gemini-reload','structured-reconnect'
+          )
+          foreach ($name in $browserTests) {
+            node "tests/$name-browser.cjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

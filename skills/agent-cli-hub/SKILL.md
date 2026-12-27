@@ -10,7 +10,7 @@ This PC runs Agent CLI Hub, a local server ({{HUB}}, http://127.0.0.1:7777) that
 ```
 "{{NODE}}" "{{HUB}}\ccd.js" <command> ...
 ```
-Every command starts the server if it is down. Run it with no arguments for the full help.
+If the server is down, use `ccd up` to start it. Run `ccd --help` for available commands. On PowerShell without a `ccd` alias, use the Node invocation above.
 
 ## Commands
 
@@ -30,12 +30,34 @@ Every command starts the server if it is down. Run it with no arguments for the 
 | Continue a session on another of your accounts | `ccd switch <session\|target> [--account auto\|ID]` (works for codex terminals too) |
 | Second opinion from GPT (Codex CLI, read-only) | `ccd gpt "prompt" [--file a,b] [--image x.png] [--cd DIR]` |
 | Autonomous research projects | `ccd research ls \| show <slug> \| msg <slug> <text> \| pause <slug> \| resume <slug>` |
+| Lightweight hub apps (run & read outputs) | `ccd app ls \| run <id> [--action A] [--wait] \| data <id> [--file latest] [--q K] \| files <id> \| import <dir> \| rm <id>` |
+| Scheduled CLI runs (add/remove/run/pause/resume) | `ccd schedule ls \| add --name N --project P (--every M \| --cron E) --prompt "..." [--cli codex\|claude\|agy] \| rm <id\|name> \| pause <id\|name> \| resume <id\|name> \| run <id\|name> \| runs <id\|name>` |
+| Calendar events and tasks | `ccd calendar ls [--date YYYY-MM-DD]` · `ccd calendar add "title" --date YYYY-MM-DD [--time HH:MM]` · `ccd calendar task "title" --date YYYY-MM-DD [--tags tag1,tag2]` |
 | GPU status and queue | `ccd gpu` · plan: `ccd gpu plan --mem 12G --est 90m` |
 | **Run a GPU job through the queue** | `ccd gpu run --mem 12G [--ram 40G] --est 90m --label <name> -- <command>` → waits its turn, runs with CUDA_VISIBLE_DEVICES set, releases when it ends (`--exclusive` = whole GPU) |
-| Register an output (video, PDF, figure) on your session's "Outputs" tab | `ccd artifact add <path> [--title T]` |
+| Register an output (video, PDF, figure) on your session's "Outputs" tab | `ccd artifact add <path> [--title T] [--session t:N]` |
+| Search file names within a workspace | `ccd files find <name> --cwd DIR --json` |
+| Inspect or deploy Hub-bundled skills and harness | `ccd harness status --json` · `ccd harness sync` |
+| Read locally recorded Codex usage | `ccd codex tokens [account] --week --json` |
 | Browser URL for the user | `ccd url` |
 
 **`<target>`**: `t:<id>` a hub terminal (exact screen, real keys) · `c:<pid>` an existing console window · a session-id prefix, a session name, or part of a window title.
+
+## F_Converter
+
+Use local files directly for conversion. No running Hub, new session or model call is needed. Commands return JSON. Use the same ccd path as above.
+
+1. Run `ccd convert list "input.csv"` for matching tools or `ccd convert list` for all. Check input extensions, max files and output ext.
+2. Run `ccd convert csv-md "input.csv" --out "table.md"`, `ccd convert pdf-extract in.pdf --pages 1,3-5 --out pages.pdf`, or `ccd convert zip a.md b.csv --out bundle.zip`. Inputs retain argument order. Use UTF-8 for text. Choose a fresh output path. Existing files are never overwritten.
+3. For other formats use `ccd convert targets image.png`, then `ccd convert filee image.png --to bmp --out image.bmp` if supported. Use Filee only for trusted inputs on the Hub PC.
+4. Check exit status and returned path before registering a requested result via `ccd artifact add <path> --session t:N`. Do not register intermediate code.
+
+### Filee and Jellykit
+
+- Search installed engines via `ccd convert catalog filee avif` or `ccd convert catalog jelly resize`. Results are paginated by 30. Pass the next offset after the query. For Filee check targets and needsEngines for each input.
+- Inspect a local tool with `ccd convert jelly image/image-resizer image.png`. The JSON lists file inputs, field indices, labels, select options and a screen excerpt. Some tools take no file. Use --input N for the file field. This uses isolated local headless Chromium with external requests blocked.
+- Pass step arrays in UTF-8 via stdin using `--steps -` or as one JSON argument using --steps. Each call starts fresh. Use fill or select with a control index and string value, click with index or exact label, wait with exact text, save with exact label and optional occurrence (zero-based). For downloads end with save and give --out a new path matching the file format.
+- Example for the image resizer after checking indices, with `--steps - --out small.png`, send `[["fill",3,"64"],["fill",4,"64"],["click","Resize images"],["save","Save",0]]`. Check the saved file. Canvas gestures, camera, clipboard, hardware or online-only tools can require manual interaction. Never treat a catalog match alone as successful execution.
 
 ## Workflows
 
@@ -47,6 +69,8 @@ ccd wait t:<id> --timeout 1800 -n 60
 ccd log <that session's id> -n 10
 ```
 Codex works the same way: `ccd new codex --cwd …`, then `send` / `wait` / `log`.
+
+**Remote GPU work**: `ccd gpu` shows server IDs and `ccd gpu plan --mem 8G --est 30m` shows capacity. Use `ccd gpu run --gpu <server-id> --mem 8G --est 30m --label job -- python train.py` for a project already on the remote server. Remote execution uses an SSH key or the password saved in Hub. Run password-based jobs from the Hub PC. `--gpu auto` requires `--sync <project directory>` unless the command is Windows-only and stays local.
 
 **Continue an old conversation in place**: `ccd new claude --resume <id>` or `ccd new codex --resume <id>` (the hub opens it in the conversation's own folder). `ccd search <id prefix>` finds it.
 

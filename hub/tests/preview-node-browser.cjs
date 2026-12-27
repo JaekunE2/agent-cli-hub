@@ -1,0 +1,110 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {isolate}=require('../preview-workspace');
+const {openPreview}=require('../preview-browser');
+const {control}=require('../preview-control');
+(async()=>{
+  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-test-worktree-'));
+  const git=(...args)=>require('node:child_process').execFileSync('git',args,{cwd:root,windowsHide:true});
+  let run;
+  try {
+    git('init','-q');
+    fs.writeFileSync(path.join(root,'app.cjs'),`module.exports=(req,res)=>{
+      res.setHeader('Content-Type','text/html');
+      if(req.url==='/ok') return res.end('success');
+      res.end('<button onclick="location.href=\'\/ok\'">test</button>');
+    };`.replace("href='/ok'","href=&quot;/ok&quot;"));
+    git('add','app.cjs');
+    git('-c','user.email=test@localhost','-c','user.name=Test','commit','-qm','test');
+    await assert.rejects(openPreview(root,'app.cjs',null,true),/독립/);
+    const {cwd}=await isolate(root);
+    const install=require('../preview-install');
+    fs.writeFileSync(path.join(cwd,'package.json'),'{}');
+    fs.writeFileSync(path.join(cwd,'package-lock.json'),'{"packages":{}}');
+    await install(cwd,async (cmd,args,opts)=>{
+      assert.ok(args.includes('--ignore-scripts'));
+      assert.notEqual(opts.cwd,cwd);
+      fs.mkdirSync(path.join(opts.cwd,'node_modules'));
+    });
+    await assert.rejects(install(cwd),/기존/);
+    const plan=require('../preview-plan').plan;
+    const cfg=path.join(cwd,'.hub-preview.json');
+    fs.writeFileSync(cfg,JSON.stringify({entry:'app.cjs',env:{APP_TITLE:'preview-value'}}));
+    assert.deepEqual(await plan(cwd),{entry:'app.cjs',dynamic:true,prepare:false});
+    const code=path.join(cwd,'app.cjs');
+    const original=fs.readFileSync(code,'utf8');
+    fs.writeFileSync(code,"require('./missing-private-file')");
+    await assert.rejects(openPreview(cwd,'app.cjs',null,true),e=>/의존성/.test(e.message) && !e.message.includes('private'));
+    fs.writeFileSync(code,"const broken=;");
+    await assert.rejects(openPreview(cwd,'app.cjs',null,true),/구문 오류/);
+    fs.writeFileSync(code,original);
+    run=await openPreview(cwd,'app.cjs',null,true);
+    assert.equal((await fetch(run.site.url)).status,404);
+    await control(run,{op:'click',x:19,y:16});
+    await run.page.waitForURL('**/ok');
+    const firstPort=new URL(run.site.origin).port;
+    fs.writeFileSync(path.join(cwd,'app.cjs'),`const fs=require('fs'),path=require('path');
+      module.exports=(req,res)=>{
+        res.setHeader('Content-Type','text/html');
+        if(req.url!=='/ok')return res.end('<button onclick="location.href=&quot;/ok&quot;">test</button>');
+        const db=path.join(process.env.HUB_DATA_DIR,'registered');
+        if(fs.existsSync(db))return res.end('duplicate');
+        fs.writeFileSync(db,'1');
+        return res.end(process.env.APP_TITLE+' new success');
+      };`);
+    const result=await control(run,{op:'check',value:'preview-value new success'});
+    const ports=result.results.map(r=>r.port);
+    assert.notEqual(ports[0],firstPort);
+    assert.notEqual(ports[0],ports[1]);
+    assert.equal(ports[1],new URL(run.site.origin).port);
+    assert.equal((await fetch(run.site.url)).status,404);
+    assert.equal(fs.existsSync(path.join(root,'registered')),false);
+    assert.deepEqual(result.results.map(r=>r.passed),[true,true]);
+    fs.writeFileSync(path.join(cwd,'app.cjs'),`module.exports=(req,res)=>{
+      if(req.method==='POST')return setTimeout(()=>res.writeHead(503).end('private response'),425);
+      res.setHeader('Content-Type','text/html');
+      res.end('<button id="save">save</button><script>document.querySelector("button").onclick=function(){this.textContent="saved";fetch("/write?value=private",{method:"POST"})}</script>');
+    };`);
+    const late=await control(run,{op:'check',value:'saved'});
+    assert.deepEqual(late.results.map(r=>r.passed),[false,false]);
+    for(const r of late.results) {
+      assert.match(r.incidents.join(' '),/HTTP 503/);
+      assert.equal(r.network.length,1);
+      assert.equal(r.network[0].method,'POST');
+      assert.equal(r.network[0].step,1);
+      assert.equal(r.network[0].status,503);
+      assert.doesNotMatch(JSON.stringify([r.incidents,r.network]),/write|private/);
+    }
+    await run.close();
+    run=null;
+    const css=path.join(cwd,'page.css');
+    fs.writeFileSync(css,'body {margin:0}');
+    fs.writeFileSync(path.join(cwd,'bundle.css'),'a {}');
+    fs.writeFileSync(path.join(cwd,'app.cjs'),`module.exports=(req,res)=>{
+      if(req.url.startsWith('/page.css'))return res.writeHead(200,{'Content-Type':'text/css'}).end(require('fs').readFileSync('page.css'));
+      if(req.url==='/bundle.css')return res.writeHead(200,{'Content-Type':'text/css'}).end('a { color:red }');
+      res.setHeader('Content-Type','text/html');
+      res.end('<link rel="stylesheet" href="/page.css?v=1"><link rel="stylesheet" href="/bundle.css"><main id="panel"><button id="save" style="width:100%;height:100px">Save</button></main>');
+    };`);
+    run=await openPreview(cwd,'app.cjs',null,true);
+    const clicked=await control(run,{op:'pick',x:20,y:20});
+    assert.deepEqual(clicked.sheets,['page.css']);
+    assert.match(clicked.elements[0].label,/main#panel › button#save/);
+    const parent=await control(run,{op:'parent',selector:clicked.selectors[0]});
+    assert.equal(parent.selectors[0],'main[id="panel"]');
+    await control(run,{op:'style',key:'padding',value:'12'});
+    await assert.rejects(control(run,{op:'apply',sheet:'bundle.css'}),/CSS/);
+    await assert.rejects(control(run,{op:'apply',sheet:'../page.css'}),/CSS/);
+    await assert.rejects(control(run,{op:'apply'}),/CSS/);
+    await control(run,{op:'apply',sheet:'page.css'});
+    assert.match(fs.readFileSync(css,'utf8'),/padding: 12px/);
+    const check=await control(run,{op:'check',value:'Save'});
+    assert.ok(check.results.every(r=>r.passed));
+    assert.equal(await run.page.locator('main').evaluate(n=>getComputedStyle(n).padding),'12px');
+    await control(run,{op:'style',key:'margin',value:'6'});
+    fs.appendFileSync(css,'/* concurrent change */');
+    await assert.rejects(control(run,{op:'apply',sheet:'page.css'}),/바뀌/);
+    assert.ok(fs.readFileSync(css,'utf8').endsWith('/* concurrent change */'));
+    console.log('PASS isolated Node, late failure, parent inspector and CSS reload');
+  } finally {await run?.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
+})().catch(e=>{console.error(e);process.exitCode=1;});

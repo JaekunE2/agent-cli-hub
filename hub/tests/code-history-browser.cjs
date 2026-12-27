@@ -1,0 +1,46 @@
+'use strict';
+const assert=require('node:assert/strict');
+require('./editor-fixture')(async({p,ta,open,hooks,writes,hold})=>{
+  const other='D:\\second';
+  let restored=false;
+  const reads=[];
+  hooks.file=({body,key,send})=>{
+    const root=body.cwd;
+    reads.push(root);
+    return send({root,path:key,abs:root+'\\'+key,hash:'old',mtimeMs:10,content:restored?'restored':root===other?'new\nsame\nadded':'initial'});
+  };
+  const preview=hold(),started=hold();
+  const id='1790000000000-a';
+  hooks.history=async({body,send})=>{
+    if (!body.version) return send({ids:[id]});
+    started.resolve();
+    await preview.promise;
+    return send({content:'old\nsame\npast'});
+  };
+  hooks.write=({send})=>{restored=true;return send({})};
+  await open();
+  await p.evaluate(root=>editor.openFile('a.js',0,false,root),other);
+  const history=p.locator('[data-cw-history]');
+  await history.click();
+  await started.promise;
+  const restore=p.locator('[data-history-restore]');
+  assert.ok(await restore.isDisabled());
+  preview.resolve();
+  const nav=p.locator('.cw-history-nav');
+  await nav.waitFor();
+  assert.equal(await nav.locator('[data-history-counts]').textContent(),'+2 -2');
+  await nav.locator('[data-history-next]').click();
+  assert.equal(await nav.locator('output').textContent(),'2 / 2');
+  assert.equal(await p.locator('.cw-history-diff [data-current]').textContent(),'- past');
+  await nav.locator('[data-history-prev]').click();
+  assert.equal(await nav.locator('output').textContent(),'1 / 2');
+  assert.ok(await nav.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await restore.click();
+  await p.locator('.hub-confirm [value=ok]').click();
+  await p.waitForFunction(()=>document.querySelector('[data-cw-ta]').value==='restored');
+  assert.deepEqual(writes,[{cwd:other,path:'a.js',action:'restore',id,expectedHash:'old',expectedMtimeMs:10}]);
+  assert.equal(reads.at(-1),other);
+  assert.equal(await p.locator('[data-cw-switch]').count(),2);
+  await open();
+  assert.equal(await ta.inputValue(),'initial');
+}).catch(e=>{console.error(e);process.exitCode=1});

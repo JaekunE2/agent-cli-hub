@@ -1,0 +1,412 @@
+/* Shared by the Hub and same-origin app frames. Keep native form and keyboard semantics. */
+:root[data-style="sakuga"] {
+  --sk-control-ink: var(--sk-fg, var(--text));
+  --sk-paper: var(--sk-bg, var(--panel));
+  --sk-contrast: var(--on-accent, var(--sk-paper));
+  --sk-fill-ink: var(--accent-fill, var(--sk-control-ink));
+  --sk-hover: color-mix(in srgb,var(--sk-control-ink) 9%,var(--sk-paper));
+  --sk-rule: 1.5px solid var(--sk-edge);
+  --sk-corner: var(--radius-sm,6px);
+  --sk-height: var(--ctrl-h-md,32px);
+  --sk-type: 13px;
+  --sk-label: 12px;
+  --sk-gap: var(--sp-2,8px);
+  --sk-button-pad: var(--sp-3,12px);
+  --sk-track: 42px;
+  --sk-box-size: 16px;
+  --sk-edge: color-mix(in srgb, var(--sk-fg, var(--text)) 65%, transparent);
+  --sk-shadow: 2px 2px 0 color-mix(in srgb, var(--sk-fg, var(--text)) 32%, transparent);
+}
+:root[data-style="sakuga"] :is(body,#view,#bar,#side) select:not([multiple]):is(:not([size]),[size="1"],[size="0"]) {
+  color: var(--sk-fg, var(--text));
+  background-color: var(--sk-bg, var(--panel));
+  border: var(--sk-rule);
+  border-radius: var(--sk-corner);
+  font-size: var(--sk-type);
+  font-weight: 550;
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--sk-height);
+  padding-inline: var(--sk-gap);
+  box-shadow: var(--sk-shadow);
+  align-items: center;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+:root[data-style="sakuga"] select:disabled { cursor: default; box-shadow: none; }
+@supports (appearance: base-select) {
+  :root[data-style="sakuga"] select:not([multiple]):is(:not([size]),[size="1"],[size="0"]),
+  :root[data-style="sakuga"] select::picker(select) { appearance: base-select; }
+  :root[data-style="sakuga"] select::picker-icon {
+    color: currentColor;
+    content: "";
+    width: .48em;
+    height: .48em;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-20%) rotate(45deg);
+    flex: none;
+    align-self: center;
+  }
+  :root[data-style="sakuga"] select:open::picker-icon { transform: translateY(20%) rotate(225deg); }
+  :root[data-style="sakuga"] select::picker(select) {
+    color: var(--sk-fg, var(--text));
+    background: var(--sk-bg, var(--panel));
+    border: 2px solid currentColor;
+    border-radius: 5px;
+    box-shadow: var(--sk-shadow);
+    margin-block: 4px;
+    padding: 3px;
+    max-inline-size: calc(100vw - 12px);
+    max-block-size: 52dvh;
+    overflow: auto;
+  }
+  :root[data-style="sakuga"] select:not([multiple]) option {
+    padding: .6em .75em;
+    color: inherit;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :root[data-style="sakuga"] select:not([multiple]) option:checked {
+    color: var(--sk-bg, var(--panel));
+    background: var(--sk-fg, var(--text));
+    font-weight: 700;
+  }
+  :root[data-style="sakuga"] option:is(:hover,:focus-visible):enabled {
+    outline: 2px solid currentColor;
+    outline-offset: -3px;
+  }
+  :root[data-style="sakuga"] option:disabled { opacity: .55; }
+  @media (prefers-reduced-motion: no-preference) {
+    :root.sk-live[data-motion="standard"] select:open::picker(select) {
+      animation: sakuga-unfold 160ms ease-out;
+    }
+  }
+}
+/* Native fields share the compact checkbox and radio geometry. */
+:root[data-style=sakuga] :is(body,#view,#bar,#side) {
+  & :is(label,legend,.field-label,.form-label,.control-label,.settings-label) {
+    font-size:var(--sk-type); font-weight:550; line-height:1.45;
+  }
+  & :is(.ums,.field-label,.form-label,.control-label,legend) { font-size:var(--sk-label); }
+  & label:has(> :is([type=checkbox],[type=radio])) { cursor:pointer; vertical-align:middle; }
+  & label:has(> :disabled) { cursor:default; }
+  & :is(input:not([type]),input:is([type=text],[type=search],[type=number],[type=url],[type=password],[type=email],[type=date],[type=time],[type=datetime-local]),textarea):not(:where(
+    .settings-find *, .cmdk-input *, .chat-reply-in *, .tdock-comp *, .xterm *, .cm-editor *, .monaco-editor *, [data-chat-prompt], .sk-compose-demo *, [hidden])) {
+    border:var(--sk-rule); border-radius:var(--sk-corner);
+    color:var(--sk-control-ink); background-color:var(--sk-paper);
+    font-size:var(--sk-type); min-height:var(--sk-height); box-shadow:var(--sk-shadow);
+  }
+  & :is(input,textarea,select)[aria-invalid=true] { border-color:var(--danger); }
+  & :is(input,textarea,select,button,summary,[role=menuitem]):focus-visible {
+    outline:2px solid var(--sk-control-ink); outline-offset:2px;
+  }
+  & :is(input,select,textarea,button):disabled { cursor:not-allowed; box-shadow:none; }
+  & :is(input[type=checkbox],input[type=radio]):not([role=switch],[hidden]) {
+    appearance:none; display:inline-block; box-sizing:border-box; width:var(--sk-box-size); height:var(--sk-box-size); min-width:var(--sk-box-size);
+    min-height:var(--sk-box-size); padding:0; vertical-align:middle; cursor:pointer;
+    border:var(--sk-rule); border-radius:4px; background:var(--sk-paper); box-shadow:none;
+    &:checked, &[type=checkbox]:indeterminate { border-color:var(--sk-fill-ink); background-color:var(--sk-fill-ink); }
+    &:disabled { opacity:.48; cursor:not-allowed; }
+    &[type=radio] { border-radius:50%; }
+    &[type=radio]:checked { box-shadow:inset 0 0 0 3px var(--sk-paper); }
+    &[type=checkbox]::after {
+      content:""; display:block; width:100%; height:100%; margin:0; border:none; transition:none; background:var(--sk-contrast);
+      clip-path:polygon(10% 48%,23% 36%,42% 56%,76% 16%,90% 29%,43% 81%); transform:scale(0);
+    }
+    &:checked::after { transform:scale(1); }
+    &:indeterminate::after { transform:none; clip-path:inset(41% 15%); }
+  }
+  & input[type=range] { accent-color:var(--sk-fill-ink); }
+}
+@media (forced-colors:active) {
+  :root[data-style=sakuga] input:is([type=checkbox],[type=radio]) { appearance:auto!important; }
+  :root[data-style=sakuga] sakuga-checkbox[hub] input { opacity:1!important; }
+  :root[data-style=sakuga] sakuga-checkbox[hub]::part(box) { display:none!important; }
+}
+/* Action buttons, quiet actions and icon tools retain their original event targets. */
+:root[data-style=sakuga] {
+  & :is(body,#view,#side,#bar) :is(button,input[type=submit],input[type=button],.btnlike):is(
+    .primary,.btn-sm,.danger,[type=submit],.btn,:not([class]),[class=""],[data-workspace-folder]
+  ):not(:where(
+    .icon-btn,.chat-send-btn,.smart-switch,.sw,.tab,.badge,.cmdk-item,[role=tab],[role=switch],[role=menuitem],
+    .seg *, .tabs *, .tablist *, [role=tablist] *, sakuga-segmented *, .flow-modes *, .flow-quick *,
+    .chat-reply-in *, .chat-comp-host *, .msg-acts *, .more-menu *, [role=menu] *, .settings-index *,
+    .pv-rail *, .session-views *, .cal-grid *, .calendar-grid *, .cw-bar *, .sk-picker *, .slash-menu *,
+    .srow *, .snav-item, .nav-item, .h-stat, .app-tile, .m-row *, .m-row-t, .settings-disclosure,
+    [aria-pressed], [data-tab], [data-systab], [data-cal=prev], [data-cal=next], [data-cal=today], [data-gtab], [data-vtab], [data-rtab], [data-apptab]
+  )) {
+    min-height:var(--sk-height); height:auto; border:var(--sk-rule); border-radius:var(--sk-corner);
+    font-size:var(--sk-type); font-weight:600; line-height:1.35;
+    padding-block:4px; padding-inline:var(--sk-gap); box-shadow:var(--sk-shadow);
+    &:not(.danger,.primary,.on,[aria-expanded=true]) { color:var(--sk-control-ink); background-color:var(--sk-paper); }
+    &.ghost:not(.primary,.on,[aria-expanded=true]) { background-color:transparent; border-color:transparent; box-shadow:none; }
+    &:enabled:not(.danger,.primary,.on,[aria-expanded=true]):hover { background-color:var(--sk-hover); border-color:var(--sk-edge); }
+    &:is(.primary,.on), &[aria-expanded=true] {
+      color:var(--sk-contrast); background:var(--sk-fill-ink); border-color:var(--sk-fill-ink);
+    }
+    &:enabled:active,&:disabled { box-shadow:none; }
+    &:is(.primary,.on):focus-visible { outline-color:var(--sk-control-ink); outline-offset:2px; }
+  }
+  & #homeLists .m-row-main > button.m-row-t { min-height:var(--sk-height); }
+  & :is(.icon-btn,.msg-act,.pv-rail-btn,.chat-reply-in button:not(.chat-send-btn),button.ghost:not(.sw,.smart-switch,.srow-open,.settings-disclosure)) {
+    border-radius:var(--sk-corner);
+  }
+  @media (min-width:761px) {
+    & #side .srow .srow-open { min-height:24px; }
+  }
+  & :is(.badge,.chip,.att-chip,.smart-chip,.srow-tag) { border-radius:4px; font-weight:600; }
+  & :is(.more-menu,.chat-hold-menu,.account-menu,.art-ctx-menu,.pv-pdf-menu,.srv-pop,.slash-menu,.dropdown-menu,.cmdk-list,[role=menu],[role=listbox]) {
+    --sk-menu-ink:var(--sk-control-ink);
+    background:var(--sk-paper); color:var(--sk-menu-ink); border:var(--sk-rule);
+    border-radius:var(--sk-corner); box-shadow:var(--sk-shadow);
+    & :is(button,[role=option],[role=menuitem],.slash-option,.cmdk-item) {
+      border-radius:4px; font-size:var(--sk-type); min-height:var(--sk-height); box-shadow:none;
+    }
+    & :is(button,[role=option],[role=menuitem],.slash-option,.cmdk-item):not(:disabled,[aria-disabled=true],.danger):is(:hover,:focus-visible,.on,[aria-selected=true]) {
+      background:var(--sk-fill-ink); color:var(--sk-contrast);
+      & :is(small,.muted,.ums,.ico,kbd,.cmdk-item-s), &.slash-option > span { color:inherit; }
+    }
+  }
+}
+@media (pointer:coarse) {
+  :root[data-style=sakuga] { --sk-height:36px; }
+}
+/* Switch tracks and segmented choices. Navigation tabs keep their ink and counters. */
+:root[data-style=sakuga] {
+  & :is(.sw,.smart-switch) {
+    color:var(--sk-control-ink); background:transparent; box-shadow:none; border-color:transparent;
+    & > i {
+      width:var(--sk-track); height:20px; position:relative; flex:none;
+      border-radius:var(--radius-full,999px);
+    }
+    & > i:not(:has(sakuga-toggle)) {
+      background:var(--sk-paper); color:var(--sk-control-ink); box-shadow:inset 0 0 0 1.5px currentColor;
+      &::before { content:"OFF"; position:absolute; inset:0 3px 0 16px; font:700 10px/20px monospace; text-align:center; }
+      &::after { content:""; position:absolute; top:4px; left:4px; background:currentColor; border-radius:50%; width:12px; height:12px; }
+    }
+    &:is(.on,[aria-pressed=true],[aria-checked=true]) > i:not(:has(sakuga-toggle)) {
+      background:var(--sk-fill-ink); color:var(--sk-contrast); box-shadow:none;
+      &::before { content:"ON"; inset-inline:3px 16px; }
+      &::after { left:calc(100% - 16px); transform:none; }
+    }
+  }
+  & :is(body,#view,#side,dialog) :is(.seg:not([role=tablist]),.flow-modes,sakuga-segmented[hub]):not(:where(.session-views *, .session-filters *, #bar *, .tablist, .tabs)) {
+    background:var(--sk-paper); border:var(--sk-rule); border-radius:var(--radius-full,999px);
+    &.terms-status { border-radius:var(--radius-md,8px); }
+    &.terms-status > button { border-radius:var(--sk-corner); }
+    &:is(.seg) > button { min-height:var(--sk-height); height:auto; }
+    &.seg > button:is(.on,[aria-pressed=true],[aria-selected=true])::before,
+    &.seg > button:is(.on,[aria-pressed=true],[aria-selected=true])::after { content:none; }
+    padding:3px; gap:3px; box-shadow:var(--sk-shadow); max-width:100%;
+    & > button {
+      border:0; border-radius:var(--radius-full,999px);
+      color:var(--sk-control-ink); background:transparent; box-shadow:none;
+      font-size:var(--sk-label); font-weight:550;
+      &:enabled:not(.on,[aria-selected=true],[aria-checked=true],[aria-pressed=true]):hover { background:var(--sk-hover); }
+      &:is(.on,[aria-selected=true],[aria-checked=true],[aria-pressed=true]) {
+        color:var(--sk-contrast); background:var(--sk-fill-ink); font-weight:700;
+        &::before,&::after { background:none; }
+        &:focus-visible { outline-color:var(--sk-contrast); outline-offset:-4px; }
+      }
+    }
+  }
+  & .settings-find { border:var(--sk-rule); border-radius:var(--sk-corner); box-shadow:var(--sk-shadow); }
+  & .settings-find input[type=search]:focus-visible { outline:none; }
+  & .settings-find:focus-within { outline:2px solid var(--sk-control-ink); outline-offset:2px; }
+  & #nStructuredRow { flex-wrap:wrap; }
+  & #nStructuredRow > sakuga-segmented { flex:none; }
+  & #nStructuredRow > sakuga-segmented button { white-space:nowrap; min-height:var(--sk-height); }
+  & #nStructuredHint { flex:1 1 12rem; }
+  & :is(#send,#btnSend,#pkSend) { color:var(--sk-contrast); background:var(--sk-fill-ink); }
+}
+@media (max-width:480px) {
+  :root[data-style=sakuga] #termsBody .terms-status {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%;
+    & > button { padding-inline:var(--sp-1); }
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  :root[data-style=sakuga][data-motion=standard]:not([data-vfx=off]) input[type=checkbox]::after {
+    transition:transform 140ms ease-out;
+  }
+}
+/* Shared Matrix palette and controls for the Hub and embedded apps. */
+:root:is([data-theme=matrix],[data-hub-matrix]) {
+  color-scheme:dark;
+  --ax-bg:#010604;--ax-side:#04100a;--ax-panel:#06150d;--ax-well:#092317;
+  --ax-fg:#e4f8ec;--ax-muted:#a1c6b0;--ax-dim:#89ab98;
+  --ax-accent:#51ff87;--ax-on:#001d0b;--ax-warm:#aeffb9;--ax-link:#70edc4;
+  --ax-danger:#ff9293;--ax-ok:#5bf594;
+  --ax-glow:color-mix(in srgb,var(--ax-accent) 30%,transparent);
+  --ax-glass:color-mix(in srgb,var(--ax-side) 85%,transparent);
+  --surface-2:var(--ax-well);--accent-soft:var(--ax-sel);
+  --ax-type: "JetBrains Mono","Cascadia Mono",Consolas,"Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR",monospace;
+  --ax-line: color-mix(in srgb,var(--ax-accent) 19%,transparent);
+  --ax-rule: color-mix(in srgb,var(--ax-accent) 34%,transparent);
+  --ax-sel: color-mix(in srgb,var(--ax-accent) 13%,var(--ax-panel));
+  --ax-grid: color-mix(in srgb,var(--ax-muted) 11%,transparent);
+  --bg:var(--ax-bg)!important;--side-bg:var(--ax-side);--panel:var(--ax-panel)!important;
+  --panel2:var(--ax-well);--surface:var(--ax-panel)!important;--popover:var(--ax-panel);
+  --text:var(--ax-fg)!important;--muted:var(--ax-muted)!important;--soft:var(--ax-dim);
+  --accent:var(--ax-accent)!important;--accent-fill:var(--ax-accent)!important;--on-accent:var(--ax-on)!important;
+  --line:var(--ax-line)!important;--line-strong:var(--ax-rule);--control-hover:var(--ax-sel);--sel:var(--ax-sel);
+  --star:var(--ax-warm);--warn:#ffd88c;--danger:var(--ax-danger);--ok:var(--ax-ok);
+  --screen:#020b06;--screen-text:#e4f8ec;
+  --badge-codex:var(--ax-accent);--badge-agy-fg:var(--ax-link);--badge-agy-bg:var(--ax-well);--badge-agy-bd:var(--ax-line);
+  --diag-paper:var(--ax-bg);--diag-paper-2:var(--ax-side);--diag-node:var(--ax-panel);
+  --diag-ink:var(--ax-fg);--diag-ink-strong:var(--ax-fg);--diag-accent:var(--ax-accent);--diag-link:var(--ax-link);
+  --diag-muted:var(--ax-muted);--diag-soft:var(--ax-dim);--diag-rule:var(--ax-line);--diag-accent-tint:var(--ax-sel);
+  --radius-xs:2px;--radius-sm:2px;--radius-md:3px;--radius-lg:3px;--radius-xl:4px;
+  --shadow-xs:none;--shadow-low:none;--shadow-med:3px 3px 0 var(--ax-line);--shadow-high:5px 5px 0 var(--ax-line);
+  --focus-ring:0 0 0 2px var(--ax-accent);--m-blur:0px;--m-wobble:0deg;
+  accent-color:var(--ax-accent);scrollbar-color:var(--ax-rule) var(--ax-side);
+  &:not([data-font=system]) {--ui-font:var(--ax-type)}
+  & body {background-color:var(--ax-bg);color:var(--ax-fg)}
+  & ::selection {color:var(--ax-on);background:var(--ax-accent)}
+  & :is(button,.btn,.btn-sm,kbd,.badge,.chip,.pill,.seg,.tab,.icon-btn,select,textarea,input:not([type=range]),[role=tab],.toast-item,dialog,.card,.bubble,.chat-box) {border-radius:2px!important}
+  & :is(button,.btn,select,input,textarea):not([class*=xterm-]) {font-family:var(--ui-font,var(--ax-type))}
+  & :is(button,a,input,summary,select,textarea,[tabindex],[role=button]):focus-visible{
+    box-shadow:none;
+    outline:2px solid var(--ax-accent)!important;outline-offset:2px;
+  }
+  & :is(input:is([type=text],[type=search],[type=number],[type=url],[type=password],[type=email]),input:not([type]),select,textarea):not([class*=xterm-]){
+    caret-color:var(--ax-accent);border-color:var(--ax-rule);color:var(--ax-fg)
+  }
+  & :is(input,textarea)::placeholder {color:var(--ax-dim);opacity:1}
+  & :is(button,.btn).primary:not(.danger,:disabled,[aria-disabled=true]){
+    color:var(--ax-on);background-color:var(--ax-accent);border-color:transparent;box-shadow:none
+  }
+  & :is(button,.btn):enabled:active{filter:brightness(.93)}
+  & :is(progress,meter,input[type=range]) {accent-color:var(--ax-accent)}
+  & :is(dialog,.more-menu,[role=menu],.toast-item) {background-color:var(--ax-panel);border-color:var(--ax-rule);box-shadow:var(--shadow-med)}
+  & :is(body,#view,#bar,#side) select:not([multiple]):is(:not([size]),[size="0"],[size="1"]){
+    max-width:100%;min-width:0;cursor:pointer;appearance:none!important;
+    color:var(--ax-fg);background-color:var(--ax-panel);
+    padding-inline-end:1.8em;border:1px solid var(--ax-rule);box-shadow:none;
+    background-image:linear-gradient(45deg,transparent 48%,currentColor 50% 68%,transparent 70%),linear-gradient(-45deg,transparent 48%,currentColor 50% 68%,transparent 70%);
+    background-repeat:no-repeat;background-size:.38em .48em;background-position:right .93em center,right .58em center;
+    text-overflow:ellipsis
+  }
+  & select option{color:var(--ax-fg);background:var(--ax-panel)}
+  & select:disabled{cursor:default}
+  @media (forced-colors:none) {
+    & input:is([type=checkbox],[type=radio]):not([hidden],[role=switch],.sr-only){
+      appearance:none!important;text-align:left;line-height:1.35em;
+      vertical-align:middle;box-sizing:border-box;flex-shrink:0;
+      width:1.55em;height:1.35em;border:0;padding:0;box-shadow:none;
+      font:700 14px/1.35 var(--ax-type);color:var(--ax-muted);background:transparent;cursor:pointer;
+      &::before{content:"800000008\A 1       1\A 1       1\A 1       1\A 800000008" / "";display:block;width:max-content;white-space:pre;text-align:left;letter-spacing:0;font:800 3.8px/.93 var(--ax-type);margin:auto}
+      &[type=radio]::before{content:"  80008\A  8     8\A 1       1\A  8     8\A   80008" / ""}
+      &:checked{color:var(--ax-accent);background:var(--ax-sel)}
+      &:checked::before{content:"800000008\A 1     8 1\A 1 8  8  1\A 1  88   1\A 800000008" / ""}
+      &[type=radio]:checked::before{content:"  80008\A  8  8  8\A 1  808  1\A  8  8  8\A   80008" / ""}
+      &:indeterminate:not([type=radio])::before{content:"800000008\A 1       1\A 1 80008 1\A 1       1\A 800000008" / ""}
+      &:disabled{opacity:.6;cursor:default}
+    }
+  }
+}
+
+@supports (appearance:base-select) {
+  :root:is([data-theme=matrix],[data-hub-matrix]) {
+    & :is(body,#view,#bar,#side) select:not([multiple]):is(:not([size]),[size="0"],[size="1"]) {
+      appearance:base-select!important;background-image:none;align-items:center;
+      padding-inline-end:var(--sp-2,8px);gap:var(--sp-1,4px);
+    }
+    & select::picker-icon{content:"08    80\A  80  08\A   8008\A    80";white-space:pre;text-align:left;letter-spacing:0;font:800 3.5px/.93 var(--ax-type);color:var(--ax-accent);align-self:center}
+    & select:open::picker-icon{content:"   80\A   8008\A  80  08\A 08    80"}
+    & select::picker(select){
+      appearance:base-select;background:var(--ax-panel);color:var(--ax-fg);
+      border:1px solid var(--ax-accent);border-radius:2px;
+      padding:var(--sp-1,4px);margin-block:var(--sp-1,4px);box-shadow:var(--shadow-med);
+      max-inline-size:calc(100vw - 12px);max-block-size:52dvh;overflow:auto
+    }
+    & select option{
+      padding:.65em .6em;line-height:1.4;white-space:normal;overflow-wrap:anywhere;gap:.65em
+    }
+    & select option::checkmark{content:"        8\A       88\A 8    8\A  88 8\A    8";color:var(--ax-accent);white-space:pre;text-align:left;letter-spacing:0;font:800 3.5px/.93 var(--ax-type)}
+    & select option:checked{color:var(--ax-accent);background:var(--ax-sel);font-weight:700}
+    & select option:disabled{color:var(--ax-dim)}
+    & select option:enabled:is(:focus-visible,:hover){background:var(--ax-accent);color:var(--ax-on)}
+    & select option:enabled:is(:focus-visible,:hover)::checkmark{color:inherit}
+  }
+}
+/* Identify the Hub without rechecking body descendants on every chat or terminal edit. */
+:root:is([data-theme=matrix],[data-hub-matrix]) :where(body:not([data-hub-shell])){
+  & :is(.workspace,.app-shell,.app-layout,.relay-shell,.chat-list,.chat-area,.chat-panel){background-color:var(--ax-bg);color:var(--ax-fg)}
+  & :is(.sidebar,.topbar,.toolbar,.tab-bar,.tabs,.app-header,.bottom-bar){background-color:var(--ax-side);color:var(--ax-fg);border-color:var(--ax-line)}
+  & :is(.panel,.card,.chat-box,.bubble,.msg-bubble,.composer,.chat-input,.settings-box,dialog){
+    border-color:var(--ax-line);border-radius:2px;background-color:var(--ax-panel);color:var(--ax-fg);box-shadow:none
+  }
+  & :is(.tab.active,button[role=tab][aria-selected=true],.tabs button.on){background:var(--ax-accent);color:var(--ax-on)}
+  & :is(input[type=search],input[type=text],textarea){background-color:var(--ax-panel)}
+}
+/* Numeric textures are reserved for small, non-text details. */
+@media (forced-colors:none) {
+  :root:is([data-theme=matrix],[data-hub-matrix]) {
+    --ax-pixels:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="96" height="28" viewBox="0 0 96 28"><g font-family="monospace" font-size="6" fill="%2351ff87" opacity="0.72"><text textLength="96" lengthAdjust="spacingAndGlyphs" x="0" y="6">010010011010101101001101</text><text textLength="96" lengthAdjust="spacingAndGlyphs" x="0" y="13">001100101010110011000101</text><text textLength="96" lengthAdjust="spacingAndGlyphs" x="0" y="20">101001000110100101110100</text><text textLength="96" lengthAdjust="spacingAndGlyphs" x="0" y="27">001010110010011010001101</text></g></svg>');
+    & :is(.smart-meter,.progress,.gpu-bar,.usage-bar)>:first-child:empty,
+    & :is(.dot:empty,.brand-led,.h-load,.assistant-icon:empty,.snav-app-img,.app-tile-ico),& .smart-switch i::after{
+      mask-image:var(--ax-pixels);mask-size:64px 16px
+    }
+    & :is(.pj-empty,.h-empty-card,.ucard,.rcard,.v-diag-card,.v-sync-card,.v-cli-mini,.v-cli-card,.cag,
+       .settings-find,.btn-grp,.proj-card,.pj-card,.pg-card,.sched-card,.cal-selected,.cw-list,.cmdk,.settings-index,
+       .settings-content .settings-group,.settings-disclosure,.fx-test-bar,.sheet,.h-stat,.app-tile,.ast-card,
+       .settings-box,.chat-panel,.panel,.composer,.chat-box,.card,.dlg,.modal,.toast-item,.drw-panel){
+      border-color:var(--ax-line);box-shadow:none
+    }
+    & :is(.sys-top,.subtoolbar,.dock-hd,.sheet-hd,.tool-stream-bar,.tauri-tb,.settings-group-hd,.dlg-head){
+      background-color:var(--ax-side);border-color:var(--ax-line)
+    }
+    & :is(button,.btn).primary:not(.danger,:disabled,[aria-disabled=true]){
+      box-shadow:0 0 18px color-mix(in srgb,var(--ax-accent) 14%,transparent);
+    }
+    & :is(.icon-btn,.btn,.ghost,button,.tab):enabled:hover{
+      border-color:var(--ax-glow)
+    }
+    & :is(input,textarea,select):not(:disabled):focus-visible{outline-color:var(--ax-accent)}
+    & .cday.selected{outline:1px solid var(--ax-accent);outline-offset:-1px}
+    & .cgrid{background:var(--ax-line)}
+    & .chat-reply-in textarea:focus-visible{outline:none!important}
+  }
+}
+
+/* Keep readable surfaces opaque. Reserve numeric texture for status marks and controls. */
+:root:is([data-theme=matrix],[data-hub-matrix]){
+  & :is(.cmdk-box,.more-menu,.srv-pop,.dlg,.pv-shell,.slash-menu,.chat-work-card,
+       .att-chip,.chat-quote-bar,.chat-queue-panel,.pg-diff-box,.chat-progress-host,.smart-log){
+    color:var(--ax-fg);background-color:var(--ax-panel);border-color:var(--ax-line);
+    border-radius:var(--radius-sm,3px)
+  }
+  & :is(.cmdk-top,.cmdk-foot,.pv-bar,.pg-diff-hd,.pg-diff-nav,.pg-toolbar,.chat-work-card[open]>summary){
+    background-color:var(--ax-side);border-color:var(--ax-line)
+  }
+  & dialog::backdrop,& .cmdk-backdrop{background:color-mix(in srgb,var(--ax-bg) 72%,transparent)}
+  & :is(.cmdk-box,.more-menu,dialog[open],.slash-menu){box-shadow:0 12px 40px var(--ax-bg);border-color:var(--ax-rule)}
+  & :is(.cmdk-top,.settings-find):focus-within{box-shadow:inset 0 -2px var(--ax-accent)}
+  & :is(.cmdk-item,.settings-groups,.srow,.md) mark{
+    color:var(--ax-on);background:var(--ax-warm);text-decoration:none
+  }
+  & .cmdk-top #cmdkIn:focus-visible{outline:none!important}
+  & :is(.cmdk-grp,.md th,.pg-dl-hunk,.att-chip-ext,.chat-work-card[open]>summary){color:var(--ax-link)}
+  & :is(kbd,.snav-kbd){background:var(--ax-well);color:var(--ax-warm);border-color:var(--ax-rule)}
+  & :is(.md table,.md td,.md th,.pg-file-row,.chat-work-file){border-color:var(--ax-line)}
+  & .md th,& .md tr:nth-child(even){background:var(--ax-well)}
+  & :is(.pg-diff-pre,.pv-code){background:var(--screen);color:var(--screen-text)}
+  & .pg-dl-add{color:var(--ax-ok)}
+  & .pg-dl-del{color:var(--ax-danger)}
+  & .toast-host .toast-item{
+    background:var(--ax-panel);color:var(--ax-fg);border-inline-start:3px solid var(--ax-accent)
+  }
+  & .toast-host .toast-item.danger{border-color:var(--ax-danger);color:var(--ax-danger)}
+  & :is(input,textarea,select)[aria-invalid=true]{border-color:var(--ax-danger)}
+  & :is(button,select,input,textarea):disabled{cursor:not-allowed}
+  & :is(input[type=range],progress,meter){accent-color:var(--ax-accent)}
+  & :is(.snav-item,.m-row,.cmdk-item,.pg-file-btn,.cw-row,.settings-index button,.slash-option,.app-tile-main,.ts-sub-item,.cday,.mm-item):not([disabled]):hover{
+    background-color:var(--ax-sel)
+  }
+  & :is(.more-menu,.slash-menu,.pg-files,.cmdk-box,.chat-queue-panel,.pv-bar) :is(button,[role=menuitem]):focus-visible{
+    outline-offset:-2px!important
+  }
+}

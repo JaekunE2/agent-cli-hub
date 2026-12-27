@@ -1,0 +1,26 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const store=require('../projects');
+const {runProjectAutopilot}=require('../project-autopilot');
+test('보관·복원 이후 재개까지 자동 배정 금지, 대화 보존',async t=>{
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'hub-lifecycle-'));
+  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const file=path.join(cwd,'db.json'), db=store(file);
+  const task={id:'t',title:'Task',stage:'planned',detail:'',termId:'',after:[]};
+  const p=db.save({name:'Project',goal:'Keep',cwd,autopilot:true,tasks:[task],termIds:[]});
+  db.saveSubChat(p.id,'t',{id:'a',messages:[{role:'user',text:'kept'}]});
+  const a=db.lifecycle(p.id,p.revision,'archive');
+  assert.ok(a.archivedAt && a.pausedAt);
+  assert.throws(()=>db.lifecycle(p.id,p.revision,'restore'));
+  const restart=store(file);
+  assert.deepEqual(await runProjectAutopilot({projects:restart},p.id),{started:[]});
+  assert.ok(restart.board([],null,'.')[0].archivedAt);
+  const restored=restart.lifecycle(p.id,a.revision,'restore');
+  assert.ok(!restored.archivedAt && restored.pausedAt);
+  const saved=restart.save({...restored,pausedAt:null});
+  assert.ok(saved.pausedAt);
+  assert.deepEqual(await runProjectAutopilot({projects:restart},p.id),{started:[]});
+  assert.equal(restart.lifecycle(p.id,saved.revision,'resume').pausedAt,undefined);
+  assert.equal(restart.listSubChats(p.id,'t')[0].messages[0].text,'kept');
+});

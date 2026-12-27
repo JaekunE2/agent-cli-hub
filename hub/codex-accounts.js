@@ -4,7 +4,7 @@
 // own home, ~/.codex-accounts/<email>/, holding that account's auth.json. Everything else is shared with
 // the main ~/.codex so the account is invisible to the user: sessions/ (and a few other folders) are
 // junctions to the main home — `codex resume` finds a conversation whichever account started it — and
-// config.toml is copied from the main home before each launch.
+// shared settings are refreshed before launch, retaining matching per-home plugin digests.
 //
 // Accounts are registered in the AI usage dashboard (type "codex", authPath), which reads each one's
 // 5-hour / weekly usage, shown next to each login when you pick one. The main ~/.codex login is one of
@@ -56,7 +56,20 @@ function prepareHome(home) {
   }
   for (const f of SHARED_FILES) {
     const src = path.join(MAIN, f);
-    if (fs.existsSync(src)) try { fs.copyFileSync(src, path.join(home, f)); } catch {}
+    if (!fs.existsSync(src)) continue;
+    const dst = path.join(home, f);
+    try {
+      if (f === 'config.toml' && fs.existsSync(dst)) {
+        const local = fs.readFileSync(dst, 'utf8');
+        const next = require('./codex-account-config')(fs.readFileSync(src, 'utf8'), local);
+        if (next === local || !fs.lstatSync(dst).isFile()) continue;
+        const tmp = dst + '.' + require('node:crypto').randomUUID();
+        fs.writeFileSync(tmp, next, { flag:'wx', mode:0o600 });
+        try {
+          if (fs.readFileSync(dst, 'utf8') === local) fs.renameSync(tmp, dst);
+        } finally { fs.rmSync(tmp, { force:true }); }
+      } else fs.copyFileSync(src, dst);
+    } catch {}
   }
 }
 
@@ -80,9 +93,15 @@ function rank(list, usage) {
     const fiveH = meterPct(u, /5시간/), weekly = meterPct(u, /주간/);
     const limited = !!(u?.notes || []).some((n) => /한도에 도달/.test(n));
     const known = !!u?.ok && (fiveH !== null || weekly !== null);
-    const score = known ? Math.min(100 - (fiveH ?? 0), 100 - (weekly ?? 0)) : -1;
+    const score = known ? Math.min(100 - (fiveH ?? 0), 100 - (weekly ?? 0)) : 50;
     const reset = (u?.meters || []).find((m) => /5시간/.test(m.name))?.resetsAt || null;
-    return { ...a, email: a.email || u?.email || null, fiveH, weekly, score, usable: known && score > 0 && !limited, limited, reset, error: u?.ok === false ? u.error : null };
+    const hasCredits = u?.codexHasCredits ?? (u?.notes || []).some((note) => {
+      if (note === '크레딧 무제한') return true;
+      const balance = /^남은 크레딧:\s*([\d,.]+)$/.exec(note)?.[1];
+      return Number(balance?.replace(/,/g, '')) > 0;
+    });
+    const creditOnly = u?.ok === true && (limited || score <= 0) && hasCredits;
+    return { ...a, email: a.email || u?.email || null, fiveH, weekly, score, usable: u?.ok !== false && score > 0 && !limited, creditOnly, limited, reset, error: u?.ok === false ? u.error : null };
   }).sort((x, y) => (y.usable - x.usable) || (y.score - x.score));
 }
 
@@ -110,6 +129,11 @@ function codexExe(configured) {
   return cands.find((f) => fs.existsSync(f)) || (process.platform === 'win32' ? 'codex.cmd' : 'codex');
 }
 
+function codexStandaloneArgs(exe) {
+  // The Hub's pinned CLI must not take over the desktop's shared app server.
+  return /plugin-appserver|\.agent-cli-hub[\\/]tools[\\/]codex[\\/]/i.test(exe) ? ['--no-daemon'] : [];
+}
+
 const LIMIT_RE = /usage limit|hit your (usage )?limit|rate.?limit(ed)?|quota exceeded|429|too many requests|try again (at|in) /i;
 
-module.exports = { MAIN, ROOT, accounts, prepareHome, envFor, rank, loginNew, emailOf, isMain, codexExe, LIMIT_RE };
+module.exports = { MAIN, ROOT, accounts, prepareHome, envFor, rank, loginNew, emailOf, isMain, codexExe, codexStandaloneArgs, LIMIT_RE };

@@ -4,19 +4,24 @@
 //   - the hub's own events (default data/calendar.json: meetings … anything with a time),
 //   - Google Calendar when connected (your own OAuth "Desktop app" client in data/secrets/google-oauth-client.json):
 //     hub items are pushed one way into a dedicated Google calendar "Agent CLI Hub", and the account's primary
-//     calendar is read back so its events show here too (read-only).
+//     calendar is read back so its events show here too (read-only),
+//   - read-only sources from plugins (hook calendarSources: [{ id, label, cls, events(), status(), refresh(), maybeRefresh() }]).
 // todo.md stays the source of truth for tasks: the hub only flips a checkbox or appends a task line.
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-module.exports = function calendar({ config = {}, port = 7777 } = {}) {
+// readOnly: a side hub instance (instance.js calendarWrite off) shows the calendar but never writes todo.md /
+// calendar.json or pushes to Google.
+module.exports = function calendar({ config = {}, port = 7777, readOnly = false, sources = () => [] } = {}) {
+  const srcList = () => { try { return sources() || []; } catch { return []; } };
+  const srcEvents = () => srcList().flatMap((s) => { try { return s.events() || []; } catch { return []; } });
   const C = config.calendar || {};
   const DATA = path.join(__dirname, 'data');
   const TODO = C.todo || path.join(DATA, 'todo.md');
   const EVENTS = C.events || path.join(DATA, 'calendar.json');
-  const SECRETS = C.secretsDir || path.join(DATA, 'secrets');
+  const SECRETS = C.secretsDir || config.secretsDir || path.join(DATA, 'secrets');
   // first start: a todo.md that shows the format
   if (!fs.existsSync(TODO)) {
     try {
@@ -26,6 +31,7 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
   }
   const CLIENT = path.join(SECRETS, 'google-oauth-client.json');
   const TOKEN = path.join(SECRETS, 'gcal-token.json');
+  const MS_FILE = path.join(SECRETS, 'ms-calendar.json');
   const ACCOUNT = C.googleAccount || '';
   const TZ = C.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const REDIRECT = `http://127.0.0.1:${port}/api/calendar/google/callback`;
@@ -93,10 +99,21 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
   const saveEvents = (events) => writeJson(EVENTS, { _comment: '대시보드 캘린더의 일정 (할 일·마감은 todo.md). 대시보드에서 편집하세요.', events });
   function upsertEvent(ev) {
     if (!ev.title || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date || '')) throw new Error('제목과 날짜(YYYY-MM-DD)가 필요합니다');
-    if (ev.time && !/^\d{1,2}:\d{2}$/.test(ev.time)) throw new Error('시간은 HH:MM');
+    const day = new Date(ev.date + 'T00:00:00Z');
+    if (!Number.isFinite(+day) || day.toISOString().slice(0,10) !== ev.date) throw new Error('날짜를 확인하세요.');
+    if ([ev.time,ev.end].some(value=>value && !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(value))) throw new Error('시간은 HH:MM');
+    if (ev.end && !ev.time) throw new Error('시작 시각을 입력하세요.');
+    if (ev.time && ev.end && toMinutes(ev.end) <= toMinutes(ev.time)) {
+      throw new Error('끝 시간은 시작 시간보다 늦어야 합니다');
+    }
+    const endDate = ev.endDate || null;
+    if (endDate && (ev.time || typeof endDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)
+      || endDate < ev.date || endDate >= '9999-12-31' || !Number.isFinite(Date.parse(endDate)) || addDays(endDate, 0) !== endDate)) {
+      throw new Error('종일 일정의 종료일을 확인하세요.');
+    }
     const events = loadEvents();
     const i = ev.id ? events.findIndex((x) => x.id === ev.id) : -1;
-    const clean = { id: ev.id || 'ev-' + crypto.randomBytes(5).toString('hex'), title: String(ev.title), date: ev.date, time: ev.time || null, end: ev.end || null, note: ev.note || '', updated: new Date().toISOString() };
+    const clean = { id: ev.id || 'ev-' + crypto.randomBytes(5).toString('hex'), title: String(ev.title), date: ev.date, endDate, time: ev.time || null, end: ev.end || null, note: ev.note || '', updated: new Date().toISOString() };
     if (i >= 0) events[i] = { ...events[i], ...clean }; else events.push(clean);
     saveEvents(events);
     return clean;
@@ -104,8 +121,9 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
 
   // ---------- Google ----------
   let gState = readJson(TOKEN, null);
-  let gCache = { events: [], at: 0, error: null };
+  let gCache = { events: [], at: 0, error: null, needsReauth: false };
   let oauthNonce = null;
+  const isTokenRevoked = (msg, code = '') => code === 'invalid_grant' || /invalid_grant|expired or revoked/i.test(String(msg || ''));
   const client = () => { const j = readJson(CLIENT, null); const c = j && (j.installed || j.web); return c && c.client_id ? c : null; };
   async function accessToken() {
     if (!gState?.refresh_token) throw new Error('구글 계정이 연결되지 않았습니다');
@@ -114,7 +132,12 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
     const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: c.client_id, client_secret: c.client_secret || '', refresh_token: gState.refresh_token, grant_type: 'refresh_token' }) });
     const j = await r.json();
-    if (!r.ok) throw new Error(`토큰 갱신 실패: ${j.error_description || j.error || r.status}`);
+    if (!r.ok) {
+      const revoked = isTokenRevoked(j.error_description || j.error, j.error);
+      if (revoked) gCache.needsReauth = true;
+      throw Object.assign(new Error(`토큰 갱신 실패: ${j.error_description || j.error || r.status}`), { needsReauth: revoked });
+    }
+    gCache.needsReauth = false;
     gState = { ...gState, access_token: j.access_token, expires_at: Date.now() + j.expires_in * 1000 };
     writeJson(TOKEN, gState);
     return gState.access_token;
@@ -127,14 +150,36 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
     return j;
   }
   const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-  const plusHour = (t) => { const [h, m] = t.split(':').map(Number); return `${String(Math.min(23, h + 1)).padStart(2, '0')}:${String(m).padStart(2, '0')}`; };
+  const toMinutes = (t) => {
+    const [h, m] = String(t || '').split(':').map(Number);
+    return (Number.isFinite(h) && Number.isFinite(m)) ? (h * 60 + m) : -1;
+  };
+  const fmtHm = (t) => {
+    const [h, m] = String(t || '').split(':').map((x) => x.padStart(2, '0'));
+    return `${h}:${m}`;
+  };
+  const plusMinutes = (date, time, deltaMin) => {
+    const total = toMinutes(time) + deltaMin;
+    const endDate = total >= 1440 ? addDays(date, 1) : date;
+    const rem = ((total % 1440) + 1440) % 1440;
+    return { date: endDate, hm: `${String(Math.floor(rem / 60)).padStart(2, '0')}:${String(rem % 60).padStart(2, '0')}` };
+  };
   function toGoogle(it) {
     const timed = it.kind === 'event' && it.time;
     const summary = it.kind === 'task' ? `☐ ${it.title}` : it.kind === 'milestone' ? `📌 ${it.title}` : it.title;
     const description = [it.note, it.kind === 'task' ? `todo.md 할 일${it.paper ? ` · ${it.paper}` : ''}${it.tags?.length ? ' · #' + it.tags.join(' #') : ''}` : '', it.kind === 'milestone' ? 'todo.md 마일스톤' : '', 'Agent CLI Hub 캘린더에서 동기화 — 수정은 허브에서 하세요'].filter(Boolean).join('\n');
-    const body = { summary, description, extendedProperties: { private: { hubId: it.id } },
-      start: timed ? { dateTime: `${it.date}T${it.time.padStart(5, '0')}:00`, timeZone: TZ } : { date: it.date },
-      end: timed ? { dateTime: `${it.date}T${(it.end || plusHour(it.time)).padStart(5, '0')}:00`, timeZone: TZ } : { date: addDays(it.date, 1) } };
+    let start, end;
+    if (timed) {
+      const sHm = fmtHm(it.time);
+      const validEnd = it.end && toMinutes(it.end) > toMinutes(it.time);
+      const eSpec = validEnd ? { date: it.date, hm: fmtHm(it.end) } : plusMinutes(it.date, it.time, 60);
+      start = { dateTime: `${it.date}T${sHm}:00`, timeZone: TZ };
+      end = { dateTime: `${eSpec.date}T${eSpec.hm}:00`, timeZone: TZ };
+    } else {
+      start = { date: it.date };
+      end = { date: addDays(it.endDate || it.date, 1) };
+    }
+    const body = { summary, description, extendedProperties: { private: { hubId: it.id, hubSource: 'local' } }, start, end };
     body.extendedProperties.private.hubHash = sha(JSON.stringify([body.summary, body.description, body.start, body.end]));
     return body;
   }
@@ -150,7 +195,7 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
       }
       const cid = encodeURIComponent(gState.calendarId);
       const today = new Date().toISOString().slice(0, 10);
-      const want = allItems().filter((x) => x.kind !== 'gcal' && !(x.kind === 'task' && x.done) && x.date >= addDays(today, -30));
+      const want = localItems().filter((x) => !(x.kind === 'task' && x.done) && (x.endDate || x.date) >= addDays(today, -30));
       const have = new Map();
       let pageToken = '';
       do {
@@ -165,26 +210,108 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
         else if (cur.extendedProperties?.private?.hubHash !== body.extendedProperties.private.hubHash) { await gapi('PUT', `/calendars/${cid}/events/${cur.id}`, body); changed++; }
         have.delete(it.id);
       }
-      for (const e of have.values()) { await gapi('DELETE', `/calendars/${cid}/events/${e.id}`); removed++; }
+      for (const [id,e] of have) {
+        // Legacy ICS and milestone IDs share the ms: prefix. Leave unowned copies intact.
+        const local = e.extendedProperties.private.hubSource === 'local'
+          || /^(?:ev-|todo:)[a-f0-9]+$/i.test(id)
+          || (String(id).startsWith('ms:') && e.summary?.startsWith('📌 ') && e.description?.includes('todo.md 마일스톤'));
+        if (!local) continue;
+        await gapi('DELETE', `/calendars/${cid}/events/${e.id}`); removed++;
+      }
       // read the account's primary calendar for display
       const tMin = new Date(Date.now() - 45 * 864e5).toISOString(), tMax = new Date(Date.now() + 200 * 864e5).toISOString();
       const pj = await gapi('GET', `/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(tMin)}&timeMax=${encodeURIComponent(tMax)}`);
       gCache = { at: Date.now(), error: null, events: (pj.items || []).filter((e) => e.status !== 'cancelled').map((e) => {
         const s = e.start?.dateTime || e.start?.date || '';
-        return { kind: 'gcal', id: 'g:' + e.id, title: e.summary || '(제목 없음)', date: s.slice(0, 10), time: e.start?.dateTime ? new Date(e.start.dateTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }) : null, note: e.location || '', link: e.htmlLink };
+        return { kind: 'gcal', id: 'g:' + e.id, title: e.summary || '(제목 없음)', date: s.slice(0, 10), time: e.start?.dateTime ? new Date(e.start.dateTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }) : null, endDate: e.start?.date && e.end?.date ? addDays(e.end.date, -1) : null,
+          end: e.end?.dateTime ? new Date(e.end.dateTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ }) : null,
+          note: e.location || '', link: e.htmlLink };
       }) };
       gState = { ...gState, lastSync: new Date().toISOString(), lastResult: { added, changed, removed } }; writeJson(TOKEN, gState);
       return { ok: true, added, changed, removed, primary: gCache.events.length };
-    })().catch((e) => { gCache.error = e.message; return { ok: false, error: e.message }; }).finally(() => { syncing = null; });
+    })().catch((e) => {
+      gCache.error = e.message;
+      gCache.needsReauth = Boolean(e.needsReauth || isTokenRevoked(e.message));
+      return { ok: false, error: e.message, needsReauth: gCache.needsReauth };
+    }).finally(() => { syncing = null; });
     return syncing;
   }
   let syncTimer = null, interval = null;
   const syncSoon = () => { if (!gState?.refresh_token) return; clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), 4000); };
 
-  function allItems() {
+
+  // ---------- Microsoft Teams / Outlook (published ICS link, read-only) ----------
+  // Not part of localItems(): these are shown in the hub only, never pushed to the Google calendar.
+  let msState = readJson(MS_FILE, C.msIcsUrl ? { url: C.msIcsUrl, label: C.msAccount || 'Teams' } : null);
+  let msCache = { events: [], at: 0, error: null };
+  let msSyncing = null;
+  const unescapeIcs = (s) => String(s || '').replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();
+  function parseIcsDate(val, isUtc) {
+    const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(String(val || '').trim());
+    if (!m) return null;
+    if (!m[4]) return { date: `${m[1]}-${m[2]}-${m[3]}`, time: null };
+    if (m[7] === 'Z' || isUtc) {
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(d);
+      const get = (t) => parts.find((x) => x.type === t)?.value || '00';
+      return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` };
+    }
+    return { date: `${m[1]}-${m[2]}-${m[3]}`, time: `${m[4]}:${m[5]}` };
+  }
+  function parseIcs(text) {
+    const unfolded = String(text || '').replace(/\r?\n[ \t]/g, '');
+    const blocks = unfolded.split(/BEGIN:VEVENT\r?\n/i).slice(1);
+    const out = [];
+    for (const blk of blocks) {
+      const body = blk.split(/END:VEVENT/i)[0] || '';
+      const props = {};
+      for (const line of body.split(/\r?\n/)) {
+        const idx = line.indexOf(':');
+        if (idx < 0) continue;
+        const keyPart = line.slice(0, idx), val = line.slice(idx + 1);
+        const [name, ...params] = keyPart.split(';');
+        props[name.toUpperCase()] = { val, params };
+      }
+      if ((props.STATUS?.val || '').toUpperCase() === 'CANCELLED') continue;
+      const st = parseIcsDate(props.DTSTART?.val);
+      if (!st) continue;
+      const en = parseIcsDate(props.DTEND?.val);
+      const uid = unescapeIcs(props.UID?.val || sha(st.date + (props.SUMMARY?.val || '')));
+      out.push({
+        kind: 'mscal',
+        id: 'ms:' + sha(uid + '|' + st.date + '|' + (st.time || '')),
+        title: unescapeIcs(props.SUMMARY?.val) || '(제목 없음)',
+        date: st.date,
+        time: st.time,
+        end: en && en.date === st.date ? en.time : null,
+        note: unescapeIcs(props.LOCATION?.val || ''),
+      });
+    }
+    return out;
+  }
+  async function syncMs() {
+    if (!msState?.url) return { ok: false, error: 'Teams(ICS) 캘린더가 연결되지 않았습니다' };
+    if (msSyncing) return msSyncing;
+    msSyncing = (async () => {
+      const r = await fetch(msState.url, { signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw new Error(`ICS 조회 실패 (HTTP ${r.status})`);
+      const text = await r.text();
+      if (!/BEGIN:VCALENDAR/i.test(text)) throw new Error('올바른 ICS 캘린더 응답이 아닙니다');
+      const events = parseIcs(text);
+      msCache = { events, at: Date.now(), error: null };
+      msState = { ...msState, lastSync: new Date().toISOString() };
+      writeJson(MS_FILE, msState);
+      return { ok: true, count: events.length };
+    })().catch((e) => { msCache.error = e.message; return { ok: false, error: e.message }; }).finally(() => { msSyncing = null; });
+    return msSyncing;
+  }
+
+  function localItems() {
     const t = parseTodo();
-    const ev = loadEvents().map((e) => ({ kind: 'event', ...e }));
-    return [...t.items, ...ev, ...gCache.events];
+    if (t.error) throw new Error(t.error);
+    const rows = fs.existsSync(EVENTS) ? readJson(EVENTS,null)?.events : [];
+    if (!Array.isArray(rows)) throw new Error('저장된 일정을 읽을 수 없어 동기화를 보류했습니다.');
+    return [...t.items, ...rows.map(e => ({ ...e, kind:'event' }))];
   }
 
   async function oauthCallback(url, res) {
@@ -198,6 +325,8 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
     const j = await r.json();
     if (!r.ok || !j.refresh_token) return html(400, `토큰을 받지 못했습니다: ${j.error_description || j.error || r.status}`);
     gState = { refresh_token: j.refresh_token, access_token: j.access_token, expires_at: Date.now() + j.expires_in * 1000, connectedAt: new Date().toISOString() };
+    gCache.needsReauth = false;
+    gCache.error = null;
     writeJson(TOKEN, gState);
     try { const p = await gapi('GET', '/calendars/primary'); gState.account = p.id; writeJson(TOKEN, gState); } catch {}
     const s = await sync();
@@ -205,10 +334,16 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
   }
 
   async function handle(p, url, req, getBody, send) {
+    if (readOnly && req.method === 'POST' && p.startsWith('/api/calendar')) return send(503, { error: '이 허브 인스턴스(테스트/보조)는 캘린더를 바꾸지 않습니다 — 7777 허브에서 하세요' });
     if (p === '/api/calendar') {
       const t = parseTodo();
-      return send(200, { items: [...t.items, ...loadEvents().map((e) => ({ kind: 'event', ...e })), ...gCache.events], todoError: t.error || null,
-        google: { configured: !!client(), connected: !!gState?.refresh_token, account: gState?.account || null, calendarId: gState?.calendarId || null, lastSync: gState?.lastSync || null, lastResult: gState?.lastResult || null, error: gCache.error, hint: ACCOUNT } });
+      for (const s of srcList()) s.maybeRefresh?.(); // background; this answer uses each source's cache
+      const want = url.searchParams.get('refresh');
+      if (want) await srcList().find((s) => s.id === want)?.refresh?.();
+      return send(200, { supportsEndDate: true, items: [...t.items, ...loadEvents().map((e) => ({ kind: 'event', ...e })), ...gCache.events, ...srcEvents(), ...msCache.events], todoError: t.error || null,
+        sources: srcList().map((s) => ({ id: s.id, label: s.label || s.id, cls: s.cls || '', ...(s.status?.() || {}) })),
+        ms: { connected: !!msState?.url, label: msState?.label || 'Teams', lastSync: msState?.lastSync || null, count: msCache.events.length, error: msCache.error },
+        google: { configured: !!client(), connected: !!gState?.refresh_token, needsReauth: Boolean(gCache.needsReauth || isTokenRevoked(gCache.error)), account: gState?.account || null, calendarId: gState?.calendarId || null, lastSync: gState?.lastSync || null, lastResult: gState?.lastResult || null, error: gCache.error, hint: ACCOUNT } });
     }
     if (p === '/api/calendar/event' && req.method === 'POST') { const ev = upsertEvent((await getBody()).event || {}); syncSoon(); return send(200, { ok: true, event: ev }); }
     if (p === '/api/calendar/event/delete' && req.method === 'POST') { const { id } = await getBody(); saveEvents(loadEvents().filter((x) => x.id !== id)); syncSoon(); return send(200, { ok: true }); }
@@ -222,7 +357,17 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
       return send(200, { url: 'https://accounts.google.com/o/oauth2/v2/auth?' + q });
     }
     if (p === '/api/calendar/google/sync' && req.method === 'POST') return send(200, await sync());
-    if (p === '/api/calendar/google/disconnect' && req.method === 'POST') { gState = null; gCache = { events: [], at: 0, error: null }; try { fs.unlinkSync(TOKEN); } catch {} return send(200, { ok: true }); }
+    if (p === '/api/calendar/google/disconnect' && req.method === 'POST') { gState = null; gCache = { events: [], at: 0, error: null, needsReauth: false }; try { fs.unlinkSync(TOKEN); } catch {} return send(200, { ok: true }); }
+    if (p === '/api/calendar/ms/connect' && req.method === 'POST') {
+      const b = await getBody();
+      const u = String(b.url || '').trim();
+      if (!/^https?:\/\/.+/i.test(u)) return send(400, { error: '올바른 ICS URL(https://...)을 입력하세요' });
+      msState = { url: u, label: String(b.label || 'Teams').trim() || 'Teams' };
+      writeJson(MS_FILE, msState);
+      return send(200, await syncMs());
+    }
+    if (p === '/api/calendar/ms/sync' && req.method === 'POST') return send(200, await syncMs());
+    if (p === '/api/calendar/ms/disconnect' && req.method === 'POST') { msState = null; msCache = { events: [], at: 0, error: null }; try { fs.unlinkSync(MS_FILE); } catch {} return send(200, { ok: true }); }
     return false;
   }
 
@@ -235,7 +380,9 @@ module.exports = function calendar({ config = {}, port = 7777 } = {}) {
     }, 15000);
     setTimeout(() => sync(), 5000);
     interval.syncAll = setInterval(() => sync(), 10 * 60e3);
+    setTimeout(() => syncMs(), 3000);
+    interval.ms = setInterval(() => syncMs(), 10 * 60e3);
   }
-  function stop() { clearInterval(interval); if (interval) clearInterval(interval.syncAll); clearTimeout(syncTimer); }
-  return { handle, oauthCallback, start, stop, sync, upsertEvent, parseTodo };
+  function stop() { clearInterval(interval); if (interval) { clearInterval(interval.syncAll); clearInterval(interval.ms); } clearTimeout(syncTimer); }
+  return { handle, oauthCallback, start, stop, sync, upsertEvent, parseTodo, toGoogle };
 };

@@ -1,0 +1,48 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const wiki=require('../project-wiki'),archive=require('../project-wiki-backup');
+const query=require('../wiki-query');
+const {context}=require('../project-wiki-context');
+const {editPage}=require('../session-wiki');
+
+test('lazy project wiki, opt-in snippets, links, portable history and trash',t=>{
+  const baseDir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-wiki-'));
+  t.after(()=>fs.rmSync(baseDir,{recursive:true,force:true}));
+  const project={id:'a',goal:'터미널'};
+  const hub={baseDir,projects:{getProject:()=>project}};
+  const open=hub.openProjectWiki=wiki(hub);
+  const {doc,save}=open('a',true);
+  const add=(title,body)=>editPage(doc,{title,body,action:'save',parent:'home'})[1];
+  const id=add('터미널','보존');
+  editPage(doc,{...doc.wiki[0],body:'pty 사용\n비밀번호 입력 금지',action:'save'});
+  const other=add('메모','[[터미널]]');
+  add('버릴 문서','trash');
+  editPage(doc,{...doc.wiki.at(-1),action:'delete'});
+  save();
+  const original=JSON.parse(JSON.stringify(archive.backup(open('a').doc)));
+  const read=fs.readFileSync;
+  let reads=0;
+  t.mock.method(fs,'readFileSync',(file,...args)=>{
+    if(String(file).includes('.pages'))reads++;
+    return read(file,...args);
+  });
+  const active=wiki(hub)('a').doc;
+  const result=query(active,new URLSearchParams('view=index'),'home');
+  assert.equal(reads,0);
+  assert.ok(!JSON.stringify(result).includes('pty 사용'));
+  assert.deepEqual(query(active,new URLSearchParams('view=page&page='+id)).page.refs,[other]);
+  assert.equal(reads,1);
+  assert.equal(context(hub,project),'');
+  const prompt=context(hub,{...project,useWiki:true});
+  assert.match(prompt,/pty 사용/);
+  assert.doesNotMatch(prompt,/비밀번호/);
+  assert.ok(!prompt.includes('trash')&&!prompt.includes('보존'));
+  assert.equal(archive.restore(active,original)[0],409);
+  const empty={id:'a',wiki:[],wikiVersions:[]};
+  assert.equal(archive.restore(empty,{...original,id:'b'})[0],400);
+  assert.equal(archive.restore(empty,original)[0],200);
+  assert.equal(empty.wikiVersions[0].body,'보존');
+  assert.equal(empty.wikiTrash[0].body,'trash');
+  assert.deepEqual(query(empty,new URLSearchParams('view=search&q=pty')).matches,[id]);
+});

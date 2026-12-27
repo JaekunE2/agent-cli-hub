@@ -1,0 +1,35 @@
+'use strict';
+const assert=require('node:assert/strict');
+require('./editor-fixture')(async({p,ta,hooks,open,writes,edit,save,root})=>{
+  await open();
+  let disk='saved\r\nremotely',checks=0;
+  hooks.file=({send,key})=>{
+    checks++;
+    return send({path:key,abs:root+'\\'+key,content:disk,hash:'verified'});
+  };
+  hooks.write=({r})=>r.abort();
+  await edit('saved\nremotely');
+  await save();
+  await p.waitForFunction(()=>!editor.hasUnsaved());
+  assert.equal(writes.length,1);
+  assert.equal(checks,1);
+  disk='external';
+  await edit('never discard this');
+  await save();
+  await p.waitForFunction(()=>document.querySelector('[data-cw-dirty]').textContent==='저장 실패');
+  assert.equal(await ta.inputValue(),'never discard this');
+  assert.equal(await p.evaluate(()=>editor.hasUnsaved()),true);
+  assert.equal(writes[1].expectedHash,'verified');
+  assert.equal(writes.length,2);
+  assert.equal(checks,2);
+  assert.equal(await p.locator('[data-cw-save]').isEnabled(),true);
+  hooks.write=({send})=>send({conflict:true,currentHash:'external',error:'Changed'},409);
+  await save();
+  await p.locator('.hub-confirm [value=ok]').click();
+  await p.waitForFunction(()=>!editor.isSaving());
+  assert.equal(writes.length,4);
+  assert.equal(writes.at(-1).expectedHash,'external');
+  assert.ok(writes.every(w=>!w.force));
+  assert.equal(await p.locator('.hub-confirm:visible').count(),0);
+  assert.equal(await ta.inputValue(),'never discard this');
+}).catch(e=>{console.error(e);process.exitCode=1});

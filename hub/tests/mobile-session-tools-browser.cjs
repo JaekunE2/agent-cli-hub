@@ -1,0 +1,73 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {chromium} = require('playwright');
+(async()=>{
+  const app = await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
+  const browser = await chromium.launch({args:['--disable-gpu']});
+  try {
+    const p = await browser.newPage({viewport:{width:320,height:710},isMobile:true,hasTouch:true});
+    p.setDefaultTimeout(5000);
+    const errors=[];
+    p.on('pageerror', e=>errors.push(e.message));
+    await require('./ui-catalog/mock.cjs')(p,app.url,'light');
+    const choose = text=>p.locator('.more-menu').getByText(text,{exact:true}).tap();
+    const tools = p.locator('[data-chat-tools]');
+    await p.evaluate(()=>select({kind:'usage'},null,true));
+    await p.locator('#uFilter').selectOption('codex');
+    assert.equal(await p.evaluate(()=>state.usageFilter),'codex');
+    await p.evaluate(()=>select({kind:'term',id:'2'},'chat',true));
+    await p.locator('.chat-reply-in [data-chat-tools]').waitFor();
+    assert.equal(await p.locator('#mBrandHome').isVisible(),false);
+    assert.ok((await p.locator('#bar').boundingBox()).height<110);
+    const shortcut = p.locator('#topRightAppBtn');
+    assert.equal(await shortcut.isVisible(),false);
+    const title = p.locator('.session-head h2');
+    const checkTitle = async () => {
+      const bar = await p.locator('.mtop').boundingBox();
+      const h = await title.boundingBox();
+      assert.ok(bar.x + bar.width <= h.x);
+      assert.ok(await title.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + 8, r.top + r.height / 2));
+      }));
+    };
+    await checkTitle();
+    await p.evaluate(() => {
+      const jump = document.createElement('button');
+      jump.id = 'mobileAttentionJump';
+      jump.className = 'attention-jump';
+      jump.dataset.count = '9+';
+      jump.textContent = '확인 필요 12';
+      document.querySelector('#mBrandHome').after(jump);
+    });
+    await checkTitle();
+    await p.locator('#mobileAttentionJump').evaluate(e=>e.remove());
+    await p.tap('#btnMenu');
+    await p.locator('body.drawer').waitFor();
+    await p.keyboard.press('Escape');
+    await p.tap('[data-session-views]');
+    await p.locator('.more-menu').getByText(await shortcut.getAttribute('title'),{exact:true}).waitFor();
+    await choose('허브 및 사용량 상태');
+    await p.locator('#srvStatusPop').waitFor();
+    await p.touchscreen.tap(25,680);
+    await p.locator('#srvStatusPop').waitFor({state:'hidden'});
+    await tools.tap();
+    await choose('실행 설정');
+    await p.locator('[data-chat-me]').waitFor();
+    await p.tap('[data-chat-settings]');
+    await p.locator('[data-chat-me]').waitFor({state:'hidden'});
+    await tools.tap();
+    await choose('AI 협업');
+    await choose('자동 1명');
+    await p.locator('[data-cooperate]').waitFor();
+    assert.equal(await p.inputValue('[data-cooperate]'),'auto');
+    await p.selectOption('[data-cooperate]','');
+    assert.ok(await p.locator('[data-cooperate]').isVisible());
+    await p.selectOption('[data-cooperate]','agy');
+    assert.equal(await p.inputValue('[data-cooperate]'),'agy');
+    await p.setViewportSize({width:1152,height:800});
+    await p.locator('.chat-conn-bar [data-chat-tools]').first().waitFor();
+    assert.equal(await p.locator('[data-msg-more]:visible').count(),0);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close();await app.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});
