@@ -1386,7 +1386,7 @@ function createSessionRoutes(hub, workspaceContexts, logError) {
     }
     const context = local(req) && await execution?.describe(t);
     const debugPython = b.kind==='cmd' && b.debugPython===true ? await require('./ssh-python').debugPython() : undefined;
-    return send(res, 200, { ...hub.termInfo(t), debugPython, ...(context ? { folders: context } : {}), ...(checkout ? { isolatedBranch:checkout.branch } : {}), ...(projectRefsBlock ? { refsBlock: projectRefsBlock } : {}), ...(retry ? { restarted: true } : {}) });
+    return send(res, 200, { ...hub.termInfo(t), ...(debugPython ? {debugPython} : {}), ...(context ? { folders: context } : {}), ...(checkout ? { isolatedBranch:checkout.branch } : {}), ...(projectRefsBlock ? { refsBlock: projectRefsBlock } : {}), ...(retry ? { restarted: true } : {}) });
   }
 
   async function startProjectTask(req, res, draft, send, options) {
