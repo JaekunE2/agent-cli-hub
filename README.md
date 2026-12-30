@@ -6,7 +6,7 @@
 
 ## dev_rust architecture
 
-This branch is in development. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1`, and desktop development launches now run the native Rust binaries (`ccd`, `hub-server`, `ptyhost`). `scripts/package-desktop.ps1` builds and verifies `dist/Agent-CLI-Hub-Setup.exe` (unsigned test build unless `HUB_SIGN_CERT` and `HUB_TIMESTAMP_URL` are configured). Some legacy sections below still describe Node commands.
+This branch is in development. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1`, and desktop development launches now run the native Rust binaries (`ccd`, `hub-server`, `ptyhost`). `scripts/package-desktop.ps1` builds and verifies `dist/Agent-CLI-Hub-Setup.exe` (unsigned test build unless `HUB_SIGN_CERT` and `HUB_TIMESTAMP_URL` are configured).
 
 - **Rust** runs the server (`hub-server`), terminal host (`ptyhost`) and CLI (`ccd`).
 - **Browser JavaScript** handles chat, terminal rendering, Office editing and mobile UI. Node is used for builds and checks. Packaging includes allowlisted UI files, seven third-party browser assets and Office bundles.
@@ -87,7 +87,7 @@ Available inside every **Project**, **Terminal**, **External Console**, and **Tr
 ### 🤖 Antigravity CLI (AGY), Claude Code, Codex CLI, Cursor & Shells
 - **Full AGY Support:** Discovers transcripts across `~/.gemini/antigravity/brain`, `antigravity-cli/brain`, and `antigravity-ide/brain`, detects live `busy / idle` screen state, monitors per-tier 5h/weekly AGY quotas, and resumes sessions seamlessly.
 - **Smart Clipboard Paste (`Ctrl+V` / `Ctrl+Shift+V`):** Inside a terminal screen on Windows, pressing `Ctrl+V` with text pastes directly into the prompt via `xterm.js`, while `Ctrl+V` with an image forwards raw `^V` (`0x16`) straight to the CLI so native TUI image attachment keeps working. Use `Ctrl+Shift+V`, drag-and-drop, or remote paste to upload files to `hub/uploads/` and insert quoted paths.
-- **Persistent PTY Host:** Terminals run inside a separate `ptyhost.js` daemon, surviving hub server restarts.
+- **Persistent PTY Host:** Terminals run inside a separate `ptyhost.exe` daemon, surviving hub server restarts.
 - **Session Deduplication:** Prevents duplicate active terminals when resuming, recovering, or switching accounts.
 
 ### SMART progress
@@ -183,21 +183,31 @@ Switch anytime with the bottom-left 🌐 button (or `"lang"` in `hub/config.json
 
 ## Install & Run
 
-**Option 1: One-click Windows launcher**
+**Windows source build**
+
+Use the first two commands only for a fresh clone. Reuse existing dependencies in a worktree. Running `npm ci` on a linked `hub/node_modules` can remove shared dependencies.
+
 ```powershell
-git clone https://github.com/JaekunE2/agent-cli-hub
+git clone --branch dev_rust https://github.com/JaekunE2/agent-cli-hub
 cd agent-cli-hub
-start.bat
+npm --prefix hub ci
+npm --prefix hub run office:setup
+node scripts/browser-vendor.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fast.ps1 -Target native
+.\start.bat
 ```
 
-**Option 2: Run verification checks & build installer**
+Refresh `hub/vendor` with `node scripts/browser-vendor.cjs` after browser dependency or Office changes. For subsequent launches run `.\start.bat`. If another Hub occupies port 7777, use the isolated check below.
+
+**Verification and installer build**
+
+Run from the repository root. Installer checks require 7-Zip. The last command extracts selected files from the installer and checks startup on a random loopback port.
+
 ```powershell
-cd hub
-npm test
-```
-To build and verify the Windows installer (`dist/Agent-CLI-Hub-Setup.exe`):
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1
+npm --prefix hub test
+if (!$env:HUB_DESKTOP_TARGET) { $env:HUB_DESKTOP_TARGET = Join-Path $PWD 'desktop\target' }
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-desktop.ps1
+node scripts/check-native-cold-start.cjs dist --installer
 ```
 
 From `hub`, run `npm run check:sources` to check the syntax of tracked and new product sources. This requires Git, Node.js, Python 3 and PowerShell. With Playwright Chromium installed, run `node tests/product-assets-browser.cjs` to check stylesheets and scripts and styles embedded in HTML. Run `npm run test:apps` for AI Relay and Muse Dots with Chrome and both apps' locked dependencies installed.

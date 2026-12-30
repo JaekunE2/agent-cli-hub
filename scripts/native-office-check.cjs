@@ -6,13 +6,14 @@ module.exports=async({host,key,cwd,get})=>{
   const local=(kind,headers={})=>fetch('http://127.0.0.1:'+host.port+url+kind,
     {headers:{'x-token':key,'accept-encoding':'gzip',...headers}});
   a.equal((await local('sheet')).status,503);
-  const from=path.resolve('hub',folder),dest=path.join(cwd,folder);
+  const from=path.resolve('hub',fs.existsSync('hub/vendor/office/v2.json')?'vendor/office':folder);
+  const dest=path.join(cwd,fs.existsSync(path.join(cwd,'vendor'))?'vendor/office':folder);
   const index=JSON.parse(fs.readFileSync(path.join(from,'v2.json')));
   fs.mkdirSync(dest,{recursive:true});
   fs.copyFileSync(path.join(from,'v2.json'),path.join(dest,'v2.json'));
   for(const kind of formats){
     const record=index[kind];
-    for(const name of [record.raw+'.js',record.gzip+'.js.gz']){
+    for(const name of [record.gzip+'.js.gz',...(kind==='sheet'||kind==='wiki-pdf'?[record.raw+'.js']:[])]){
       a.match(name,/^[a-f0-9]{64}\.js(?:\.gz)?$/);
       fs.copyFileSync(path.join(from,name),path.join(dest,name),fs.constants.COPYFILE_EXCL);
     }

@@ -6,7 +6,7 @@
 
 ## dev_rust 실행 구조
 
-이 브랜치는 개발 중입니다. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1` 및 데스크톱 개발 실행은 이제 Rust 네이티브 바이너리(`ccd`, `hub-server`, `ptyhost`)를 사용합니다. `scripts/package-desktop.ps1`로 `dist/Agent-CLI-Hub-Setup.exe` 빌드 및 배포 무결성 검증이 통과했습니다(`HUB_SIGN_CERT`·`HUB_TIMESTAMP_URL` 미설정 시 미서명 테스트 빌드). 아래 일부 기존 섹션에는 Node 기반 안내가 남아 있습니다.
+이 브랜치는 개발 중입니다. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1` 및 데스크톱 개발 실행은 이제 Rust 네이티브 바이너리(`ccd`, `hub-server`, `ptyhost`)를 사용합니다. `scripts/package-desktop.ps1`로 `dist/Agent-CLI-Hub-Setup.exe` 빌드 및 배포 무결성 검증이 통과했습니다(`HUB_SIGN_CERT`·`HUB_TIMESTAMP_URL` 미설정 시 미서명 테스트 빌드).
 
 - **Rust**가 서버(`hub-server`), 터미널 프로세스(`ptyhost`), CLI(`ccd`)를 담당합니다.
 - **브라우저 JS**가 채팅, 터미널 표시, 오피스 편집, 모바일 UI를 담당합니다. Node는 빌드·검사에 사용합니다. 패키지에는 허용 목록의 UI 파일, 터미널 등 외부 라이브러리 7개와 오피스 번들을 넣습니다.
@@ -96,7 +96,7 @@ Rust 빌드는 `--target-dir dist/native-target`을 재사용합니다. 일상 �
 
 - **AGY 대화 기록 & 한도 연동**: `~/.gemini/antigravity/brain`, `antigravity-cli/brain`, `antigravity-ide/brain`의 대화 기록을 읽고 대시보드에서 바로 이어하기(`화면 + 대화` 실시간 갱신)를 지원합니다. CLI별/등급별 5시간·주간 한도도 함께 추적합니다.
 - **터미널 스마트 붙여넣기 (`Ctrl+V` / `Ctrl+Shift+V`)**: Windows 브라우저에서 터미널 화면에 포커스를 둔 채 **`Ctrl+V`로 텍스트를 바로 붙여넣을 수 있으며**, 클립보드에 **이미지**가 있을 때는 로컬 터미널에 raw `^V`(`0x16`)를 그대로 전달해 `agy`/`claude`/`codex`의 네이티브 TUI 이미지 붙여넣기가 막힘없이 동작합니다. 파일 경로 업로드 붙여넣기는 `Ctrl+Shift+V`, 드래그&드롭, 원격 접속 시 자동 작동합니다.
-- **별도 PTY 호스트 & 중복 방지**: 모든 터미널은 `ptyhost.js`에서 실행되어 허브 서버 재시작 시에도 유지되며, 재개·계정 전환·복구 시 동일 세션 터미널이 중복 열리지 않도록 관리합니다.
+- **별도 PTY 호스트 & 중복 방지**: 모든 터미널은 `ptyhost.exe`에서 실행되어 허브 서버 재시작 시에도 유지되며, 재개·계정 전환·복구 시 동일 세션 터미널이 중복 열리지 않도록 관리합니다.
 
 ### SMART 진행률
 
@@ -182,24 +182,34 @@ ccd restart                              # 허브 서버 안전 재시작 (터�
 
 ## 설치 및 실행
 
-**방법 1: Windows 원클릭 실행**
+**Windows 소스 빌드**
+
+새로 복제할 때만 첫 두 줄을 실행합니다. 기존 작업 폴더에서는 설치된 의존성을 재사용합니다. 공유 폴더에 연결된 `hub/node_modules`에서 `npm ci`를 실행하면 공유 의존성이 삭제될 수 있습니다.
+
 ```powershell
-git clone https://github.com/JaekunE2/agent-cli-hub
+git clone --branch dev_rust https://github.com/JaekunE2/agent-cli-hub
 cd agent-cli-hub
-start.bat
+npm --prefix hub ci
+npm --prefix hub run office:setup
+node scripts/browser-vendor.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fast.ps1 -Target native
+.\start.bat
 ```
 
-**방법 2: 검증 및 설치본 빌드**
+브라우저 의존성이나 Office 코드를 변경하면 `node scripts/browser-vendor.cjs`로 `hub/vendor`를 갱신합니다. 이후 실행은 `.\start.bat`만 필요합니다. 기본 포트 7777을 사용하는 다른 Hub가 있으면 아래 격리 검사를 사용합니다.
+
+**검증 및 설치본 빌드**
+
+저장소 루트에서 실행합니다. Windows 설치본 빌드와 압축 해제 검증에는 7-Zip이 필요합니다. 마지막 명령은 설치 파일에서 필요한 파일만 추출해 임의의 로컬 포트에서 첫 실행을 검사합니다.
+
 ```powershell
-cd hub
-npm test
-```
-Windows 설치본(`dist/Agent-CLI-Hub-Setup.exe`) 빌드 및 검증:
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1
+npm --prefix hub test
+if (!$env:HUB_DESKTOP_TARGET) { $env:HUB_DESKTOP_TARGET = Join-Path $PWD 'desktop\target' }
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-desktop.ps1
+node scripts/check-native-cold-start.cjs dist --installer
 ```
 
-같은 `hub` 폴더에서 `npm run check:sources`로 Git이 관리하는 제품 소스와 새 파일의 구문을 검사합니다. Git, Node.js, Python 3, PowerShell이 필요합니다. Playwright용 Chromium이 설치된 환경에서 `node tests/product-assets-browser.cjs`를 실행하면 CSS와 HTML 안의 스크립트·스타일도 검사합니다. `npm run test:apps`는 AI Relay와 Muse Dots의 테스트를 실행합니다. 두 앱의 잠금 파일에 맞는 의존성과 Chrome이 필요합니다.
+`hub` 폴더에서 `npm run check:sources`로 Git이 관리하는 제품 소스와 새 파일의 구문을 검사합니다. Git, Node.js, Python 3, PowerShell이 필요합니다. Playwright용 Chromium이 설치된 환경에서 `node tests/product-assets-browser.cjs`를 실행하면 CSS와 HTML 안의 스크립트·스타일도 검사합니다. `npm run test:apps`는 AI Relay와 Muse Dots의 테스트를 실행합니다. 두 앱의 잠금 파일에 맞는 의존성과 Chrome이 필요합니다.
 
 [Hub CI](.github/workflows/ci.yml)는 `dev_side`와 `main`에 대한 푸시와 PR에서 소스, 허브, 앱, 데스크톱을 검사합니다. 기본 브랜치에서는 한국 시간 월요일 오전 5시 17분에도 실행되도록 설정했습니다. 데스크톱 검사는 저장소 루트에서 `cargo check --locked --manifest-path desktop/Cargo.toml --tests`로 재현할 수 있습니다.
 

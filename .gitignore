@@ -1,6 +1,7 @@
 # runtime state and secrets (created on your PC, never committed)
 node.exe
 hub/node_modules/
+/hub/vendor/
 hub/.token
 hub/url.txt
 hub/config.json
