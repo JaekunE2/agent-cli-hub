@@ -23,8 +23,12 @@ pub async fn diagnostics(State(h):State<Hub>,headers:HeaderMap)->Reply{
     Ok(Json(json!({"recent":*h.relay.recent.lock().unwrap()})))
 }
 pub async fn status(State(h):State<Hub>,headers:HeaderMap,Query(q):Query<Params>)->Reply{
-    let (c,online)=h.relay.snapshot().ok_or_else(unavailable)?;
-    if q.get("view").is_some_and(|v|v=="fallback"){return Ok(Json(remote::summary(&c)))}
+    let fallback=q.get("view").is_some_and(|v|v=="fallback");
+    let Some((c,online))=h.relay.snapshot() else{
+        if fallback{return Ok(Json(json!({"ok":true,"enabled":false,"fixedUrl":""})))}
+        return Err(unavailable());
+    };
+    if fallback{return Ok(Json(remote::summary(&c)))}
     local(&headers)?;
     let value=remote::status(&c,&online).await;
     if !h.relay.snapshot().is_some_and(|(now,_)|Arc::ptr_eq(&now,&c)){

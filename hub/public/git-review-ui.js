@@ -1472,7 +1472,11 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       };
     };
 
-    const effectiveSessionKey = sessionKey || (typeof state !== 'undefined' && state?.sel && ['term', 'recent', 'console'].includes(state.sel.kind) ? `${state.sel.kind}:${state.sel.id}` : '');
+    const effectiveSessionKey = sessionKey || (typeof state !== 'undefined' && state?.sel
+      ? (state.sel.kind === 'term' ? `term:${state.sel.id}`
+        : state.sel.kind === 'recent' ? ((typeof folderTarget === 'function' && folderTarget(owner)?.key) || `session:${owner?.agent || 'claude'}:${state.sel.id}`)
+        : '')
+      : '');
     host.innerHTML = '<div class="empty" role="status">Git 상태를 불러오는 중…</div>';
     if (!repoChoices.length && effectiveSessionKey && !projectId && !window.HUB_RELAY_NATIVE) {
       api(`/api/sessions/${encodeURIComponent(effectiveSessionKey)}/folders`).then((info) => {

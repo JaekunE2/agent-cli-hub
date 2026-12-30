@@ -25,6 +25,8 @@ fn rows(v: &V) -> &[V] { v.as_array().map_or(&[], Vec::as_slice) }
 pub(crate) fn routes() -> Router<crate::Hub> {
     let _=registry::public();
     Router::new().route("/api/local-llm/tools",get(tools::list))
+        .route("/api/local-llm/settings", get(|h:HeaderMap,Query(q): Query<Params>| run(q,None,!crate::sessions::local(&h)))
+        .post(|h: HeaderMap, Json(b): Json<V>| run(Params::new(),Some(b),!crate::sessions::local(&h))))
         .route("/api/local-llm/servers", get(|h:HeaderMap,Query(q): Query<Params>| run(q,None,!crate::sessions::local(&h)))
         .post(|h: HeaderMap, Json(b): Json<V>| run(Params::new(),Some(b),!crate::sessions::local(&h))))
 }

@@ -6,7 +6,7 @@ window.WORKPLAN_STATE = {
     "branch": "dev_rust",
     "worktreePath": "D:\\Gitsource\\개인\\agent-cli-hub\\.hub-worktrees\\dev_rust",
     "sourcePrompt": "hub/data/project-prompts/22bdcb8672ed326a86d9a25620d948fd1613a84551f61000df5e99bc3e8b5f94.md",
-    "updatedAt": "2026-12-30T17:54:30+09:00",
+    "updatedAt": "2026-12-30T18:24:00+09:00",
     "totalItems": 66,
     "activeItems": 63,
     "deferredItems": 3,
@@ -4132,8 +4132,8 @@ window.WORKPLAN_STATE = {
       "wave": "W4",
       "track": "Track-J",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "sandbox-windows-acl, spill-policy+tool-result-pruner, repeat-tool-reminder, agent-team CAS 보드+파일 겹침 경고를 기존 기능과 충돌 없는 옵션형으로 구현한다.",
       "rootCause": "기존 sandbox·overlap·project 보드와 역할이 맞닿아 있어 기본 강제 대신 opt-in 옵션 설계가 필요하다.",
@@ -4157,7 +4157,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-J — #60 옵션형 4종 구현(기본값 모두 OFF): [1] structured/sandbox/acl.rs(AclBoundary), [2] structured/provider/omh_guard.rs(SpillPolicy/prune_tool_result), [3] omh_guard.rs(RepeatToolTracker 3·5·8회), [4] projects/details/verification/contract.rs(CasTaskBoard/detect_sibling_overlaps), local_llm/settings.rs(/api/local-llm/settings 6종 플래그), structured-sandbox-ui.js(<details data-omh-optin>)",
+        "검증: build-fast -Release -Target server exit 0(697.97s), hub-server 429/429 PASS(신규 29건 포함), check-native-wave4-qa.cjs WAVE4_QA_OK(omhFlagsRoundTrip/sandboxOptIn/6switches/pageErrors=0), check-native-system-extra/ui/library/qa-sweep(33/33) ALL PASS",
+        "검증: check-code-health.cjs 0 위반(23파일, 0 경고), check-sources.js exit 0"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 61,
@@ -4393,8 +4404,8 @@ window.WORKPLAN_STATE = {
       "wave": "W4",
       "track": "Track-J",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 95,
       "deferredReason": "",
       "summary": "hermes-omh-reference의 실제 번호 매겨진 전체 71건(A~J 55건 + K~L 16건)을 전수 선별해 Adopt 14 / Adapt 18 → OMH-01~OMH-12로 적용한다(W0~W1 OMH-11 · W2~W3 OMH-12 선행 결합 포함).",
       "rootCause": "방대한 레퍼런스를 무분별하게 이식하면 기존 Hub 구조와 충돌·과잉설계가 발생하므로 사전 선별이 필수다.",
@@ -4417,7 +4428,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-J — OMH-01~10 전 묶음 구현 완료(선행 결합 OMH-11·12 포함 총 32건): verification/contract.rs(V1~V4/V6/K3/R1/O6), omh_guard.rs(R2/R4/R5/K1/I1/K9/M1/K2), tools/risk.rs(U2/O7), sandbox/acl.rs(I3), project_memory/omh.rs(M2~M5)+turns/classify.rs('기각된 결정'), local.rs(C3 공급망·시크릿·BiDi), git_review/write/backup(U3 단일 파일 복원), system_extra.rs(L4 비파괴 캐시 점검)",
+        "검증: hub-server 429/429 PASS, check-native-wave4-qa.cjs WAVE4_QA_OK(C3 status=failed/score=50 시크릿 비노출, L4 readOnlyAudit=true/autoDelete=false/staleTempCount=1), check-native-qa-sweep 33/33 PASS, check-code-health 0 위반",
+        "미실행(R3): 최종 릴리스 전체 패키징(package-desktop.ps1 Setup.exe+Update.zip) 미실행 (릴리스 확정 시 실행 예정)"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": ""
+      }
     }
   ]
 };

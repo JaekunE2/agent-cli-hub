@@ -19,9 +19,14 @@ fn formatted(m:&V)->String{
     body
 }
 
+#[allow(dead_code)]
 pub fn build(c: &V,token: &str,local: bool,review:bool) -> Vec<V> {
+    build_with_budget(c, token, local, review, 120_000)
+}
+
+pub fn build_with_budget(c: &V,token: &str,local: bool,review:bool,budget: usize) -> Vec<V> {
     let mut history = vec![];
-    let mut budget = 120000;
+    let mut budget = budget;
     for m in rows(&c["messages"]).iter().rev().filter(|m|usable(m)).take(40) {
         let s = formatted(m);
         let size = s.chars().count();

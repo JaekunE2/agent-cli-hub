@@ -411,6 +411,79 @@ fn storage_targets(base: &Path) -> Vec<(&'static str, PathBuf)> {
     ]
 }
 
+fn audit_stale_temp_caches(base: &Path) -> Vec<Value> {
+    let scan_specs: [(PathBuf, &str, &[&str]); 2] = [
+        (base.join("dist"), "dist", &["build-", "hub-fast-", "scratch-"]),
+        (base.to_path_buf(), "", &["hub-fast-", "scratch-"]),
+    ];
+    let mut stale = Vec::new();
+    for (parent, prefix, patterns) in scan_specs {
+        let Ok(entries) = fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !patterns.iter().any(|pat| name.starts_with(pat)) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = path.symlink_metadata() else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let is_dir = meta.is_dir();
+            let usage = if is_dir {
+                scan_dir(&path)
+            } else if meta.is_file() {
+                DirUsage {
+                    bytes: meta.len(),
+                    files: 1,
+                }
+            } else {
+                continue;
+            };
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            stale.push(json!({
+                "name": name,
+                "path": rel,
+                "bytes": usage.bytes,
+                "files": usage.files,
+                "isDir": is_dir,
+                "warning": format!("잔여 임시 캐시/빌드 항목({rel})이 감지되었습니다. 자동 삭제하지 않았으므로 확인 후 정리하세요."),
+            }));
+        }
+    }
+    stale.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    stale
+}
+
+fn build_security_guidance(stale_entries: &[Value]) -> Value {
+    let mut warnings = Vec::new();
+    if !stale_entries.is_empty() {
+        warnings.push(format!(
+            "잔여 임시 캐시·빌드 폴더 {}건이 감지되었습니다. 자동 삭제하지 않았으므로 작업 종료 여부를 확인한 뒤 정리하세요.",
+            stale_entries.len()
+        ));
+    }
+    json!({
+        "autoDelete": false,
+        "readOnlyAudit": true,
+        "principles": [
+            "토큰(.token)·API 키·인증 파일은 캐시 정리 대상에서 제외합니다.",
+            "빌드 캐시는 dist/native-target 및 HUB_DESKTOP_TARGET 경로를 재사용합니다.",
+            "잔여 임시 폴더(dist/build-*, hub-fast-*, scratch-*)는 자동 삭제하지 않고 경고만 표시합니다.",
+        ],
+        "warnings": warnings,
+        "staleTempCount": stale_entries.len(),
+    })
+}
+
 fn scan_storage_at(base: &Path) -> Value {
     let data_dir = base.join("data");
     let mut items = Vec::new();
@@ -430,11 +503,15 @@ fn scan_storage_at(base: &Path) -> Value {
             }),
         );
     }
+    let stale_temp_caches = audit_stale_temp_caches(base);
+    let security_guidance = build_security_guidance(&stale_temp_caches);
     json!({
         "ok": true,
         "dataDir": data_dir.to_string_lossy().into_owned(),
         "items": items,
         "caches": Value::Object(caches),
+        "staleTempCaches": stale_temp_caches,
+        "securityGuidance": security_guidance,
     })
 }
 
@@ -603,5 +680,36 @@ mod tests {
         assert_eq!(real["freedBytes"], 11);
         assert!(!office_cache.join("a.bin").exists());
         assert!(uploads.join("u.txt").exists());
+    }
+
+    #[test]
+    fn storage_scan_audits_stale_temp_caches_non_destructively() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let stale_build = base.join("dist").join("build-old");
+        let stale_fast = base.join("hub-fast-123");
+        let stale_scratch = base.join("scratch-tmp");
+        let normal_dist = base.join("dist").join("native-target");
+        fs::create_dir_all(&stale_build).unwrap();
+        fs::create_dir_all(&stale_fast).unwrap();
+        fs::create_dir_all(&stale_scratch).unwrap();
+        fs::create_dir_all(&normal_dist).unwrap();
+        fs::write(stale_build.join("artifact.bin"), b"123456").unwrap();
+        fs::write(stale_fast.join("cache.tmp"), b"abc").unwrap();
+        fs::write(stale_scratch.join("note.txt"), b"ok").unwrap();
+        fs::write(normal_dist.join("keep.bin"), b"keep").unwrap();
+
+        let scanned = scan_storage_at(base);
+        let stale = scanned["staleTempCaches"].as_array().unwrap();
+        let paths: Vec<_> = stale.iter().map(|e| e["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, vec!["dist/build-old", "hub-fast-123", "scratch-tmp"]);
+        assert_eq!(scanned["securityGuidance"]["autoDelete"], false);
+        assert_eq!(scanned["securityGuidance"]["readOnlyAudit"], true);
+        assert_eq!(scanned["securityGuidance"]["staleTempCount"], 3);
+        assert!(!scanned["securityGuidance"]["warnings"].as_array().unwrap().is_empty());
+        assert!(stale_build.join("artifact.bin").exists());
+        assert!(stale_fast.join("cache.tmp").exists());
+        assert!(stale_scratch.join("note.txt").exists());
+        assert!(normal_dist.join("keep.bin").exists());
     }
 }

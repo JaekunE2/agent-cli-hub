@@ -414,8 +414,8 @@
       closeMoreMenu();
     };
     const onKey = (e) => {
-      if (!menu.contains(e.target) && e.target !== anchorEl && !(point?.touch && e.key==='Escape')) return;
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMoreMenu(); anchorEl.focus(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMoreMenu(); anchorEl?.focus?.(); return; }
+      if (!menu.contains(e.target) && e.target !== anchorEl) return;
       if (e.key === 'Tab') { closeMoreMenu(); anchorEl.focus({ preventScroll: true }); return; }
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
         e.preventDefault();

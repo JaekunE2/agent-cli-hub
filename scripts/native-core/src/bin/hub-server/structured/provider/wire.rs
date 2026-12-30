@@ -15,7 +15,14 @@ pub fn network(e:reqwest::Error)->Fail{
     if e.is_connect(){return (Code::BAD_GATEWAY,"모델 서버에 연결하지 못했습니다. 주소와 서버 상태를 확인하세요.")}
     HTTP
 }
+pub fn server_max_ctx(perf: &V, server_id: &str) -> Option<u64> {
+    perf.get(server_id)?.get("maxContextTokens")?.as_u64().filter(|&n| n > 0)
+}
+#[allow(dead_code)]
 pub fn body(c:&V,server:&V,model:&str)->V{
+    body_with_ctx(c, server, model, None)
+}
+pub fn body_with_ctx(c:&V,server:&V,model:&str,max_ctx_tokens:Option<u64>)->V{
     let mut body=json!({"model":model,"stream":true});
     let effort=network::reasoning(server,model,text(&c["effort"]));
     if server["protocol"]=="openai"&&network::qwen4(&model.to_ascii_lowercase()){
@@ -24,6 +31,11 @@ pub fn body(c:&V,server:&V,model:&str)->V{
         body["top_p"]=json!(if think{0.95}else{0.8});
         body["top_k"]=json!(20);
         if !think{body["presence_penalty"]=json!(1.5)}
+    }
+    if server["protocol"]!="openai"{
+        if let Some(ctx)=max_ctx_tokens.filter(|&n|n>0){
+            body["options"]=json!({"num_ctx":ctx});
+        }
     }
     if let Some(value)=effort{body["reasoning_effort"]=json!(value)}
     body

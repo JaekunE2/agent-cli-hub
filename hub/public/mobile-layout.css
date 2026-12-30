@@ -177,7 +177,7 @@
   .session-actions .folder-badge .folder-short { display: none; }
   .session-actions .icon-btn.btn-sm { width: 44px; height: 44px; min-height: 44px; }
   .session-views { overscroll-behavior-x: contain; padding: 2px; }
-  .session-views .seg button, .session-views .bar-face-btn, .session-views [data-ts-subagents], .session-views .session-mobile-views { min-height: 34px; height: 34px; min-width: 34px; }
+  .session-views .seg button, .session-views .bar-face-btn, .session-views [data-ts-subagents], .session-views .session-mobile-views, .session-views .smart-switch { min-height: 36px; height: 36px; min-width: 36px; }
   .chat-reply-bar { padding: 4px max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   .chat-conn-bar { margin-bottom: 3px; gap: 2px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .chat-conn-bar::-webkit-scrollbar, .chat-smart-bar::-webkit-scrollbar { display: none; }

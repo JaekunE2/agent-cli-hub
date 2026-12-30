@@ -9,6 +9,7 @@ mod scrub;
 mod sessions;
 mod rejected;
 mod changes;
+pub(crate) mod risk;
 pub use schema::schemas;
 const BLOCKED:Fail = (Code::FORBIDDEN,"이 대화에서는 승인된 읽기 도구만 사용할 수 있습니다. 파일 변경과 명령 실행은 차단했습니다.");
 const INVALID:Fail = (Code::BAD_REQUEST,"읽기 도구의 요청 경로 또는 인자를 확인하세요.");

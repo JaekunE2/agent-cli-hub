@@ -10,14 +10,24 @@ pub struct Output {
     separate:bool,
     filter:filter::Filter,
 }
-pub async fn read(mut response:reqwest::Response,job:&Job,separate:bool)->Result<Output>{
+#[allow(dead_code)]
+pub async fn read(response:reqwest::Response,job:&Job,separate:bool)->Result<Output>{
+    read_with_timeout(response,job,separate,None).await
+}
+pub async fn read_with_timeout(mut response:reqwest::Response,job:&Job,separate:bool,idle_timeout:Option<Duration>)->Result<Output>{
     let mut result=Output{separate,..Output::default()};
     let mut buf=vec![];
     let mut size=0usize;
     let json=response.headers().get("content-type").and_then(|h|h.to_str().ok())
         .is_some_and(|s|s.starts_with("application/json"));
     let mut scanned=0usize;
-    while let Some(chunk)=response.chunk().await.map_err(wire::network)?{
+    loop{
+        let next=match idle_timeout{
+            Some(dur)=>tokio::time::timeout(dur,response.chunk()).await
+                .map_err(|_|(Code::GATEWAY_TIMEOUT,"모델 응답 스트림이 일정 시간 동안 중단됐습니다."))?,
+            None=>response.chunk().await,
+        };
+        let Some(chunk)=next.map_err(wire::network)? else{break};
         size+=chunk.len();
         if size>4*1024*1024{return Err(FORMAT)}
         buf.extend_from_slice(&chunk);

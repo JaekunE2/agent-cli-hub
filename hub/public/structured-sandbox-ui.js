@@ -60,7 +60,19 @@ async function openSandboxDialog(opener, chatId) {
       <button type="button" data-sandbox-recheck>다시 확인</button>
       <a href="https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-install" target="_blank" rel="noopener noreferrer">Microsoft 설치 안내</a>
     </details>
+    <details data-omh-optin>
+      <summary>고급 안전 · 컨텍스트 옵션 (#60 · OMH, 기본 꺼짐)</summary>
+      <p class="omh-note">모든 옵션은 기본 꺼짐입니다. 스위치를 누르면 즉시 저장하며, 실패하면 이전 값으로 복원합니다.</p>
+      <div class="omh-switch-list" role="group" aria-label="고급 안전 · 컨텍스트 옵션"></div>
+      <output class="omh-status" role="status" aria-live="polite" data-omh-status></output>
+      <div class="omh-storage-bar">
+        <button type="button" class="ghost btn-sm" data-omh-storage-check>디스크 · 캐시 안전 점검</button>
+        <span class="omh-note">읽기 전용 · 자동 삭제 없음</span>
+      </div>
+      <div class="omh-storage-result" data-omh-storage-result aria-live="polite" hidden></div>
+    </details>
   </form>`;
+  ensureOmhOptinStyles();
   document.body.append(dialog);
   const status = $('.sandbox-status', dialog);
   const endpoint = '/api/sandbox' + (chatId ? '?' + new URLSearchParams({ id: chatId }) : '');
@@ -71,6 +83,7 @@ async function openSandboxDialog(opener, chatId) {
     if (opener?.isConnected) opener.focus();
   }, { once: true });
   dialog.showModal();
+  mountOmhOptinPanel(dialog, controller.signal);
   try {
     const info = await api(endpoint, {
       requireOk: true, signal: controller.signal,
@@ -500,4 +513,270 @@ async function openSandboxDesktop(opener) {
   } catch (error) {
     if (dialog.open) status.textContent = error.message;
   }
+}
+
+const OMH_OPTIN_ITEMS = [
+  { key: 'windowsAclSandbox', action: 'windows-acl-sandbox', label: 'Windows ACL 워크스페이스/임시폴더 격리', code: 'OMH-09/I3' },
+  { key: 'spillPruner', action: 'spill-pruner', label: '초과 도구 출력 파일 스필 · 프루너', code: 'OMH-08/K2' },
+  { key: 'repeatToolReminder', action: 'repeat-tool-reminder', label: '동일 도구 3·5·8회 반복 탈출 권고', code: 'OMH-04/R5' },
+  { key: 'casOverlapGuard', action: 'cas-overlap-guard', label: 'CAS 태스크 보드 · 파일 겹침 사전 경고', code: 'OMH-05/O6' },
+  { key: 'streamWatchdog', action: 'stream-watchdog', label: '스트림 유휴 워치독', code: 'OMH-03/R4' },
+  { key: 'promptCacheGuard', action: 'prompt-cache-guard', label: '프롬프트 캐시 prefix 불변 진단', code: 'OMH-07/M1' },
+];
+
+function ensureOmhOptinStyles() {
+  if (document.querySelector('style[data-omh-optin-style]')) return;
+  const style = document.createElement('style');
+  style.dataset.omhOptinStyle = '';
+  style.textContent = `
+[data-local-sandbox] [data-omh-optin] summary { font-weight: 600; color: var(--text); }
+[data-local-sandbox] [data-omh-optin] .omh-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+[data-local-sandbox] [data-omh-optin] .omh-switch-list { display: grid; gap: 6px; }
+[data-local-sandbox] [data-omh-optin] .omh-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 44px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); color: var(--text); cursor: pointer;
+}
+[data-local-sandbox] [data-omh-optin] .omh-row:hover { background: var(--panel2); }
+[data-local-sandbox] [data-omh-optin] .omh-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+[data-local-sandbox] [data-omh-optin] .omh-row-title { font-size: 12.5px; line-height: 1.35; overflow-wrap: anywhere; }
+[data-local-sandbox] [data-omh-optin] .omh-row-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+[data-local-sandbox] [data-omh-optin] .omh-row-ctrl { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+[data-local-sandbox] [data-omh-optin] .omh-state {
+  font-size: 11px; font-weight: 600; color: var(--muted); min-width: 2.8em;
+  text-align: right; font-variant-numeric: tabular-nums;
+}
+[data-local-sandbox] [data-omh-optin] .omh-state[data-tone="ok"] { color: var(--ok); }
+[data-local-sandbox] [data-omh-optin] .omh-state[data-tone="warn"] { color: var(--warn); }
+[data-local-sandbox] [data-omh-optin] .omh-state[data-tone="danger"] { color: var(--danger); }
+[data-local-sandbox] [data-omh-optin] input.omh-toggle {
+  appearance: none; -webkit-appearance: none; position: relative;
+  width: 36px; height: 20px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--panel2); cursor: pointer; flex: none; margin: 0;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+[data-local-sandbox] [data-omh-optin] input.omh-toggle::before {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--muted);
+  transition: transform 150ms ease-out, background-color 150ms ease-out;
+}
+[data-local-sandbox] [data-omh-optin] input.omh-toggle:checked { background: var(--accent); border-color: var(--accent); }
+[data-local-sandbox] [data-omh-optin] input.omh-toggle:checked::before { transform: translateX(16px); background: var(--panel); }
+[data-local-sandbox] [data-omh-optin] input.omh-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+[data-local-sandbox] [data-omh-optin] :is(summary, input.omh-toggle, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[data-local-sandbox] [data-omh-optin] .omh-status {
+  display: block; font-size: 12px; color: var(--muted); padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); overflow-wrap: anywhere;
+}
+[data-local-sandbox] [data-omh-optin] .omh-status:empty { display: none; }
+[data-local-sandbox] [data-omh-optin] .omh-status[data-tone="ok"] { color: var(--ok); }
+[data-local-sandbox] [data-omh-optin] .omh-status[data-tone="warn"] { color: var(--warn); }
+[data-local-sandbox] [data-omh-optin] .omh-status[data-tone="danger"] { color: var(--danger); }
+[data-local-sandbox] [data-omh-optin] .omh-storage-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+[data-local-sandbox] [data-omh-optin] .omh-storage-result {
+  display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); font-size: 12px; overflow-wrap: anywhere;
+}
+[data-local-sandbox] [data-omh-optin] .omh-storage-result[hidden] { display: none; }
+[data-local-sandbox] [data-omh-optin] .omh-storage-summary { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+[data-local-sandbox] [data-omh-optin] .omh-storage-items { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
+[data-local-sandbox] [data-omh-optin] .omh-storage-items li {
+  display: flex; justify-content: space-between; gap: 8px; padding: 4px 6px;
+  border-radius: 6px; background: var(--panel2); color: var(--text); font-variant-numeric: tabular-nums;
+}
+[data-local-sandbox] [data-omh-optin] .omh-guidance {
+  border: 1px solid var(--warn); border-radius: 6px; padding: 6px 8px; background: var(--panel2);
+}
+[data-local-sandbox] [data-omh-optin] .omh-guidance-title { font-weight: 600; color: var(--warn); margin-bottom: 4px; font-size: 12px; }
+[data-local-sandbox] [data-omh-optin] .omh-guidance ul { margin: 0; padding-left: 16px; display: grid; gap: 3px; color: var(--text); }
+[data-local-sandbox] [data-omh-optin] .omh-ok-note { color: var(--ok); font-weight: 600; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  [data-local-sandbox] [data-omh-optin] input.omh-toggle,
+  [data-local-sandbox] [data-omh-optin] input.omh-toggle::before { transition: none; }
+}
+`;
+  document.head.append(style);
+}
+
+function formatOmhBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n < 1024) return `${Math.round(n)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let val = n / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx++; }
+  return `${val >= 100 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+function extractOmhSettings(res) {
+  if (!res || typeof res !== 'object') return {};
+  if (res.settings && typeof res.settings === 'object') return res.settings;
+  return res;
+}
+
+function renderOmhStorageReport(box, data) {
+  const items = Array.isArray(data?.items)
+    ? data.items
+    : (data?.caches && typeof data.caches === 'object'
+      ? Object.entries(data.caches).map(([id, v]) => ({ id, bytes: v?.bytes || 0, files: v?.files || 0 }))
+      : []);
+  let totalFiles = 0;
+  let totalBytes = 0;
+  for (const item of items) {
+    totalFiles += Number(item?.files) || 0;
+    totalBytes += Number(item?.bytes) || 0;
+  }
+  const rawGuidance = data?.securityGuidance;
+  const guidance = Array.isArray(rawGuidance)
+    ? rawGuidance.map(entry => {
+      if (typeof entry === 'string') return entry;
+      if (entry && typeof entry === 'object') {
+        const head = [entry.severity, entry.code, entry.title].filter(Boolean).join(' · ');
+        const body = entry.message || entry.detail || entry.text || '';
+        return [head, body].filter(Boolean).join(': ');
+      }
+      return '';
+    }).filter(Boolean)
+    : (typeof rawGuidance === 'string' && rawGuidance.trim() ? [rawGuidance.trim()] : []);
+
+  const rowsHtml = items.length
+    ? `<ul class="omh-storage-items">${items.map(item =>
+      `<li><span>${esc(item?.id || '항목')}</span><span>파일 ${esc(Number(item?.files) || 0)}개 · ${esc(formatOmhBytes(item?.bytes))}</span></li>`
+    ).join('')}</ul>`
+    : '<p class="omh-note">표시할 저장소 항목이 없습니다.</p>';
+
+  const guidanceHtml = guidance.length
+    ? `<div class="omh-guidance" role="alert">
+        <div class="omh-guidance-title">보안 안내 경고 (${esc(guidance.length)}건)</div>
+        <ul>${guidance.map(msg => `<li>${esc(msg)}</li>`).join('')}</ul>
+      </div>`
+    : '<div class="omh-ok-note">보안 안내 경고 없음</div>';
+
+  box.innerHTML = `<div class="omh-storage-summary">요약: 항목 ${esc(items.length)}개 · 파일 ${esc(totalFiles)}개 · ${esc(formatOmhBytes(totalBytes))}</div>
+    ${data?.dataDir ? `<div class="omh-note">경로: ${esc(data.dataDir)}</div>` : ''}
+    ${rowsHtml}
+    ${guidanceHtml}
+    <div class="omh-note">읽기 전용 점검 완료 · 어떤 파일도 삭제하지 않았습니다.</div>`;
+  box.hidden = false;
+}
+
+function mountOmhOptinPanel(dialog, signal) {
+  const details = $('[data-omh-optin]', dialog);
+  if (!details) return;
+  const list = $('.omh-switch-list', details);
+  const statusEl = $('[data-omh-status]', details);
+  const storageBtn = $('[data-omh-storage-check]', details);
+  const storageBox = $('[data-omh-storage-result]', details);
+
+  const setStatus = (text, tone = '') => {
+    statusEl.textContent = text;
+    if (tone) statusEl.dataset.tone = tone;
+    else delete statusEl.dataset.tone;
+  };
+
+  const inputs = new Map();
+  const badges = new Map();
+  const setBadge = (key, text, tone = '') => {
+    const badge = badges.get(key);
+    if (!badge) return;
+    badge.textContent = text;
+    if (tone) badge.dataset.tone = tone;
+    else delete badge.dataset.tone;
+  };
+
+  list.innerHTML = OMH_OPTIN_ITEMS.map(item => `
+    <label class="omh-row" for="omh-opt-${esc(item.key)}">
+      <span class="omh-row-main">
+        <span class="omh-row-title">${esc(item.label)}</span>
+        <span class="omh-row-meta">${esc(item.code)}</span>
+      </span>
+      <span class="omh-row-ctrl">
+        <span class="omh-state" data-omh-badge="${esc(item.key)}">꺼짐</span>
+        <input id="omh-opt-${esc(item.key)}" class="omh-toggle" type="checkbox" switch role="switch" data-omh-key="${esc(item.key)}">
+      </span>
+    </label>
+  `).join('');
+
+  for (const item of OMH_OPTIN_ITEMS) {
+    const input = $(`[data-omh-key="${item.key}"]`, list);
+    const badge = $(`[data-omh-badge="${item.key}"]`, list);
+    input.checked = false;
+    inputs.set(item.key, input);
+    badges.set(item.key, badge);
+    input.addEventListener('change', async () => {
+      const next = input.checked;
+      const prev = !next;
+      input.disabled = true;
+      setBadge(item.key, '저장 중', 'warn');
+      setStatus(`저장 중: ${item.label}…`, 'warn');
+      try {
+        const res = await api('/api/local-llm/settings', {
+          method: 'POST',
+          body: { action: item.action, enabled: next },
+          requireOk: true,
+          signal,
+        });
+        if (!dialog.open) return;
+        const settings = extractOmhSettings(res);
+        const applied = typeof settings[item.key] === 'boolean' ? settings[item.key] : next;
+        input.checked = applied;
+        setBadge(item.key, applied ? '켜짐' : '꺼짐', applied ? 'ok' : '');
+        setStatus(`저장됨: ${item.label} — ${applied ? '켜짐' : '꺼짐'}`, 'ok');
+      } catch (error) {
+        if (!dialog.open) return;
+        input.checked = prev;
+        setBadge(item.key, prev ? '켜짐' : '꺼짐', prev ? 'ok' : '');
+        setStatus(`저장 실패 (복원됨): ${item.label} — ${error?.message || '요청을 처리하지 못했습니다.'}`, 'danger');
+      } finally {
+        if (dialog.open) input.disabled = false;
+      }
+    });
+  }
+
+  let loaded = false;
+  let loading = false;
+  const loadSettings = async () => {
+    if (loaded || loading) return;
+    loading = true;
+    setStatus('설정 불러오는 중…', 'warn');
+    try {
+      const res = await api('/api/local-llm/settings', { requireOk: true, signal });
+      if (!dialog.open) return;
+      const settings = extractOmhSettings(res);
+      for (const item of OMH_OPTIN_ITEMS) {
+        const enabled = settings[item.key] === true;
+        inputs.get(item.key).checked = enabled;
+        setBadge(item.key, enabled ? '켜짐' : '꺼짐', enabled ? 'ok' : '');
+      }
+      loaded = true;
+      setStatus('설정을 불러왔습니다. (기본 꺼짐)', 'ok');
+    } catch (error) {
+      if (!dialog.open) return;
+      setStatus(`설정 조회 실패 (기본 꺼짐 표시): ${error?.message || '연결을 확인하세요.'}`, 'danger');
+    } finally {
+      loading = false;
+    }
+  };
+
+  details.addEventListener('toggle', () => {
+    if (details.open) void loadSettings();
+  });
+
+  storageBtn.addEventListener('click', async () => {
+    if (storageBtn.disabled) return;
+    storageBtn.disabled = true;
+    storageBox.hidden = false;
+    storageBox.innerHTML = '<div class="omh-note">디스크 · 캐시 상태 점검 중… (읽기 전용)</div>';
+    try {
+      const data = await api('/api/system/storage', { requireOk: true, signal });
+      if (!dialog.open) return;
+      renderOmhStorageReport(storageBox, data);
+    } catch (error) {
+      if (!dialog.open) return;
+      storageBox.innerHTML = `<div class="omh-status" data-tone="danger">점검 실패: ${esc(error?.message || '요청을 처리하지 못했습니다.')}</div>`;
+    } finally {
+      if (dialog.open) storageBtn.disabled = false;
+    }
+  });
 }

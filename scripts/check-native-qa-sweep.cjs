@@ -32,8 +32,10 @@ function seedHistoryAndGroups(dir) {
   const assign = {};
   for (let i = 0; i < 44; i++) assign[`sid:${idOf(i)}`] = `grp-${i % 22}`;
   fs.writeFileSync(path.join(dir, 'data', 'session-groups.json'), JSON.stringify({
+    version: 1,
     groups,
-    assign,
+    assignments: assign,
+    groupOrders: {},
     notes: { 'grp-0': { content: '# 그룹 위키 본문\n\n읽기 전용 깔끔한 레이아웃 확인용 문서입니다.', updatedAt: now } },
   }), 'utf8');
   return idOf;

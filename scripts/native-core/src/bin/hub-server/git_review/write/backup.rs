@@ -25,6 +25,15 @@ pub(super) fn run(h:&Hub,op:&str,q:&V,remote:bool,terms:&[V])->Result<V>{
         Ok(v)
     };
     let v=check()?;
+    let restore_file=if op=="checkpoint/restore"{
+        match q.get("file"){
+            None|Some(V::Null)=>None,
+            Some(val)=>{
+                let path=val.as_str().ok_or(INVALID)?;
+                Some(restore::validate_single_file(path)?)
+            }
+        }
+    }else{None};
     let target=if op=="checkpoint/restore"{Some(catalog::tree(d,&q["checkpointId"])?)}else{None};
     guard::refresh(h,&s,d,q)?;
     let scratch=Index::scratch(d)?;
@@ -33,10 +42,16 @@ pub(super) fn run(h:&Hub,op:&str,q:&V,remote:bool,terms:&[V])->Result<V>{
     guard::refresh(h,&s,d,q)?;
     check()?;
     let removed=if let Some(tree)=target{
-        restore::all(&scratch,&backup,&tree)?
+        if let Some(file)=restore_file{
+            restore::one(&scratch,&backup,&tree,file)?
+        }else{
+            restore::all(&scratch,&backup,&tree)?
+        }
     }else{
         file::run(idx,&scratch,q,&backup)?;
         usize::from(q["untracked"]==true)
     };
-    Ok(json!({"ok":true,"root":s.label(d),"backup":backup,"removedCount":removed}))
+    let mut out=json!({"ok":true,"root":s.label(d),"backup":backup,"removedCount":removed});
+    if let Some(file)=restore_file{out["file"]=json!(file);}
+    Ok(out)
 }

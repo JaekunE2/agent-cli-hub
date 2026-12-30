@@ -6,6 +6,7 @@ mod profile;
 mod platform;
 mod native;
 mod desktop;
+pub(crate) mod acl;
 #[cfg(test)]mod tests;
 
 const DB:&str="data/local-sandbox-profiles.json";
@@ -49,7 +50,10 @@ async fn run(headers:HeaderMap,q:Params,b:Option<V>)->Response{
             None=>V::Null,
         };
         let mut out=manager::run(Path::new(DB),&native::Windows,&chat,b.as_ref(),profile::memory())?;
-        if b.is_none(){platform::describe(&mut out,&chat)}
+        if b.is_none(){
+            platform::describe(&mut out,&chat);
+            out["optIn"]=settings::omh_flags().to_json();
+        }
         Ok(Json(out).into_response())
     }).await.unwrap_or(Err(IO)))
 }

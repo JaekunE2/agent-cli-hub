@@ -6,6 +6,7 @@ mod execute;
 mod history;
 mod evidence;
 pub(crate) mod artifact;
+pub(crate) mod contract;
 mod request;
 mod submit;
 pub(crate) mod external;

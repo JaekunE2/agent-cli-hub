@@ -11,6 +11,7 @@ mod auto;
 mod wiki;
 mod rebuild;
 mod turns;
+pub(crate) mod omh;
 pub(crate) fn finished(agent:&str,e:&V)->bool{turns::finished(agent,e)}
 mod recall;
 mod project;

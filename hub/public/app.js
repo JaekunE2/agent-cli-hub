@@ -3620,10 +3620,6 @@ function syncThemeColorMeta() {
   const rawTheme = document.documentElement.dataset.theme || 'system';
   const style = document.documentElement.dataset.style || 'default';
   window.hubRefreshTermTheme?.();
-  if (rawTheme === 'matrix') {
-    metaTheme.content = getComputedStyle(document.documentElement).getPropertyValue('--ax-bg').trim();
-    return;
-  }
   if (style === 'sakuga') {
     const eff = resolveEffectiveTheme();
     metaTheme.content = eff === 'black' ? '#000000' : (eff === 'light' ? '#fafafa' : '#0c0c0d');
@@ -4667,13 +4663,10 @@ function applyNeuralFlow(value, user = false) {
 function renderStyle() {
   const data = document.documentElement.dataset;
   if (isMatrix() || isNeural() || preferredStyle === 'default') delete data.style;
-  else {
-    data.style = preferredStyle;
-    loadSakuga();
-  }
-  if (isMatrix()) window.hubAsciiLandscape?.($('#view .h-hero'));
+  else { data.style = preferredStyle; loadSakuga(); }
+  if (isMatrix()) requestAnimationFrame(() => { if (isMatrix()) window.hubAsciiLandscape?.($('#view .h-hero')); });
   else window.hubAscii?.clear();
-  if (isNeural()) window.hubNeural?.();
+  if (isNeural()) requestAnimationFrame(() => { if (isNeural()) window.hubNeural?.(); });
   else window.hubNeuralFx?.clear();
 }
 
@@ -4717,7 +4710,8 @@ function applyTheme(mode, opts = {}) {
     btn.setAttribute('aria-label', `테마 전환 (현재: ${spec.short})`);
   }
   if (opts.user) {
-    hubVfx.burstEl(opts.el || btn || pref, 'switch');
+    const vfxTarget = opts.el || btn || pref;
+    requestAnimationFrame(() => hubVfx.burstEl(vfxTarget, 'switch'));
     hubVfx.haptic('switch');
     rememberNeural(m === 'neural' && !sharedNeural);
     pushUiPrefs({ theme: m, style: preferredStyle });

@@ -371,7 +371,9 @@ function openSessionGroupModal(focusGroupId = '') {
   const paint = () => {
     const sg = getSessionGroupsData();
     const generalSessions = collectGeneralSessions();
-    const countFor = (gid) => generalSessions.filter((s) => groupOfSessionKeys(s.keys, sg)?.id === gid).length;
+    const countByGid = new Map();
+    for (const s of generalSessions) { const gid = groupOfSessionKeys(s.keys, sg)?.id; if (gid) countByGid.set(gid, (countByGid.get(gid) || 0) + 1); }
+    const staleMap = readSideStaleGroupDaysMap(), gDefDays = readSideStaleDaysGlobal();
     const hiddenCount = sg.groups.filter(g => g.hidden).length;
     if (!hiddenCount) hiddenOnly = false;
     const draft = $('#sgrpNewName', dlg)?.value || '';
@@ -381,7 +383,7 @@ function openSessionGroupModal(focusGroupId = '') {
     const listHtml = sg.groups.length
       ? sg.groups.filter(g => !hiddenOnly || g.hidden).map((g) => {
         const isExp = expandedGroupId === g.id;
-        const cnt = countFor(g.id);
+        const cnt = countByGid.get(g.id) || 0;
         const membersHtml = isExp
           ? `<div class="sgrp-assign-list">${generalSessions.length
             ? generalSessions.map((s, idx) => {
@@ -394,9 +396,7 @@ function openSessionGroupModal(focusGroupId = '') {
             }).join('')
             : '<div class="ums">배치할 일반 세션이 없습니다.</div>'}</div>`
           : '';
-        const staleMap = readSideStaleGroupDaysMap();
         const gStale = Object.prototype.hasOwnProperty.call(staleMap, g.id) ? String(staleMap[g.id]) : '';
-        const gDefDays = readSideStaleDaysGlobal();
         return `<div class="sgrp-mgr-card">
           <div class="sgrp-mgr-row">
             <span class="sgrp-dot" style="background:${esc(g.color)}"></span>
@@ -1344,7 +1344,7 @@ function renderSideRows(side, refreshLists, fillNav) {
         favRowsArr.push(`<div class="srow${isSel ? ' sel' : ''}" data-key="project:${esc(p.id)}">
           <span class="${hasBusy ? 'dot busy' : 'pj-dot'}"></span>
           <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(p.name)}</span></button>
-          <span class="srow-end"><span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
+          <span class="srow-end"><span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-pressed="true" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       } else if (entry.kind === 'term') {
         const t = entry.item;
@@ -1360,7 +1360,7 @@ function renderSideRows(side, refreshLists, fillNav) {
         favRowsArr.push(`<div class="srow${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${isBr ? ` title="${esc(branchTooltip(t.branch))}"` : ''}>
           ${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}
           <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.state), meta.dormant)}${calledSessionTag(t)}${favAge}</span></button>
-          <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
+          <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-pressed="true" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       } else if (entry.kind === 'sid') {
         const sid = entry.sid;
@@ -1375,7 +1375,7 @@ function renderSideRows(side, refreshLists, fillNav) {
         favRowsArr.push(`<div class="srow" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
           ${agentIcon(displayAgent(r, sid), dot === 'approval' ? 'idle' : dot)}
           <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(lbl)}</span><span class="srow-s">${localModelLabel(r)}${dot ? sideLiveStateTag(dot) : `<span data-session-age>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</span></button>
-          <span class="srow-end">${branchTagHTML(r?.branch, true)}<span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
+          <span class="srow-end">${branchTagHTML(r?.branch, true)}<span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-pressed="true" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       }
     }
@@ -1424,7 +1424,7 @@ function renderSideRows(side, refreshLists, fillNav) {
       <span class="${hasBusy ? 'dot busy' : 'pj-dot'}"></span>
       <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(p.name)}</span></button>
       <span class="srow-end">
-        <span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>
+        <span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-pressed="${isStar}" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>
         ${hasBusy ? `<span class="srow-tag busy">${ver ? `v${esc(ver.number)} · ` : ''}실행 중</span>` : `<span class="srow-meta">${esc(metaLabel)}</span>`}
       </span>
     </div>`;
@@ -1556,7 +1556,7 @@ function renderSideRows(side, refreshLists, fillNav) {
       return `<div class="srow${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join('\n'))}">
         ${leading}${agentIcon(kind, dot)}
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s" data-side-draft="${esc(t.sessionId || termDraftKey(t.id))}">${tags}</span></button>
-        <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}${t.operator ? '' : rowMenu}</span>
+        <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-pressed="${isStar}" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}${t.operator ? '' : rowMenu}</span>
       </div>`;
     }
     if (entry.kind === 'console') {
@@ -1586,7 +1586,7 @@ function renderSideRows(side, refreshLists, fillNav) {
       <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(sessionLabel(r))}</span><span class="srow-s" data-side-draft="${esc(r.sessionId)}">${subHTML}</span></button>
       <span class="srow-end">
         ${groupButton}
-        <span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="${on ? '즐겨찾기 해제' : '즐겨찾기'}">${on ? ICO.starFill : ICO.star}</span>
+        <span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-pressed="${on}" aria-label="${on ? '즐겨찾기 해제' : '즐겨찾기'}">${on ? ICO.starFill : ICO.star}</span>
         ${IS_REMOTE ? '' : `<button class="record-delete danger ghost icon-btn" data-hide-record="${esc(r.sessionId)}" title="${delRecTitle}" aria-label="${esc(delRecAria)}">${ICO.trash}</button>`}${rowMenu}
       </span>
     </div>`;

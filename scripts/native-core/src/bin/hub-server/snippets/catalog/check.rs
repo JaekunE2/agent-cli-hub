@@ -102,7 +102,7 @@ fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str)->R<V>{
         "errors":errors,"warnings":warnings,"missing":missing}))
 }
 fn one(root:&Path,id:&Path,draft:Option<&str>,security:bool,reuse:bool,runner:&str)->R<V>{
-    let tag=if runner=="local"{"local-v1"}else{"1.5.0-basic-v2"};
+    let tag=if runner=="local"{"local-v2"}else{"1.5.0-basic-v2"};
     let cache=folder(root).join(format!("{}.json",hash(&format!("{tag}:{}",id.to_string_lossy()))));
     let v=snapshot::get(&root.join("skills").join(id),draft.is_some())?;
     if reuse{

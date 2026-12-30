@@ -18,6 +18,32 @@ fn inspect(d:&str,n:&str,new:bool)->Result<()>{
     }
     Ok(())
 }
+pub(super) fn validate_single_file(raw:&str)->Result<&str>{
+    let bytes=raw.as_bytes();
+    let has_drive=bytes.len()>=2&&bytes[0].is_ascii_alphabetic()&&bytes[1]==b':';
+    if raw.is_empty()||raw.starts_with('/')||raw.starts_with('\\')||has_drive||raw.chars().any(char::is_control)||!valid_file(raw)||!stats::allowed(raw){
+        return Err(DENIED)
+    }
+    Ok(raw)
+}
+pub(super) fn one(idx:&Index,backup:&V,target:&str,file:&str)->Result<usize>{
+    let clean=validate_single_file(file)?;
+    let tree=text(&backup["treeSha"]);
+    let diff=idx.run(&["diff","--raw","--no-abbrev","--no-ext-diff","--no-textconv","--no-renames","-z",tree,target,"--",clean])?;
+    let mut fields=diff.split_terminator('\0');
+    let mut removed=0;
+    if let Some(header)=fields.next(){
+        let path=fields.next().ok_or(FAILED)?;
+        let mut meta=header.split_whitespace();
+        let valid=|mode:&str|matches!(mode.trim_start_matches(':'),"100644"|"100755"|"000000");
+        if !meta.next().is_some_and(valid)||!meta.next().is_some_and(valid){return Err(DENIED)}
+        let status=meta.next_back().ok_or(FAILED)?;
+        if status=="D"{removed=1}
+        inspect(idx.dir,path,status=="A")?;
+    }
+    capture::paths(idx,&["restore","--worktree",&format!("--source={target}"),"--"],&[clean])?;
+    Ok(removed)
+}
 pub(super) fn all(idx:&Index,backup:&V,target:&str)->Result<usize>{
     let tree=text(&backup["treeSha"]);
     let diff=idx.run(&["diff","--raw","--no-abbrev","--no-ext-diff","--no-textconv","--no-renames","-z",tree,target,"--"])?;
@@ -35,4 +61,17 @@ pub(super) fn all(idx:&Index,backup:&V,target:&str)->Result<usize>{
     }
     capture::paths(idx,&["restore","--worktree",&format!("--source={target}"),"--"],&paths)?;
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn validate_single_file_accepts_clean_relative_and_rejects_unsafe(){
+        assert_eq!(validate_single_file("src/main.rs").unwrap(),"src/main.rs");
+        assert_eq!(validate_single_file("README.md").unwrap(),"README.md");
+        for bad in ["","../a.rs","a/../b.rs","/etc/passwd","C:/Windows/win.ini","C:\\a.rs",".git/config","sub/.git/HEAD",".env","a\\b.rs","./a.rs","dir/"]{
+            assert!(validate_single_file(bad).is_err(),"expected reject for {bad}");
+        }
+    }
 }
