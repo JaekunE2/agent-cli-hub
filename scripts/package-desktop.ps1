@@ -6,7 +6,18 @@ if ($LASTEXITCODE) { throw 'Rust migration review required before packaging.' }
 if ($LASTEXITCODE) { throw 'Package input review required.' }
 & ./scripts/sign-desktop.ps1 -Preflight
 if (!(Test-Path -LiteralPath "$env:ProgramFiles\7-Zip\7z.exe")) { throw 'Install 7-Zip for installer verification.' }
-$base = New-Item -ItemType Directory -Path ("dist/build-" + [guid]::NewGuid())
+$dist = [IO.Directory]::CreateDirectory((Join-Path $PWD 'dist')).FullName
+if ((Get-Item -LiteralPath $dist).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw 'Refusing a redirected dist folder.'
+}
+$stage = Join-Path $dist ('build-' + [guid]::NewGuid().ToString('N'))
+$base = New-Item -ItemType Directory -Path $stage
+$oldTemp, $oldTmp, $oldFlags = $env:TEMP, $env:TMP, $env:CARGO_ENCODED_RUSTFLAGS
+$oldIncremental = $env:CARGO_INCREMENTAL
+try {
+$env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $stage 'scratch')).FullName
+$env:TMP = $env:TEMP
+$env:CARGO_INCREMENTAL = '0'
 function Run-Checked([string]$program) {
     & $program @args
     if ($LASTEXITCODE) { throw "$program failed ($LASTEXITCODE)" }
@@ -23,7 +34,7 @@ $runtime = New-Item -ItemType Directory -Path "$base/payload/runtime"
 $bridge = Join-Path $base.FullName 'hub-native.node'
 Run-Checked node --test scripts/check-usage-launch.cjs
 Run-Checked node scripts/check-service-retirement.cjs
-Run-Checked node --test scripts/check-native-payload.test.cjs scripts/check-native-delivery.test.cjs
+Run-Checked node --test scripts/browser-vendor.test.cjs scripts/check-native-payload.test.cjs scripts/check-native-delivery.test.cjs
 Run-Checked cargo test --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked --bin ai-usage
 Run-Checked cargo build --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked
 Copy-Item dist/native-target/release/ai-usage.exe -Destination "$runtime/ai-usage.exe"
@@ -96,4 +107,28 @@ Run-Checked node scripts/uninstall-files.cjs $base.FullName
 & ./scripts/installer/compile.ps1 -Build $base.FullName
 & ./scripts/sign-desktop.ps1 "$base/Agent-CLI-Hub-Setup.exe"
 Run-Checked node scripts/check-distribution.cjs $base.FullName
-Write-Output "$base/Agent-CLI-Hub-Setup.exe"
+$source = Join-Path $stage 'Agent-CLI-Hub-Setup.exe'
+$installer = Join-Path $dist 'Agent-CLI-Hub-Setup.exe'
+if ([IO.File]::Exists($installer)) {
+    if ((Get-Item -LiteralPath $installer).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Refusing a redirected installer.'
+    }
+    [IO.File]::Replace($source, $installer, [System.Management.Automation.Language.NullString]::Value)
+} else {
+    [IO.File]::Move($source, $installer)
+}
+Write-Output $installer
+} finally {
+    $env:CARGO_INCREMENTAL = $oldIncremental
+    $env:TEMP, $env:TMP, $env:CARGO_ENCODED_RUSTFLAGS = $oldTemp, $oldTmp, $oldFlags
+    if (Test-Path -LiteralPath $stage) {
+        $item = Get-Item -LiteralPath $stage -Force
+        if ($item.FullName -ne $stage -or $item.Parent.FullName -ne $dist -or
+            $item.Name -notmatch '^build-[0-9a-f]{32}$' -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ((Get-Item -LiteralPath $dist).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Build staging path changed. Manual review required.'
+        }
+        Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Continue
+    }
+}

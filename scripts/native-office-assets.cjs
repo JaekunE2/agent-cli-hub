@@ -1,13 +1,13 @@
 'use strict';
-// Development browser assets only. No Node process is needed by the native server.
+// Browser bundles for development and distribution. No Node process is needed by the native server.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const build=require('../hub/office/build.cjs');
 const folder='node_modules/.office-editors/bundles';
 const formats='sheet docx pptx hwp mmd pdf wiki-pdf data database archive convert'.split(' ');
 const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
-async function prepare(root){
+async function prepare(root,destination=folder){
   let dir=root;
-  for(const n of folder.split('/')){
+  for(const n of destination.split('/')){
     dir=path.join(dir,n);
     if(!fs.existsSync(dir))fs.mkdirSync(dir);
     if(!fs.lstatSync(dir).isDirectory())throw Error('Unsafe browser asset directory');
@@ -28,7 +28,7 @@ async function prepare(root){
   }
   const tmp=path.join(dir,crypto.randomUUID()+'.tmp');
   fs.writeFileSync(tmp,JSON.stringify(manifest),{flag:'wx'});
-  fs.renameSync(tmp,path.join(dir,'v2.json'));
+  try{fs.renameSync(tmp,path.join(dir,'v2.json'))}finally{fs.rmSync(tmp,{force:true})}
   return manifest;
 }
 module.exports={folder,formats,prepare,hash};

@@ -31,7 +31,7 @@ test('integrity list requires native services and rejects stray runtime files be
   };
   const check=()=>spawnSync(process.execPath,[path.join(__dirname,'release-manifest.cjs'),dir],
     {encoding:'utf8',windowsHide:true});
-  for(const name of [...require('./package-extras.json'),'ai-usage/public/index.html','ai-usage/public/index.en.html','hub/public/index.html',
+  for(const name of [...require('./package-extras.json'),...require('./browser-vendor.cjs').names,'hub/vendor/office/v2.json','ai-usage/public/index.html','ai-usage/public/index.en.html','hub/public/index.html',
     ...['ai-usage','ptyhost','paper-review','research-hook','verify-bib','hub-import'].map(n=>'runtime/'+n+'.exe')])put(name);
   a.match(check().stderr,/Missing required file runtime\/hub-server\.exe/);
   put('runtime/hub-server.exe');
@@ -39,7 +39,7 @@ test('integrity list requires native services and rejects stray runtime files be
   put('runtime/ccd.exe');
   a.equal(check().status,0);
   const list=JSON.parse(fs.readFileSync(path.join(dir,'integrity.json')));
-  a.equal(list.length,11+require('./package-extras.json').length);
+  a.equal(list.length,12+require('./package-extras.json').length+require('./browser-vendor.cjs').names.length);
   a.ok(list.every(([name,digest])=>!name.includes('node')&&digest.length===32));
   put('runtime/NODE.EXE');
   a.match(check().stderr,/Unexpected runtime/);

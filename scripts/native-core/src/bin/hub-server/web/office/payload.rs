@@ -4,7 +4,9 @@ fn key(v:&Value)->Option<&str>{
 }
 // Read only the requested representation. Keep no document bundles in long-lived memory.
 pub(super) fn load(kind:&str,gz:bool,tags:&str)->Option<(String,Option<Bytes>)>{
-    let dir=std::env::current_dir().ok()?.join("node_modules/.office-editors/bundles");
+    let root=std::env::current_dir().ok()?;
+    let dir=if root.join("vendor").is_dir(){root.join("vendor/office")}
+        else{root.join("node_modules/.office-editors/bundles")};
     if !disk::directory(&dir).ok()?{return None}
     let index:Value=serde_json::from_slice(&disk::read(&dir.join("v2.json"),4096).ok()??).ok()?;
     let entry=&index[kind];

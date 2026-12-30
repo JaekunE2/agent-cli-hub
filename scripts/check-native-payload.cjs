@@ -1,9 +1,10 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
+const vendor=require('./browser-vendor.cjs');
 function classify(file){
   if(/(^|\/)node_modules(\/|$)/i.test(file))return 'dependencies';
   if(/(^|\/)(node(?:\.exe)?|libnode\.dll)$|\.(node|jsc|asar|cjsbin)$/i.test(file))return 'runtime';
-  if(require('./package-extras.json').includes(file))return null;
+  if(vendor.allowed(file)||require('./package-extras.json').includes(file))return null;
   if(/\.[cm]?js$/i.test(file))return 'javascript';
   if(/\.map$/i.test(file))return 'maps';
   if(/\.(?:[cm]?jsx|[cm]?tsx?|jscript|jse|es6)$/i.test(file))return 'otherSources';
@@ -23,6 +24,7 @@ function audit(root,{beforeLauncher=false}={}){
         walk(f);
       }else if(!entry.isFile())flag('unknown',name);
       else{
+        vendor.verify(f,name);
         const kind=classify(name);
         if(kind)flag(kind,name);
         else if(/\.(?:html?|xhtml|svg|hta)$/i.test(name)){

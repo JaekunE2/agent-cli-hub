@@ -18,6 +18,7 @@ pub fn resolve(url:&str)->Option<String>{
         "/mermaid.js"=>"mermaid/dist/mermaid.min.js",
         _=>return None
     };
+    if PathBuf::from("vendor").is_dir(){return Some(format!("vendor/{name}"))}
     Some(format!("node_modules/{file}"))
 }
 fn checked(file:&str)->Option<PathBuf>{

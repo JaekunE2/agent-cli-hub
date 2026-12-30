@@ -42,3 +42,5 @@ for (const file of files) {
     fs.writeFileSync(path.join(path.dirname(dest),'index.en.html'),en);
   }
 }
+
+require('./browser-vendor.cjs').stage(out).catch(e=>{console.error(e);process.exitCode=1});

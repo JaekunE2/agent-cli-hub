@@ -1,0 +1,9 @@
+{
+  "office.css": "@univerjs/preset-sheets-core/lib/index.css",
+  "wiki-purify.js": "dompurify/dist/purify.es.mjs",
+  "xterm.js": "@xterm/xterm/lib/xterm.js",
+  "xterm.css": "@xterm/xterm/css/xterm.css",
+  "addon-unicode11.js": "@xterm/addon-unicode11/lib/addon-unicode11.js",
+  "addon-fit.js": "@xterm/addon-fit/lib/addon-fit.js",
+  "mermaid.js": "mermaid/dist/mermaid.min.js"
+}

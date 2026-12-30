@@ -14,7 +14,7 @@ function staged(root){
     for(const name of ['public/index.html','public/manifest.json','public/icon-192.png','public/icon-512.png']){
       assert(fs.lstatSync(path.join(folder,name)).isFile(),name);
     }
-    for(const folderName of ['public','i18n','plugins']){
+    for(const folderName of ['public','i18n','plugins','vendor','office','convert-kit']){
       const src=path.join(folder,folderName);
       if(fs.existsSync(src))fs.cpSync(src,path.join(dir,folderName),{recursive:true,errorOnExist:true,force:false});
     }

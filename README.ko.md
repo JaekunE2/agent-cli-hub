@@ -4,7 +4,21 @@
 
 [English](README.md) · **한국어**
 
-<sub>설치: `git clone https://github.com/JaekunE2/agent-cli-hub` 후 `start.bat` 실행 (직접 실행은 [설치 및 실행](#설치-및-실행) 참고)</sub>
+## dev_rust 실행 구조
+
+이 브랜치는 개발 중입니다. 아래의 `start.bat`, Node 서버, `ccd.js` 설치·실행 안내는 기존 브랜치용입니다. 일부 릴리스 검사도 아직 삭제된 JS 원본을 참조하므로 설치본 검증은 남아 있습니다.
+
+- **Rust**가 서버(`hub-server`), 터미널 프로세스(`ptyhost`), CLI(`ccd`)를 담당합니다.
+- **브라우저 JS**가 채팅, 터미널 표시, 오피스 편집, 모바일 UI를 담당합니다. Node는 빌드·검사에 사용합니다. 패키지에는 허용 목록의 UI 파일, 터미널 등 외부 라이브러리 7개와 오피스 번들을 넣습니다.
+- **WASM**은 선택 사항입니다. 대용량 diff나 로그를 실제 브라우저에서 측정하고, 연산이 병목일 때만 후보로 삼습니다. 초기 로딩과 데이터 복사 비용을 포함해 기존 JS보다 개선되는지 확인합니다. 이번 변경은 새 WASM 모듈을 추가하지 않습니다.
+
+저장소 루트에서 `node scripts/native-cutover.cjs --counts`로 서버 전환 목록과 브라우저·빌드 파일 수를 구분해 확인합니다. 이 수치는 기능 동등성 검증 결과가 아닙니다.
+
+### 빌드 공간 관리
+
+Rust 빌드는 `--target-dir dist/native-target`을 재사용합니다. 예를 들어 `cargo check --locked --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --bin hub-server`로 서버만 검사합니다.
+
+`scripts/package-desktop.ps1`은 실행마다 생성한 작업 폴더에 TEMP·TMP를 지정하고 종료 시 정리합니다. 검증된 설치 파일은 `dist/Agent-CLI-Hub-Setup.exe`에 저장합니다. 기존 빌드 폴더와 컴파일 캐시는 삭제하지 않습니다. 강제 종료 시 작업 폴더가 남을 수 있습니다.
 
 ![둘러보기](docs/images/ko/tour.gif)
 

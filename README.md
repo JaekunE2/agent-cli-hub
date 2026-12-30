@@ -4,7 +4,21 @@
 
 **English** · [한국어](README.ko.md)
 
-<sub>Install: `git clone https://github.com/JaekunE2/agent-cli-hub` and run `start.bat` — or ask your AI agent to install it (see [Install](#install)).</sub>
+## dev_rust architecture
+
+This branch is in development. The `start.bat`, Node server and `ccd.js` instructions below describe the legacy branch. Some release checks still reference retired JS sources. Installer validation is pending.
+
+- **Rust** runs the server (`hub-server`), terminal host (`ptyhost`) and CLI (`ccd`).
+- **Browser JavaScript** handles chat, terminal rendering, Office editing and mobile UI. Node is used for builds and checks. Packaging includes allowlisted UI files, seven third-party browser assets and Office bundles.
+- **WASM** is optional. Profile large diffs or logs in the browser first. Consider WASM for measured compute bottlenecks only, and compare against JS including startup and data transfer costs. This change adds no new WASM module.
+
+From the repository root, run `node scripts/native-cutover.cjs --counts` to inspect server retirement, browser and build counts separately. The inventory does not establish feature parity.
+
+### Build storage
+
+Reuse `--target-dir dist/native-target` for native builds. For a server-only check, run `cargo check --locked --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --bin hub-server`.
+
+`scripts/package-desktop.ps1` scopes TEMP and TMP to its staging directory and cleans that directory on exit. It publishes the verified installer to `dist/Agent-CLI-Hub-Setup.exe`. Existing build directories and compiler caches are preserved. A forced termination may leave staging files behind.
 
 ![Tour](docs/images/en/tour.gif)
 
