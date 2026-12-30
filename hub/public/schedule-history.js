@@ -4,28 +4,90 @@ function scheduleRunBadge(run) {
     queued: '대기 중', starting: '시작 중', running: '실행 중', succeeded: '실행 완료',
     failed: '실패', skipped: '건너뜀', cancelled: '취소됨', interrupted: '중단됨',
   };
-  const status = run.reason==='PROJECT_PAUSED' ? '프로젝트 재개 대기' : run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요' : run.recheckAt
-    ? '사용 중 · 자동 재확인' : labels[run.status] || run.status;
+  const status = run.reason === 'HELD' ? '일시 보류됨'
+    : run.reason === 'PROJECT_PAUSED' ? '프로젝트 재개 대기'
+    : run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요'
+    : run.recheckAt ? '사용 중 · 자동 재확인'
+    : labels[run.status] || run.status;
   const tone = { succeeded: 'ok', failed: 'danger', interrupted: 'danger', running: 'ok' }[run.status] || 'warn';
   return `<span class="schedule-badge ${tone}">${esc(status)}</span>`;
+}
+
+function scheduleRunMatchesFilter(run, filter) {
+  if (filter === 'all') return true;
+  if (filter === 'succeeded') return run.status === 'succeeded';
+  if (filter === 'failed') return ['failed', 'interrupted'].includes(run.status) || run.verificationStatus === 'fail';
+  if (filter === 'skipped') return run.status === 'skipped' || run.status === 'cancelled' || run.reason === 'HELD';
+  return true;
 }
 
 function openScheduleHistory(item, onClose, schedules = []) {
   let generation = 0;
   let pages = 1, fallback;
   let retrying;
+  let runFilter = 'all';
+  let loadedRows = [];
   const requestIds = new Map();
   const drawer = openDrawer({
     title: '실행 이력',
     focus: true,
     onClose: () => { generation++; clearTimeout(fallback); onClose?.(); },
     bodyHTML: `<h3>${esc(item.name)}</h3><p role="status" data-run-error></p>
+      <div class="seg sch-run-filters" role="group" aria-label="실행 이력 필터" data-run-filters hidden></div>
       <ol class="schedule-runs" aria-label="실행 이력" aria-live="polite"></ol><p data-run-empty hidden>아직 실행 이력이 없습니다.</p>
       <button type="button" data-run-more hidden>이전 실행 더 보기</button>`,
   });
   const error = $('[data-run-error]', drawer);
+  const filterBar = $('[data-run-filters]', drawer);
+  const emptyEl = $('[data-run-empty]', drawer);
   const contents = new WeakMap();
   const more = $('[data-run-more]', drawer);
+  function renderRows() {
+    const uniqueRows = [...new Map(loadedRows.map(row => [row.id, row])).values()];
+    filterBar.hidden = !uniqueRows.length;
+    if (uniqueRows.length) {
+      const chip = (id, label) => {
+        const count = uniqueRows.filter(r => scheduleRunMatchesFilter(r, id)).length;
+        return `<button type="button" data-run-filt="${id}" aria-pressed="${runFilter === id}" class="${runFilter === id ? 'on' : ''}">${label} <span class="seg-cnt">${count}</span></button>`;
+      };
+      const html = chip('all', '전체') + chip('succeeded', '성공') + chip('failed', '실패') + chip('skipped', '건너뜀');
+      if (filterBar._html !== html) { filterBar.innerHTML = html; filterBar._html = html; }
+    }
+    const visible = uniqueRows.filter(row => scheduleRunMatchesFilter(row, runFilter));
+    emptyEl.hidden = visible.length > 0;
+    emptyEl.textContent = uniqueRows.length ? '선택한 조건에 해당하는 실행 이력이 없습니다.' : '아직 실행 이력이 없습니다.';
+    const list = $('.schedule-runs', drawer);
+    const existing = new Map([...list.children].map(el => [el.dataset.runId, el]));
+    const template = document.createElement('template');
+    let at = list.firstElementChild;
+    for (const run of visible) {
+      const html = scheduleRunRow(run, schedules, retrying === run.id);
+      let node = existing.get(run.id);
+      existing.delete(run.id);
+      if (!node || contents.get(node) !== html) {
+        const wasOpen = new Set([...(node?.querySelectorAll('details[open] summary') || [])].map(s => s.textContent));
+        template.innerHTML = html;
+        const next = template.content.firstElementChild;
+        contents.set(next, html);
+        if (wasOpen.size) next.querySelectorAll('details').forEach(el => {
+          if (wasOpen.has(el.querySelector('summary').textContent)) el.open = true;
+        });
+        if (at === node) at = next;
+        node?.replaceWith(next);
+        node = next;
+      }
+      if (at !== node) list.insertBefore(node, at);
+      at = node.nextElementSibling;
+    }
+    existing.forEach(el => el.remove());
+  }
+  filterBar.addEventListener('click', event => {
+    const btn = event.target.closest('[data-run-filt]');
+    if (!btn) return;
+    runFilter = btn.dataset.runFilt;
+    renderRows();
+    filterBar.querySelector(`[data-run-filt="${CSS.escape(runFilter)}"]`)?.focus({ preventScroll: true });
+  });
   async function load() {
     clearTimeout(fallback);
     const current = ++generation;
@@ -45,33 +107,10 @@ function openScheduleHistory(item, onClose, schedules = []) {
         if (!cursor) break;
       }
       error.textContent = '';
-      $('[data-run-empty]', drawer).hidden = rows.length > 0;
-      const list = $('.schedule-runs', drawer);
-      const existing = new Map([...list.children].map(el=>[el.dataset.runId,el]));
-      const template=document.createElement('template');
-      let at=list.firstElementChild;
-      for (const run of new Map(rows.map(row=>[row.id,row])).values()) {
-        const html=scheduleRunRow(run, schedules, retrying===run.id);
-        let node=existing.get(run.id);
-        existing.delete(run.id);
-        if (!node || contents.get(node)!==html) {
-          const wasOpen=node?.querySelector('details[open] summary')?.textContent;
-          template.innerHTML=html;
-          const next=template.content.firstElementChild;
-          contents.set(next,html);
-          if (wasOpen) next.querySelectorAll('details').forEach(el=>{
-            if (el.querySelector('summary').textContent===wasOpen) el.open=true;
-          });
-          if (at===node) at=next;
-          node?.replaceWith(next);
-          node=next;
-        }
-        if(at!==node) list.insertBefore(node,at);
-        at=node.nextElementSibling;
-      }
-      existing.forEach(el=>el.remove());
+      loadedRows = rows;
+      renderRows();
       more.hidden = !cursor;
-      if (rows.some(row => row.reason==='WORKER_UNCERTAIN'||['queued','starting','running'].includes(row.status))) {
+      if (rows.some(row => row.reason === 'WORKER_UNCERTAIN' || ['queued', 'starting', 'running'].includes(row.status))) {
         fallback = setTimeout(() => { if (drawer.isConnected) void load(); }, 2500);
       }
       return seq;
@@ -170,8 +209,10 @@ function scheduleRunRow(run, schedules = [], retrying) {
   const notice=uncertain ? `<p>실행 결과를 확인할 때까지 다음 스케줄이 대기합니다.</p>
     ${local?`<button type="button" class="btn-sm" data-confirm-ended="${esc(run.id)}">실행 종료 확인</button>`:''}`
     : run.reason==='USER_CONFIRMED_END'?'<p>사용자가 실행 종료를 확인했습니다.</p>':'';
+  const heldNote = run.reason === 'HELD' ? '<p class="structured-tool-detail">⏸ 일시 보류됨 · 전달 보류 상태로 이번 실행을 건너뛰었습니다.</p>' : '';
+  const detailsSummary = run.reason === 'HELD' ? '일시 보류됨 · 상세 로그' : '실행 결과 요약';
   const result = summary || (!linked && local) || run.reason
-    ? `<details><summary>실행 결과 요약</summary>${summary}${run.reason ? `<code>${esc(run.reason)}</code>`:''}${!linked && local ? `<p class="schedule-target">실행 ID · ${esc(run.id)}</p>`:''}</details>` : '';
+    ? `<details class="sch-run-details"><summary>${detailsSummary}</summary><div class="sch-run-details-body">${heldNote}${summary}${run.reason ? `<code>${esc(run.reason)}</code>` : ''}${!linked && local ? `<p class="schedule-target">실행 ID · ${esc(run.id)}</p>` : ''}</div></details>` : '';
   return `<li data-run-id="${esc(run.id)}">${issue}<div class="schedule-row">
     <strong>${run.retryOf ? '단계 재실행' : run.trigger === 'manual' ? '즉시 실행' : run.trigger === 'event' ? '이벤트 실행' : '예약 실행'}</strong>
     ${scheduleRunBadge(run)} ${run.targetSnapshot?.usedFallback ? '<span>대체 계정 사용</span>' : ''}<time>${esc(scheduleDate(run.startedAt || run.createdAt))}${esc(durTxt)}</time>

@@ -37,6 +37,7 @@ fn target(v:&V,local:bool,snapshot:bool)->V{
 }
 pub fn item(v:&V,local:bool)->V{
     let mut out=pick(v,"id name revision state overlap misfire timeoutSec nextRunAt createdAt updatedAt");
+    extra(&mut out,v,"held holdUntil");
     let t=&v["trigger"];
     out["trigger"]=if local{t.clone()}else if t["kind"]=="event"{
         json!({"kind":"event","event":t["event"],"target":""})
@@ -101,5 +102,10 @@ mod tests{
         for k in ["cwd","primaryCwd","accountId","fallbackAccountId","sessionId"]{
             assert!(remote_item["target"].get(k).is_none());
         }
+
+        let held=json!({"id":"s2","name":"h","state":"active","held":true,"holdUntil":"2026-12-31T00:00:00Z","trigger":{"kind":"interval","everyMinutes":10},"target":{"cli":"codex"}});
+        assert_eq!(item(&held,true)["held"],true);
+        assert_eq!(item(&held,true)["holdUntil"],"2026-12-31T00:00:00Z");
+        assert_eq!(item(&held,false)["held"],true);
     }
 }

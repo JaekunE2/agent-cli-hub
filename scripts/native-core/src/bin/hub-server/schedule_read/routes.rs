@@ -44,6 +44,10 @@ pub fn router() -> Router<crate::Hub> {
             post(crate::schedule_write::change).fallback(allow_post),
         )
         .route(
+            "/api/schedules/{id}/hold",
+            post(crate::schedule_write::change).fallback(allow_post),
+        )
+        .route(
             "/api/schedules/{id}/runs",
             get(super::runs).fallback(allow_get),
         )

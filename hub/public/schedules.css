@@ -159,6 +159,56 @@
 }
 
 .schedule-card.sch-failed { border-inline-start:3px solid var(--danger); }
+.schedule-card.sch-held { border-inline-start:3px solid var(--warn); }
+.schedule-hold-badge {
+  display:inline-flex; align-items:center; gap:4px;
+  border:1px dashed color-mix(in srgb, var(--warn) 55%, var(--line-strong));
+  border-radius:var(--radius-full);
+  padding:2px 9px; font-size:11.5px; font-weight:600;
+  color:var(--warn); background:color-mix(in srgb, var(--warn) 10%, transparent);
+  font-variant-numeric:tabular-nums;
+}
+.sch-hold-active {
+  color:var(--warn);
+  border-color:color-mix(in srgb, var(--warn) 50%, var(--line-strong));
+  background:color-mix(in srgb, var(--warn) 12%, var(--panel));
+}
+.sch-blueprints {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px;
+}
+.sch-blueprints-empty { justify-content:center; margin-top:4px; }
+.sch-blueprint-chip {
+  display:inline-flex; align-items:center; gap:5px;
+  min-height:28px; padding:3px 10px; border-radius:var(--radius-full);
+  border:1px solid var(--line-strong); background:var(--panel); color:var(--text);
+  font-size:12px; font-weight:600; cursor:pointer;
+  transition:border-color .15s, background-color .15s, color .15s;
+}
+.sch-blueprint-chip small { color:var(--muted); font-weight:400; font-variant-numeric:tabular-nums; }
+.sch-blueprint-chip:hover { border-color:var(--accent); background:var(--sel); }
+.sch-blueprint-chip.on { border-color:var(--accent); background:var(--sel); color:var(--accent); }
+.sch-blueprint-chip:focus-visible,
+.sch-day-chip:focus-visible,
+.sch-run-details > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.sch-edit-active-hint {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+}
+.sch-edit-active-hint.is-paused {
+  border-color:color-mix(in srgb, var(--ok) 45%, var(--line));
+  background:color-mix(in srgb, var(--ok) 10%, var(--panel));
+}
+.sch-preview-caption { margin:4px 0 2px; font-size:11.5px; font-weight:600; color:var(--muted); }
+.sch-run-filters { margin:8px 0 4px; max-width:100%; flex-wrap:wrap; }
+.sch-run-filters .seg-cnt { font-variant-numeric:tabular-nums; }
+.sch-run-details {
+  border:1px solid var(--line);
+  border-radius:var(--radius-md);
+  background:color-mix(in srgb, var(--panel2) 28%, var(--panel));
+  padding:4px 10px;
+}
+.sch-run-details[open] { padding-bottom:10px; }
+.sch-run-details-body { display:grid; gap:6px; margin-top:6px; }
+.sch-run-details pre { margin:0; padding:8px; border-radius:var(--radius-sm); background:var(--bg); border:1px solid var(--line); font-size:12px; }
 .sch-issue { margin:0; color:var(--danger); font-size:13px; font-weight:600; overflow-wrap:anywhere; }
 .schedule-toolbar .seg { max-width:100%; flex-wrap:wrap; }
 .schedule-actions { align-items:center; }
@@ -168,7 +218,10 @@
 .schedule-runs summary { min-height:28px; color:var(--muted); cursor:pointer; font-size:13px; }
 .schedule-runs code { overflow-wrap:anywhere; }
 @media(max-width:440px){
- .schedule-toolbar .seg button { font-size:12px; padding-inline:6px; }
+ .schedule-toolbar .seg button, .sch-run-filters button { font-size:12px; padding-inline:6px; }
  .schedule-card .schedule-actions { gap:6px; }
  .schedule-card .schedule-actions button { padding-inline:8px; }
+}
+@media(prefers-reduced-motion:reduce){
+ .schedule-card, .sch-blueprint-chip { transition:none; }
 }

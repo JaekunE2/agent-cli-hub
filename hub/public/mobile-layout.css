@@ -87,10 +87,6 @@
 [data-smart-report] [data-reviews] p:has(button) { border-color:var(--danger); }
 .drw-foot [data-tools] { width:100%; }
 .drw-foot [data-tools] .btn-sm { flex:auto; border:1px solid var(--line); background:var(--panel); }
-.chat-map { display:grid; min-width:0; gap:var(--sp-1); }
-.chat-map button.ghost { display:grid; gap:var(--sp-1); min-width:0; width:100%; padding:var(--sp-2); height:auto; text-align:start; white-space:normal; overflow-wrap:anywhere; border-left:2px solid var(--line); }
-.chat-map button b { color:var(--accent); }
-.chat-map button:is(:hover,:focus-visible) { border-color:var(--accent); background:var(--control-hover); }
 @media(max-width:760px) {
   :root[data-short-viewport] #bar:has(~ #view [data-chat-prompt]:focus):has(.session-head):not(:has(.smart-switch:not([data-unavailable]))),
   :root[data-short-viewport] #bar:has(~ #view [data-chat-prompt]:focus):has(.smart-switch:not([data-unavailable])) .session-head,

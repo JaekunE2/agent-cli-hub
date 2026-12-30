@@ -53,7 +53,7 @@ function viewTrustedFolders() {
     list.innerHTML = registry.items.length ? `<ul>${registry.items.map((item) => `<li><span>${esc(item.path)}</span>
       <label><input type="checkbox" data-trust-desc="${esc(item.id)}" ${item.includeDescendants ? 'checked' : ''}> 하위 폴더도 신뢰</label>
       <button type="button" class="ghost btn-sm" data-trust-remove="${esc(item.id)}">신뢰 해제</button></li>`).join('')}</ul>`
-      : '<p>등록된 신뢰 폴더 없음</p>';
+      : '<p class="ums">등록된 신뢰 폴더가 없습니다.</p>';
   };
   async function run(action) {
     if (busy) return;

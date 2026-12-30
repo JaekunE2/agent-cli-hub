@@ -1,0 +1,507 @@
+/* Wave 2 UI Polish Layer
+ * Loaded after styles.css, components.css, mobile-layout.css, and projects.css.
+ * Uses semantic theme tokens only. Respects prefers-reduced-motion.
+ */
+
+/* -------------------------------------------------------------------------
+ * #17: Sidebar reopen clearance, mobile header dock & side header spacing
+ * ------------------------------------------------------------------------- */
+body.side-collapsed .bar,
+body.side-collapsed .page-wrap > .page-hd,
+body.side-collapsed .h-hero,
+body.side-collapsed .pj > .pj-top {
+  padding-inline-start: max(64px, var(--sp-12));
+}
+
+.side-hd {
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.side-hd > :not(.brand) {
+  flex: none;
+}
+
+@media (max-width: 760px) {
+  #bar .session-head > .mtop #aiChatDock {
+    display: none;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * #35: Single-line desktop chat model/effort bar & responsive narrow grid
+ * ------------------------------------------------------------------------- */
+.chat-reply-bar .chat-me-bar:not([hidden]) {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.chat-reply-bar .chat-me-bar .chat-me-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.chat-reply-bar .chat-me-bar .chat-me-fast {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  align-self: flex-end;
+  min-height: var(--ctrl-h-md);
+  white-space: nowrap;
+  color: var(--text);
+}
+.chat-reply-bar .chat-me-bar .chat-me-fast > span {
+  display: inline;
+  white-space: nowrap;
+}
+
+.chat-reply-bar .chat-me-bar [data-chat-saved] {
+  flex: none;
+  align-self: center;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.chat-settings-actions:not(:has(button:not([hidden]))) {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .chat-reply-bar .chat-me-bar:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: end;
+    overflow-x: visible;
+  }
+  .chat-reply-bar .chat-me-bar .chat-me-field {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .chat-reply-bar .chat-me-bar .chat-me-fast {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .chat-reply-bar .chat-me-bar [data-chat-saved] {
+    grid-column: 1 / -1;
+    white-space: normal;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * #58 / #38 / #36: More-menu width, ellipsis & side-by-side desc pane
+ * ------------------------------------------------------------------------- */
+.more-menu {
+  min-inline-size: min(220px, calc(100vw - 16px));
+  width: max-content;
+  max-inline-size: calc(100vw - 16px);
+}
+
+.mm-item {
+  min-width: 0;
+  white-space: nowrap;
+}
+.mm-item span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mm-heading {
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  max-inline-size: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-menu.mm-has-desc {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.more-menu.mm-has-desc > .mm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  min-width: min(220px, calc(100vw - 16px));
+  max-height: min(62dvh, 420px);
+  overflow-y: auto;
+}
+.more-menu.mm-has-desc > .mm-desc-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.mm-desc-pane .mm-desc-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mm-desc-pane .mm-desc-text {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 640px) {
+  .more-menu.mm-has-desc {
+    flex-direction: row;
+    align-items: stretch;
+    max-inline-size: min(520px, calc(100vw - 16px));
+  }
+  .more-menu.mm-has-desc > .mm-list {
+    flex: 0 0 auto;
+    min-width: 224px;
+    max-width: 280px;
+    max-height: min(72dvh, 460px);
+  }
+  .more-menu.mm-has-desc > .mm-desc-pane {
+    flex: 1 1 200px;
+    min-width: 180px;
+    max-width: 240px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--line);
+    padding: 12px 14px;
+    justify-content: flex-start;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * #9: Home list cards uniform height & scroll ergonomics
+ * ------------------------------------------------------------------------- */
+#homeLists {
+  align-items: stretch;
+}
+#homeLists .sheet > :not(.sheet-hd) {
+  min-height: 240px;
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: auto;
+}
+#homeLists .home-schedule {
+  min-height: 48px;
+}
+
+/* -------------------------------------------------------------------------
+ * #11: Favorite star hover neutralization & smooth tactile transition
+ * ------------------------------------------------------------------------- */
+.fav:hover,
+.srow:hover .fav:hover,
+.m-row:hover .fav:hover {
+  background: color-mix(in srgb, var(--star) 12%, transparent);
+  color: var(--star);
+}
+.fav.on {
+  color: var(--star);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .fav {
+    transition: color var(--dur-fast, 120ms) var(--ease-out, ease-out),
+      background var(--dur-fast, 120ms) var(--ease-out, ease-out),
+      transform var(--dur-fast, 120ms) var(--ease-out, ease-out),
+      opacity var(--dur-fast, 120ms) var(--ease-out, ease-out);
+  }
+  .fav:hover {
+    transform: scale(1.1);
+  }
+  .fav:active {
+    transform: scale(0.94);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * #54: Unified button motion tokens
+ * ------------------------------------------------------------------------- */
+:root {
+  --btn-dur: var(--dur-fast, 120ms);
+  --btn-ease: var(--ease-out, ease-out);
+  --btn-press: scale(0.97);
+}
+
+:is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button) {
+    transition:
+      background var(--btn-dur) var(--btn-ease),
+      color var(--btn-dur) var(--btn-ease),
+      border-color var(--btn-dur) var(--btn-ease),
+      box-shadow var(--btn-dur) var(--btn-ease),
+      transform var(--btn-dur) var(--btn-ease);
+  }
+  :is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button):not(:disabled):active {
+    transform: var(--btn-press);
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * #56: 13 theme contrast fixes
+ * ------------------------------------------------------------------------- */
+/* 1. Dark --diag-ink-strong */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --diag-ink-strong: #f8fafc;
+    --calendar-color: #60a5fa;
+    --gpu-color: #a78bfa;
+  }
+}
+:root[data-theme="dark"] {
+  --diag-ink-strong: #f8fafc;
+  --calendar-color: #60a5fa;
+  --gpu-color: #a78bfa;
+}
+:root[data-theme="black"] {
+  --diag-ink-strong: #f8fafc;
+  --calendar-color: #7dd3fc;
+  --gpu-color: #c4b5fd;
+}
+:root[data-theme="neural"] {
+  --diag-ink-strong: #f8fafc;
+  --calendar-color: #86caff;
+  --gpu-color: #c686ff;
+}
+:root[data-theme="matrix"] {
+  --diag-ink-strong: var(--text);
+  --calendar-color: var(--ax-warm, #f2b830);
+  --gpu-color: var(--ax-link, #69eed2);
+}
+
+/* 2. projects.css --kind-* tokens for black / neural / matrix */
+:root[data-theme="black"] {
+  --kind-plan: #c4b5fd;
+  --kind-dev: #7dd3fc;
+  --kind-test: #5eead4;
+  --kind-review: #f9a8d4;
+  --kind-ops: #fcd34d;
+}
+:root[data-theme="neural"] {
+  --kind-plan: #c686ff;
+  --kind-dev: #86caff;
+  --kind-test: #69eed2;
+  --kind-review: #f9a8d4;
+  --kind-ops: #fcd34d;
+}
+:root[data-theme="matrix"] {
+  --kind-plan: #a3e635;
+  --kind-dev: #69eed2;
+  --kind-test: #4ade80;
+  --kind-review: #facc15;
+  --kind-ops: #fb923c;
+}
+
+/* 3. Switch knob contrast (fixes invisible white knob in Sakuga Black) */
+.sw i::after {
+  background: var(--panel);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--line-strong) 70%, transparent);
+}
+.sw.on i::after,
+input:checked + .sw i::after {
+  background: var(--on-accent);
+  box-shadow: none;
+}
+
+/* 4. .pill.bad readable contrast across dark/black/matrix/sakuga-dark */
+.pill.bad {
+  background: var(--danger);
+  color: #ffffff;
+}
+:root:is([data-theme="dark"], [data-theme="black"], [data-theme="matrix"]) .pill.bad,
+:root[data-style="sakuga"]:not([data-theme="light"]) .pill.bad {
+  background: color-mix(in srgb, var(--danger) 22%, var(--panel));
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+/* 5. Fix undefined --acc on .msg-pinned */
+.msg-pinned {
+  outline: 1px solid var(--accent);
+}
+
+/* 6. Fix undefined --bg2 on .plan-check-card */
+.plan-check-card {
+  background: var(--panel2);
+}
+
+/* 7. Intent send button text contrast */
+.chat-reply-in:is(.intent-claude, .intent-codex, .intent-agy) .chat-send-btn {
+  color: #ffffff;
+}
+
+/* 8. Danger toast action button theme-safe border & text */
+.toast-item.danger .toast-act {
+  background: color-mix(in srgb, var(--danger) 14%, var(--panel));
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--danger) 58%, var(--line-strong));
+}
+.toast-item.danger .toast-act:hover {
+  background: color-mix(in srgb, var(--danger) 24%, var(--panel));
+  border-color: var(--danger);
+}
+
+/* 9. Balanced .ag-ico & .brand-mark surface in dark/light */
+:root:is([data-theme="dark"], [data-theme="black"], [data-theme="neural"]) :is(.ag-ico.claude, .ag-ico.codex, .ag-ico.agy) {
+  background: color-mix(in srgb, #f8fafc 92%, var(--panel));
+}
+.brand-mark {
+  background: #161922;
+  color: #f8fafc;
+  border-color: color-mix(in srgb, var(--line-strong) 80%, rgba(255, 255, 255, 0.2));
+}
+:root:is([data-theme="dark"], [data-theme="black"]) .brand-mark {
+  background: var(--panel2);
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+/* 10. Theme-tokenized .termhint and mark */
+.termhint {
+  background: var(--popover);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+}
+.termhint .linkbtn {
+  color: var(--accent);
+}
+mark {
+  background: color-mix(in srgb, var(--warn) 28%, transparent);
+  color: var(--text);
+}
+
+/* 11. Calendar chips & dots theme-aware */
+.ck-ms {
+  border-color: color-mix(in srgb, var(--gpu-color) 48%, transparent);
+  background: color-mix(in srgb, var(--gpu-color) 14%, var(--panel));
+  color: var(--text);
+}
+.ck-g {
+  border-color: color-mix(in srgb, var(--calendar-color) 48%, transparent);
+  background: color-mix(in srgb, var(--calendar-color) 14%, var(--panel));
+  color: var(--text);
+}
+.ck-ms365 {
+  border-color: color-mix(in srgb, var(--badge-ms365, #6366f1) 48%, transparent);
+  background: color-mix(in srgb, var(--badge-ms365, #6366f1) 14%, var(--panel));
+  color: var(--text);
+}
+.ck-d {
+  border-color: color-mix(in srgb, var(--badge-codex, #0f766e) 48%, transparent);
+  background: color-mix(in srgb, var(--badge-codex, #0f766e) 14%, var(--panel));
+  color: var(--text);
+}
+.cdot.ck-ms { background: var(--gpu-color); }
+.cdot.ck-g { background: var(--calendar-color); }
+.cdot.ck-ms365 { background: var(--badge-ms365, #6366f1); }
+.cdot.ck-d { background: var(--badge-codex, #0f766e); }
+
+/* -------------------------------------------------------------------------
+ * #26: Calendar week block separation & hover/focus elevation
+ * ------------------------------------------------------------------------- */
+.cw-block {
+  border: 1px solid color-mix(in srgb, var(--line-strong) 85%, transparent);
+  border-left-width: 3px;
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--panel) 80%, transparent);
+  z-index: 1;
+}
+.cw-block:hover,
+.cw-block:focus-visible {
+  z-index: 5;
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  box-shadow: var(--shadow-low);
+}
+
+/* -------------------------------------------------------------------------
+ * #21/#22: Shortcuts modal minimal token styles
+ * ------------------------------------------------------------------------- */
+.sc-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.sc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.sc-conflict-banner {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+  color: var(--warn);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.sc-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.sc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.sc-row.is-conflict {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--line));
+  background: color-mix(in srgb, var(--warn) 7%, var(--panel));
+}
+.sc-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sc-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+.sc-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: none;
+}
+.sc-record.is-recording {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+}

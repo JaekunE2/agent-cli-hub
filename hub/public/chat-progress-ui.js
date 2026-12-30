@@ -134,15 +134,26 @@ window.ChatProgress = (() => {
     };
     const initialKey=target.sessionId||'term:'+target.termId;
     showReviews(initialKey,window.HUB_DIRECT_CLI?.listCalls?.(initialKey)||[]);
+    const isEn = document.documentElement.lang === 'en';
+    const switchText = isEn ? 'Progress' : '진행 보고';
+    const tipOff = isEn
+      ? 'Reports estimated progress and step updates. Enabling uses extra tokens.'
+      : 'AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
+    const tipOn = isEn
+      ? 'Turn off progress reporting (currently active for this session).'
+      : '진행 보고 끄기 · 현재 작업 진행률과 로그를 표시합니다.';
+    const tipReadOnly = isEn
+      ? 'Progress reporting cannot be changed on a read-only device.'
+      : '읽기 전용 기기에서는 진행 보고 설정을 변경할 수 없습니다.';
     toggle.type='button';
     toggle.className='ghost smart-switch';
     toggle.setAttribute('role','switch');
-    toggle.setAttribute('aria-label','SMART · AI 작업 진행률');
+    toggle.setAttribute('aria-label',isEn ? 'Progress · AI task progress' : '진행 보고 · AI 작업 진행률');
     const readOnly=!!window.HUB_RELAY_READONLY;
     toggle.disabled=readOnly;
-    toggle.title=readOnly?'읽기 전용 기기에서는 SMART 설정을 변경할 수 없습니다.':'AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
+    toggle.title=readOnly?tipReadOnly:tipOff;
     toggle.setAttribute('aria-description',toggle.title);
-    toggle.innerHTML='SMART <i aria-hidden="true"></i>';
+    toggle.innerHTML=`${switchText} <i aria-hidden="true"></i>`;
     const top = $('#bar .session-views') || $('#bar');
     const rail = shell.parentElement.querySelector('.api-chat-workspace > .pv-rail');
     const narrow = matchMedia('(max-width:760px)');
@@ -179,7 +190,10 @@ window.ChatProgress = (() => {
       if(toggle.getAttribute('aria-checked')!==String(data.enabled)) {
         toggle.setAttribute('aria-checked',String(data.enabled));
         window.hubSakuga?.toggle(toggle,userToggle);
-        if (!readOnly) toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
+        if (!readOnly) {
+          toggle.title=data.enabled?tipOn:tipOff;
+          toggle.setAttribute('aria-description',toggle.title);
+        }
       }
       scheduleReady();
       // A hidden SMART panel cannot shift the transcript. Keep the sidebar hint current.
@@ -264,7 +278,7 @@ window.ChatProgress = (() => {
         if (at<=written || !anchor.isConnected) return;
         const order=compareRevision(data,next);
         if (order<0 || (!order && at<=applied)) return;
-        if (next.available===undefined) throw new Error('SMART 응답이 올바르지 않습니다.');
+        if (next.available===undefined) throw new Error('진행 보고 응답이 올바르지 않습니다.');
         // The Hub can be reachable before the terminal has been restored.
         if (!next.available && data.enabled && target.termId &&
             !state.terms.some(t=>String(t.id)===String(target.termId) && !t.restoring)) {
@@ -342,7 +356,7 @@ window.ChatProgress = (() => {
         data=await api(url,{method:'POST',body:{...target,enabled},requireOk:true,signal:AbortSignal.timeout(8000)});
         hydrated=true;
         rememberSwitch(data);
-        if(enabled)toast(data.replaced?'SMART 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 SMART를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.').classList?.add('smart-notice');
+        if(enabled)toast(data.replaced?'진행 보고 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 진행 보고를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.').classList?.add('smart-notice');
         offline=false;
       } catch (error) {
         data=prev;

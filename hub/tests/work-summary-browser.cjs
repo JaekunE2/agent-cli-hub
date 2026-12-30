@@ -26,7 +26,7 @@ const fixture=require('./browser-fixture');
       p.setDefaultTimeout(5000);
       p.on('pageerror',e=>errors.push(e.message));
       await p.goto(app.url+'/?t=fixture');
-      await p.keyboard.press('Control+Shift+i');
+      await p.keyboard.press('Alt+Shift+i');
       await p.click('[data-ib-work]');
       await p.waitForSelector('[data-work]');
       assert.equal(await p.locator('[data-work] b').count(),0);

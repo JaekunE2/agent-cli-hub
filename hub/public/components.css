@@ -313,7 +313,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height:
 [data-hub-pending] { cursor:progress; outline:2px solid var(--accent); outline-offset:1px; }
 .sw { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; min-height: 24px; height: 24px; padding: 2px 9px 2px 4px; border-radius: var(--radius-full); margin-left: auto; color: var(--muted); background: var(--bg); border: 1px solid var(--line-strong); }
 .sw i { width: 24px; height: 13px; border-radius: 8px; background: var(--line-strong); position: relative; flex: none; transition: background .15s; }
-.sw i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 9px; height: 9px; border-radius: 50%; background: #fff; transition: left .15s; }
+.sw i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--panel); transition: left .15s; }
 .sw.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: color-mix(in srgb, var(--ok) 8%, var(--panel)); }
 .sw.on i { background: var(--ok); } .sw.on i::after { left: 13px; }
 .ubar.gstack { display: flex; gap: 1px; }
@@ -2439,7 +2439,6 @@ dialog.pj-dialog.hub-confirm[open] { overflow:hidden; display:flex; padding:var(
 .ops-scheme { display: inline-block; width: 25px; height: 17px; border: 1px solid var(--muted); border-radius: 3px; background: linear-gradient(to right, var(--accent) 40%, transparent 40%) center / 88% 80% no-repeat; }
 [data-ops-preset="review"] .ops-scheme { transform: scaleX(-1); }
 [data-ops-preset="terminal"] .ops-scheme { background: var(--sel); }
-[data-ops-preset="monitor"] .ops-scheme { background: linear-gradient(90deg, transparent 46%, currentColor 46% 54%, transparent 54%), linear-gradient(transparent 46%, currentColor 46% 54%, transparent 54%); color: var(--muted); }
 .terms-page { gap: var(--sp-3); }
 .terms-page .page-hd { flex-wrap: nowrap; justify-content: space-between; }
 .terms-tabs { align-self: flex-start; max-width: 100%; overflow: auto; }
@@ -2999,7 +2998,6 @@ dialog.dlg.artifact-preview { max-width:100%; max-height:100dvh; }
 .work-summary .ops-row-main { flex-basis:min(100%,12rem); }
 :is(#hubWebhookHost,#hubMultiMonitorHost) details { border:1px solid var(--line); border-radius:var(--radius-md); padding:6px 10px; background:var(--panel); }
 :is(#hubMultiMonitorHost,#hubWebhookHost) summary { padding-block:6px; cursor:pointer; overflow-wrap:anywhere; }
-#hubMultiMonitorHost input[type=search], #mmComparePrompt, #hubWebhookHost input { width:100%; max-width:100%; min-width:0; }
 .mm-list { overflow:auto; max-height:min(34dvh,19rem); overscroll-behavior:contain; }
 .mm-list label,.mm-actions { display:flex; align-items:center; min-height:38px; gap:8px; }
 .mm-list label { cursor:pointer; overflow-wrap:anywhere; }
@@ -3412,7 +3410,7 @@ html:not([data-motion=standard]) :is(.term-live-pill.busy,[data-chat-conn],.nt-t
 .chat-ux-topbar [data-pin-list] { font-size:12px; }
 @media(pointer:coarse) { .chat-ux-topbar button, .chat-pin-row button { min-height:44px; min-width:0; } .chat-ux-topbar [data-pin-step] { min-width:42px; } }
 .msg-pinned {
-  outline: 1px solid var(--acc, #5b8cff);
+  outline: 1px solid var(--accent);
   outline-offset: 2px;
   border-radius: 10px;
 }
@@ -3425,7 +3423,7 @@ html:not([data-motion=standard]) :is(.term-live-pill.busy,[data-chat-conn],.nt-t
   padding: 8px 10px;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
   border-radius: 8px;
-  background: var(--bg2, rgba(255, 255, 255, 0.03));
+  background: var(--panel2);
   font-size: 12.5px;
 }
 .plan-check-card summary { cursor: pointer; font-weight: 600; }

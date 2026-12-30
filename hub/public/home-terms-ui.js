@@ -193,7 +193,7 @@ function homeSessionTarget(sid) {
 }
 
 function homeListsHTML() {
-  const recents = visibleRecentSessions(state.recentAgent).slice(0,4);
+  const recents = visibleRecentSessions(state.recentAgent).slice(0,16);
   const recentRows = recents.map((r) => {
     const linked = homeSessionTarget(r.sessionId);
     const ag = displayAgent(r);
@@ -223,7 +223,7 @@ function homeListsHTML() {
   const appsNote = state.homeAppsError ? '앱을 불러오지 못했습니다.' : !appRows ? '앱 목록에서 ★로 고정하세요.' : '';
 
   const failed = (s) => ['failed', 'interrupted'].includes(s.lastRun?.status);
-  const schedList = [...(state.homeSchedules || [])].sort((a, b) => Number(failed(b)) - Number(failed(a))).slice(0, 4);
+  const schedList = [...(state.homeSchedules || [])].sort((a, b) => Number(failed(b)) - Number(failed(a))).slice(0, 12);
   const schedRows = schedList.map((s) => {
     const active = s.state === 'active';
     const trig = s.trigger ? formatScheduleCadence(s.trigger) : '';

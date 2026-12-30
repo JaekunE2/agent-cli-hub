@@ -130,7 +130,6 @@
     ['#btnSideCollapse', 'shururu', (x,y) => { fx.scrollRollShut(x,y,38,23,{life:.32}); }],
     ['#btnSideReopen,#btnMenu', 'buon', (x,y) => { fx.windRibbon(x,y,{len:52,thick:4,life:.32}); }],
     ['#btnEventInbox', 'basha', (x,y) => { fx.splashCrown(x,y+5,{w:32,h:18,life:.42}); }],
-    ['#btnMultiMonitor', 'gogo', (x,y) => { fx.beamJet(x,y+12,{height:36,width:9,life:.34}); }],
     ['.srow-open', 'shubaba', (x,y) => { fx.afterimageDash(x-19,x+16,y,{w:15,h:8,r:4,life:.27}); }],
     ['.smart-chip,.slash-option', 'katakata', (x,y) => { fx.lines(x,y,{n:4,len:23,spread:11,life:.26}); }],
     ['.h-stat', 'pachin', (x,y) => { fx.wob(x,y,{r:9,life:.35}); }],

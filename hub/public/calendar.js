@@ -125,8 +125,8 @@ function calBlocks(items) {
   return blocks.map(({it,start,end,lane,group})=>{
     const name=it.time+(it.end?'–'+it.end:'')+' '+it.title;
     const width=100/group.count;
-    return `<button class="cw-block ${esc(CAL_KIND[it.kind].cls)}" data-cit="${esc(it.id)}" draggable="${it.kind==='event'}"
-      style="top:${start}px;height:${end-start}px;left:${width*lane}%;width:calc(${width}% - 2px)" title="${esc(name)}" aria-label="${esc(name)}">${esc(it.title)}<small>${esc(it.time)}</small></button>`;
+    return `<button class="cw-block ${esc(CAL_KIND[it.kind].cls)}" data-cit="${esc(it.id)}" data-overlap-count="${group.count}" draggable="${it.kind==='event'}"
+      style="top:${start}px;height:${end-start}px;left:${width*lane}%;width:calc(${width}% - 2px);--lane:${lane};--lanes:${group.count}" title="${esc(name)}" aria-label="${esc(name)}">${esc(it.title)}<small>${esc(it.time)}</small></button>`;
   }).join('');
 }
 
@@ -487,7 +487,11 @@ async function calClick(e) {
     if (a === 'gsync' || a === 'mssync') return calSyncAll(a==='gsync'?'google':'ms');
   }
   const c = e.target.closest('[data-cit]');
-  if (c) { const it = (window.__calItems || []).find((x) => x.id === c.dataset.cit); if (it) calDetail(it); return; }
+  if (c) {
+    const it = (window.__calItems || []).find((x) => x.id === c.dataset.cit);
+    if (it) calOpenItem(it);
+    return;
+  }
   const more = e.target.closest('.cmore');
   if (more) return calDayList(more.dataset.cday);
   const day = e.target.closest('.cday');
@@ -508,6 +512,13 @@ function calEntryWhen(it) {
   return it.endDate > it.date ? `<b>${esc(it.date.slice(5))} – ${esc(it.endDate.slice(5))}</b> ` : '';
 }
 
+function calOpenItem(it) {
+  if (!it) return;
+  if (it.kind === 'event') return calEventDialog(it);
+  if (it.kind === 'task') return calTaskEditDialog(it);
+  return calDetail(it);
+}
+
 function calDayList(ds) {
   const list = (window.__calItems || []).filter((x) => calContains(x,ds));
   const body = list.length
@@ -516,7 +527,7 @@ function calDayList(ds) {
   const d = openDrawer({ title: calDayLabel(ds), bodyHTML: body, width: 420, focus: true });
   d.addEventListener('click', (e) => {
     const c = e.target.closest('[data-cit]');
-    if (c) { d.close(); calDetail(list.find((x) => x.id === c.dataset.cit)); }
+    if (c) { d.close(); calOpenItem(list.find((x) => x.id === c.dataset.cit)); }
   });
 }
 
@@ -594,41 +605,82 @@ function calIntegrationsDrawer() {
 }
 
 function calEventDialog(ev) {
+  const isEdit = Boolean(ev.id);
   const body = `<form id="calEvForm" style="display:flex;flex-direction:column;gap:10px">
     <label>제목<br><input id="ceT" style="width:100%" value="${esc(ev.title || '')}" placeholder="예: 서버 설치" required></label>
     <label>날짜<input id="ceD" type="date" value="${esc(ev.date || todayStr())}" required></label>
     <label class="cal-allday"><input id="ceAll" type="checkbox" ${ev.time ? '' : 'checked'}> 종일</label>
-    ${CAL.data?.supportsEndDate ? `<label>종료일 (선택)<input id="ceUntil" type="date" value="${esc(ev.endDate || '')}"></label>` : ''}
+    ${CAL.data?.supportsEndDate ? `<label>종료일 (선택)<input id="ceUntil" type="date" value="${esc(ev.endDate || '')}" data-error="calEvErr"></label>` : ''}
     <div class="cal-times"><label>시작<input id="ceS" type="time" required value="${esc(ev.time || '')}"></label>
-      <label>끝 (선택)<input id="ceE" type="time" value="${esc(ev.end || '')}"></label></div>
-    <div class="err" data-cal-error role="alert" hidden></div>
+      <label>끝 (선택)<input id="ceE" type="time" value="${esc(ev.end || '')}" data-error="calEvErr"></label></div>
+    <div class="err" id="calEvErr" data-cal-error role="alert" hidden></div>
     <label>메모<br><textarea id="ceN" rows="3" style="width:100%">${esc(ev.note || '')}</textarea></label>
     <div class="empty" style="padding:0">마감이 있는 할 일은 “＋ 할 일”로 넣으면 todo.md에 들어가 다른 세션·위젯과 같이 관리됩니다.</div></form>`;
-  const d = openDrawer({ title: ev.id ? '일정 수정' : '새 일정', bodyHTML: body, footerHTML: '<button data-drw-close>취소</button><button class="primary" data-ok>저장</button>', width: 440 });
+  const foot = `${isEdit ? '<button type="button" class="danger ghost" data-del>삭제</button><span class="sp"></span>' : ''}<button type="button" data-drw-close>취소</button><button type="button" class="primary" data-ok>저장</button>`;
+  const d = openDrawer({ title: isEdit ? '일정 수정' : '새 일정', bodyHTML: body, footerHTML: foot, width: 440 });
   d.classList.add('drw-compact');
-  const form = $('#calEvForm', d), okBtn = $('[data-ok]', d);
-  const allDay = $('#ceAll', d), start = $('#ceS',d), finish = $('#ceE',d), error=$('[data-cal-error]',d);
-  const until = $('#ceUntil',d);
+  const form = $('#calEvForm', d), okBtn = $('[data-ok]', d), delBtn = $('[data-del]', d);
+  const dateInput = $('#ceD', d), allDay = $('#ceAll', d), start = $('#ceS', d), finish = $('#ceE', d), error = $('[data-cal-error]', d);
+  const until = $('#ceUntil', d);
+  function syncAriaError(el, msg) {
+    if (!el) return;
+    el.setCustomValidity(msg);
+    el.setAttribute('aria-invalid', msg ? 'true' : 'false');
+    if (msg) el.setAttribute('aria-describedby', 'calEvErr');
+    else el.removeAttribute('aria-describedby');
+  }
   function validate() {
     if (until) {
       until.disabled = until.parentElement.hidden = !allDay.checked;
-      until.min = $('#ceD',d).value;
+      until.min = dateInput.value;
     }
-    start.disabled=finish.disabled=allDay.checked;
-    $('.cal-times',d).hidden=allDay.checked;
-    const invalid=!allDay.checked && start.value && finish.value && finish.value<=start.value;
-    error.textContent=invalid ? '종료 시각은 시작 시각보다 늦어야 합니다' : '';
-    error.hidden=!invalid;
-    finish.setCustomValidity(error.textContent);
+    start.disabled = finish.disabled = allDay.checked;
+    $('.cal-times', d).hidden = allDay.checked;
+    const badDate = allDay.checked && until && until.value && dateInput.value && until.value < dateInput.value;
+    const badTime = !allDay.checked && start.value && finish.value && finish.value <= start.value;
+    const msg = badDate
+      ? '종료일은 시작일보다 빠를 수 없습니다.'
+      : badTime
+        ? '종료 시각은 시작 시각보다 늦어야 합니다.'
+        : '';
+    error.textContent = msg;
+    error.hidden = !msg;
+    syncAriaError(until, badDate ? msg : '');
+    syncAriaError(finish, badTime ? msg : '');
+    return { valid: !msg, firstInvalid: badDate ? until : badTime ? finish : null };
   }
-  form.addEventListener('input',validate);
+  form.addEventListener('input', validate);
+  form.addEventListener('change', validate);
   validate();
   $('#ceT', d).focus();
+  if (delBtn) {
+    delBtn.onclick = async () => {
+      if (delBtn.disabled || okBtn.disabled) return;
+      if (!await confirmHubMessage(`“${ev.title}” 일정을 삭제할까요?`)) return;
+      delBtn.disabled = okBtn.disabled = true;
+      try {
+        await api('/api/calendar/event/delete', { method: 'POST', requireOk: true, body: { id: ev.id } });
+        d.close();
+        await loadCalendar();
+        if (state.sel.kind === 'calendar') paintCalendar('삭제했습니다');
+        else toast('삭제했습니다');
+      } catch (er) {
+        toast(er.message, 6000, 'danger');
+      } finally {
+        if (d.isConnected) delBtn.disabled = okBtn.disabled = false;
+      }
+    };
+  }
   const submit = async () => {
     if (okBtn.disabled) return;
-    validate();
+    const check = validate();
+    if (!check.valid) {
+      check.firstInvalid?.focus();
+      form.reportValidity();
+      return;
+    }
     if (!form.reportValidity()) return;
-    const title = $('#ceT', d).value.trim(), date = $('#ceD', d).value;
+    const title = $('#ceT', d).value.trim(), date = dateInput.value;
     const time = allDay.checked ? null : start.value, end = allDay.checked ? null : finish.value || null;
     if (!title) { toast('일정 제목을 입력하세요', 3000, 'danger'); return $('#ceT', d).focus(); }
     okBtn.disabled = true;
@@ -637,7 +689,7 @@ function calEventDialog(ev) {
       const r = await api('/api/calendar/event', { method: 'POST', body: payload }).catch((er) => ({ error: er.message }));
       if (r.error) return toast(r.error, 6000, 'danger');
       d.close();
-      CAL.day=date; CAL.month=new Date(date.slice(0,7)+'-01T00:00:00');
+      CAL.day = date; CAL.month = new Date(date.slice(0, 7) + '-01T00:00:00');
       await loadCalendar();
       if (state.sel.kind === 'calendar') paintCalendar('저장했습니다');
       else toast('저장했습니다');
@@ -647,25 +699,31 @@ function calEventDialog(ev) {
   okBtn.onclick = submit;
 }
 
+function calBindTaskTags(form, tagField) {
+  const readTags = () => [...new Set(tagField.value.split(/[\s,，]+/).map(t => t.replace(/^#+/, '')).filter(Boolean))];
+  form.querySelectorAll('[data-tag]').forEach(b => {
+    b.onclick = () => {
+      const tags = readTags();
+      if (!tags.includes(b.dataset.tag)) tags.push(b.dataset.tag);
+      tagField.value = tags.join(', ') + ', ';
+      tagField.focus();
+    };
+  });
+  return readTags;
+}
+
 function calTaskDialog(date, { title = '', tags = '' } = {}) {
-  const recentTags = [...new Set([...(CAL.data?.items || [])].reverse().flatMap(x => x.tags || []))].slice(0,6);
+  const recentTags = [...new Set([...(CAL.data?.items || [])].reverse().flatMap(x => x.tags || []))].slice(0, 6);
   const body = `<form id="calTaskForm" style="display:flex;flex-direction:column;gap:10px">
     <label>할 일<br><input id="ctT" style="width:100%" value="${esc(title)}" placeholder="예: 서버 설치 전 랙 공간 확인" required></label>
     <label>마감<input id="ctD" type="date" value="${esc(date)}" required></label>
     <label>태그 (선택)<input id="ctG" value="${esc(tags)}" placeholder="쉼표 또는 공백으로 구분"></label>
-    ${recentTags.length ? `<div class="cal-tags">${recentTags.map(tag=>`<button type="button" class="btn-sm ghost" data-tag="${esc(tag)}">#${esc(tag)}</button>`).join('')}</div>` : ''}
+    ${recentTags.length ? `<div class="cal-tags">${recentTags.map(tag => `<button type="button" class="btn-sm ghost" data-tag="${esc(tag)}">#${esc(tag)}</button>`).join('')}</div>` : ''}
     <div class="empty" style="padding:0">할 일 목록(todo.md)에 마감일과 함께 추가됩니다.</div></form>`;
-  const d = openDrawer({ title: '할 일 추가', bodyHTML: body, footerHTML: '<button data-drw-close>취소</button><button class="primary" data-ok>추가</button>', width: 440 });
+  const d = openDrawer({ title: '할 일 추가', bodyHTML: body, footerHTML: '<button type="button" data-drw-close>취소</button><button type="button" class="primary" data-ok>추가</button>', width: 440 });
   d.classList.add('drw-compact');
   const form = $('#calTaskForm', d), okBtn = $('[data-ok]', d);
-  const tagField=$('#ctG',d);
-  const readTags=()=>[...new Set(tagField.value.split(/[\s,，]+/).map(t=>t.replace(/^#+/,'')).filter(Boolean))];
-  form.querySelectorAll('[data-tag]').forEach(b=>{b.onclick=()=>{
-    const tags=readTags();
-    if(!tags.includes(b.dataset.tag)) tags.push(b.dataset.tag);
-    tagField.value=tags.join(', ')+', ';
-    tagField.focus();
-  };});
+  const readTags = calBindTaskTags(form, $('#ctG', d));
   $('#ctT', d).focus();
   const submit = async () => {
     if (okBtn.disabled) return;
@@ -676,14 +734,94 @@ function calTaskDialog(date, { title = '', tags = '' } = {}) {
     try {
       const r = await api('/api/calendar/task/add', { method: 'POST', body: { title, date: $('#ctD', d).value, tags: readTags() } }).catch((er) => ({ error: er.message }));
       if (r.error) return toast(r.error, 6000, 'danger');
-      const due = $('#ctD',d).value;
+      const due = $('#ctD', d).value;
       d.close();
       await loadCalendar();
       if (state.sel.kind === 'calendar') {
-        CAL.day=due; CAL.month=new Date(due.slice(0,7)+'-01T00:00:00');
+        CAL.day = due; CAL.month = new Date(due.slice(0, 7) + '-01T00:00:00');
         paintCalendar('todo.md에 추가했습니다');
       } else toast('todo.md에 추가했습니다');
     } finally { if (d.isConnected) okBtn.disabled = false; }
+  };
+  form.onsubmit = (e) => { e.preventDefault(); submit(); };
+  okBtn.onclick = submit;
+}
+
+function calTaskEditDialog(it) {
+  const recentTags = [...new Set([...(CAL.data?.items || [])].reverse().flatMap(x => x.tags || []))].slice(0, 6);
+  const metaParts = [it.section || '', it.who ? '@' + it.who : '', it.date ? dDay(it.date) : ''].filter(Boolean);
+  const statusBadge = `<span class="badge ${it.done ? 'ok' : ''}">${it.done ? '☑ 완료됨' : '☐ 미완료'}</span>`;
+  const body = `<form id="calTaskForm" style="display:flex;flex-direction:column;gap:10px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">${statusBadge}${metaParts.length ? `<span class="empty" style="padding:0">${metaParts.map(esc).join(' · ')}</span>` : ''}</div>
+    <label>할 일<br><input id="ctT" style="width:100%" value="${esc(it.title || '')}" placeholder="할 일 내용" required></label>
+    <label>마감<input id="ctD" type="date" value="${esc(it.date || todayStr())}" required></label>
+    <label>태그 (선택)<input id="ctG" value="${esc((it.tags || []).join(', '))}" placeholder="쉼표 또는 공백으로 구분"></label>
+    ${recentTags.length ? `<div class="cal-tags">${recentTags.map(tag => `<button type="button" class="btn-sm ghost" data-tag="${esc(tag)}">#${esc(tag)}</button>`).join('')}</div>` : ''}
+    <div class="err" data-cal-error role="alert" hidden></div>
+    ${it.note ? `<div class="empty" style="padding:0;white-space:pre-wrap;line-height:1.5">${esc(it.note)}</div>` : ''}
+    <div class="empty" style="padding:0">todo.md의 항목을 직접 수정·완료·삭제합니다.</div></form>`;
+  const foot = `<button type="button" class="danger ghost" data-del>삭제</button><button type="button" data-done>${it.done ? '완료 취소' : '완료 처리'}</button><span class="sp"></span><button type="button" data-drw-close>취소</button><button type="button" class="primary" data-ok>저장</button>`;
+  const d = openDrawer({ title: '할 일 수정', bodyHTML: body, footerHTML: foot, width: 460 });
+  d.classList.add('drw-compact');
+  const form = $('#calTaskForm', d);
+  const okBtn = $('[data-ok]', d), doneBtn = $('[data-done]', d), delBtn = $('[data-del]', d);
+  const error = $('[data-cal-error]', d);
+  const readTags = calBindTaskTags(form, $('#ctG', d));
+  const setBusy = (v) => { okBtn.disabled = doneBtn.disabled = delBtn.disabled = v; };
+  const finish = async (due, msg) => {
+    d.close();
+    await loadCalendar();
+    if (state.sel.kind === 'calendar') {
+      if (due) { CAL.day = due; CAL.month = new Date(due.slice(0, 7) + '-01T00:00:00'); }
+      paintCalendar(msg);
+    } else toast(msg);
+  };
+  $('#ctT', d).focus();
+  doneBtn.onclick = async () => {
+    if (doneBtn.disabled) return;
+    setBusy(true);
+    try {
+      await api('/api/calendar/task', { method: 'POST', requireOk: true, body: { id: it.id, done: !it.done } });
+      await finish(it.date, it.done ? '완료 취소했습니다' : '완료 처리했습니다');
+    } catch (er) {
+      error.textContent = er.message;
+      error.hidden = false;
+      toast(er.message, 6000, 'danger');
+    } finally { if (d.isConnected) setBusy(false); }
+  };
+  delBtn.onclick = async () => {
+    if (delBtn.disabled) return;
+    if (!await confirmHubMessage(`“${it.title}” 할 일을 삭제할까요?`)) return;
+    setBusy(true);
+    try {
+      await api('/api/calendar/task', { method: 'POST', requireOk: true, body: { id: it.id, action: 'delete' } });
+      await finish(null, '삭제했습니다');
+    } catch (er) {
+      error.textContent = er.message;
+      error.hidden = false;
+      toast(er.message, 6000, 'danger');
+    } finally { if (d.isConnected) setBusy(false); }
+  };
+  const submit = async () => {
+    if (okBtn.disabled) return;
+    error.hidden = true;
+    error.textContent = '';
+    const title = $('#ctT', d).value.trim(), date = $('#ctD', d).value;
+    if (!title) {
+      error.textContent = '할 일 내용을 입력하세요.';
+      error.hidden = false;
+      return $('#ctT', d).focus();
+    }
+    if (!form.reportValidity()) return;
+    setBusy(true);
+    try {
+      await api('/api/calendar/task', { method: 'POST', requireOk: true, body: { id: it.id, action: 'edit', title, date, tags: readTags() } });
+      await finish(date, '저장했습니다');
+    } catch (er) {
+      error.textContent = er.message;
+      error.hidden = false;
+      toast(er.message, 6000, 'danger');
+    } finally { if (d.isConnected) setBusy(false); }
   };
   form.onsubmit = (e) => { e.preventDefault(); submit(); };
   okBtn.onclick = submit;

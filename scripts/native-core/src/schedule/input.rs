@@ -15,12 +15,23 @@ pub fn check(op:&str,v:&V)->Result<(),Error>{
         "update"=>"revision name trigger target prompt overlap misfire timeoutSec verification",
         "confirmEnded"=>"revision runId",
         "pause"|"resume"|"archive"=>"revision",
+        "hold"=>"revision held holdUntil",
         "runNow"=>"revision requestId retryRunId",
         _=>return Err(BAD)
     };
     if !fields(v,keys){return Err(BAD)}
     if v.get("activate").is_some_and(|x|!x.is_boolean()){
         return Err(("INVALID_INPUT","Activate must be true or false"))
+    }
+    if op=="hold"{
+        if !v["held"].is_boolean(){
+            return Err(("INVALID_INPUT","held must be true or false"))
+        }
+        if let Some(u)=v.get("holdUntil").filter(|x|!x.is_null()){
+            if !u.as_str().is_some_and(|s|chrono::DateTime::parse_from_rfc3339(s).is_ok()){
+                return Err(("INVALID_INPUT","holdUntil must be an RFC3339 timestamp"))
+            }
+        }
     }
     if keys.starts_with("revision")&&!matches!(v["revision"].as_u64(),Some(1..=9007199254740991)){
         return Err(("INVALID_REVISION","A positive revision is required"))
@@ -43,4 +54,21 @@ pub fn check(op:&str,v:&V)->Result<(),Error>{
 pub fn proxy(key:&str)->bool{
     matches!(key,"forwarded"|"x-forwarded-for"|"x-forwarded-host"|"x-forwarded-proto"|"x-real-ip"|
         "x-hub-relay-internal"|"tailscale-user-login")
+}
+
+#[cfg(test)]
+mod tests{
+    use super::check;
+    use serde_json::json;
+
+    #[test]
+    fn hold_input_validation(){
+        assert!(check("hold",&json!({"revision":1,"held":true,"holdUntil":"2026-12-31T00:00:00Z"})).is_ok());
+        assert!(check("hold",&json!({"revision":1,"held":true,"holdUntil":null})).is_ok());
+        assert!(check("hold",&json!({"revision":1,"held":false})).is_ok());
+        assert!(check("hold",&json!({"revision":1,"held":"yes"})).is_err());
+        assert!(check("hold",&json!({"revision":1,"held":true,"holdUntil":"not-a-date"})).is_err());
+        assert!(check("hold",&json!({"revision":1,"held":true,"extra":1})).is_err());
+        assert!(check("hold",&json!({"revision":0,"held":true})).is_err());
+    }
 }

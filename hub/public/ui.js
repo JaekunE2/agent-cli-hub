@@ -241,7 +241,7 @@
   }
   window.hubDigitIcon = name => digitIcons[name]?.replaceAll('/', '\n');
   const toolbarIcons = { btnMenu:'list', mBtnNew:'plus', btnSideNew:'plus', btnSideCollapse:'split',
-    btnMultiMonitor:'monitor', btnPhone:'phone', btnEventInbox:'bell', btnSideMore:'more' };
+    btnPhone:'phone', btnEventInbox:'bell', btnSideMore:'more' };
   for (const [id, name] of Object.entries(toolbarIcons)) {
     const el = document.getElementById(id);
     if (el) el.dataset.ascii = window.hubDigitIcon(name);
@@ -350,18 +350,11 @@
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', anchorEl.getAttribute('aria-label') || anchorEl.title || anchorEl.textContent.trim() || '더 보기');
     for (const it of clean) {
-      if (it.heading) {
-        const caption = document.createElement('div');
-        caption.className = 'mm-heading';
-        caption.textContent = it.heading;
-        menu.append(caption);
-        continue;
-      }
-      if (it.divider) {
-        const div = document.createElement('div');
-        div.className = 'mm-div';
-        div.setAttribute('role', 'separator');
-        menu.appendChild(div);
+      if (it.heading || it.divider) {
+        const el = document.createElement('div');
+        el.className = it.heading ? 'mm-heading' : 'mm-div';
+        if (it.heading) el.textContent = it.heading; else el.setAttribute('role', 'separator');
+        menu.append(el);
         continue;
       }
       const btn = document.createElement('button');
@@ -384,6 +377,7 @@
       menu.appendChild(btn);
     }
     document.body.appendChild(menu);
+    if (clean.some((it) => it.desc)) window.HUB_TOOLS_MENU?.enhance?.(menu, clean);
 
     const rect = anchorEl.getBoundingClientRect();
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
@@ -402,8 +396,11 @@
       const below = point.clientY + 16;
       top = below + mh <= bottom ? below : Math.max(y + 8, point.clientY - mh - 16);
     } else if (point && (point.clientX || point.clientY)) {
-      left = Math.max(8, Math.min(point.clientX, window.innerWidth - mw - 8));
-      top = Math.max(8, Math.min(point.clientY, window.innerHeight - mh - 8));
+      // Flip to the opposite side of the pointer instead of covering it at the bottom/right edges.
+      const flipX = point.clientX + mw > innerWidth - 8, flipY = point.clientY + mh > innerHeight - 8;
+      left = Math.max(8, Math.min(flipX ? point.clientX - mw : point.clientX, innerWidth - mw - 8));
+      top = Math.max(8, Math.min(flipY ? point.clientY - mh : point.clientY, innerHeight - mh - 8));
+      menu.style.transformOrigin = `${flipX ? 'right' : 'left'} ${flipY ? 'bottom' : 'top'}`;
     }
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
@@ -418,7 +415,7 @@
     };
     const onKey = (e) => {
       if (!menu.contains(e.target) && e.target !== anchorEl && !(point?.touch && e.key==='Escape')) return;
-      if (e.key === 'Escape') { e.preventDefault(); closeMoreMenu(); anchorEl.focus(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMoreMenu(); anchorEl.focus(); return; }
       if (e.key === 'Tab') { closeMoreMenu(); anchorEl.focus({ preventScroll: true }); return; }
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
         e.preventDefault();

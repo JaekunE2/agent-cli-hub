@@ -805,20 +805,14 @@ function serverRecoveryRows(info) {
     (r.readyAt ? row('API·터미널 복구',((r.readyAt-r.lostAt)/1000).toFixed(1)+' s') : '') : '') +
     (r.disconnectedAt ? row('터미널 연결 끊김',time(r.disconnectedAt)) : '')+
     (r.reattachedAt ? row('터미널 다시 연결',time(r.reattachedAt)) : '')+
-    row('실행 환경 · Hub / PTY',(r.runtime || r.node || '미확인')+' / '+(r.ptyRuntime || r.ptyNode || '미확인'))+
     (last ? row('최근 오류 · '+last.tag+' × '+last.count,time(last.at)) : '')+
     (hint ? row(last.code,hint) : '');
 }
 function paintServerStatusPopover(pop) {
-  const { hubOk, usageOk, usageOffline, usageLabel, usageNote, ptyOk, agyOk } = computeHubHealth();
+  const { hubOk, usageOk, usageOffline, usageLabel, usageNote, ptyOk } = computeHubHealth();
   const srv = state.services || {};
   const activeTerms = (state.terms || []).filter((t) => t.exited === null).length;
   const busyTerms = (state.terms || []).filter((t) => termStateOf(t) === 'busy').length;
-  const swapAccs = state.agySwapAccounts || [];
-  const activeSwap = swapAccs.find((a) => a.active);
-  const agySelectHTML = swapAccs.length > 1
-    ? `<select id="popAgySwap" class="btn-sm" aria-label="Antigravity 활성 계정 전환">${swapAccs.map((a) => `<option value="${esc(a.email)}" ${a.active ? 'selected' : ''}>${a.active ? '● ' : ''}${esc(a.name || a.email.replace(/@.*/, ''))}</option>`).join('')}</select>`
-    : (agyOk ? '<span class="badge ok">연결됨</span>' : '');
   const summary = !hubOk ? (state.hubAuthRequired ? '채팅 전송 중단 · 접속 인증이 필요합니다.' : '채팅 전송 중단 · 허브 PC에서 start.bat 또는 ccd up을 실행하세요.')
     : !ptyOk ? '터미널 입력 중단 · 자동 재연결 중입니다.'
     : !usageOk ? '사용량만 확인할 수 없습니다. 채팅은 이용 가능합니다.'
@@ -830,10 +824,6 @@ function paintServerStatusPopover(pop) {
     ${srv.verification?.warning ? `<div class="srv-row"><div><b>검증 이력 확인 필요</b><div class="srv-row-sub">${esc(srv.verification.warning)}</div></div></div>` : ''}
     ${hubOk && !usageOk ? `<div class="srv-row"><span class="srv-row-sub">${esc(usageNote)}</span>
       ${usageOffline && srv.usage?.hasLocalServer ? '<button type="button" class="primary btn-sm" id="btnStartUsageSrv">지금 켜기</button>' : `<span class="badge warn">${esc(usageLabel)}</span>`}</div>` : ''}
-    <div class="srv-row">
-      <div class="srv-row-l"><div><b>Antigravity 쿼터</b><div class="srv-row-sub">${esc(activeSwap?.email || state.agyQuota?.account || srv.agyQuota?.account || (state.agyRefreshing ? '조회 중…' : '대기 중'))}</div></div></div>
-      ${agySelectHTML}
-    </div>
     <div class="srv-detail">
       <div class="srv-detail-hd">연결 상세</div>
       <div class="srv-row">허브 서버 · ${esc(location.port || location.protocol)}<span class="${hubOk ? 'srv-ok' : 'srv-bad'}">${hubOk ? '정상' : '끊김'}</span></div>
@@ -847,7 +837,7 @@ function paintServerStatusPopover(pop) {
     <div class="srv-pop-foot">
       <button type="button" class="btn-sm" id="btnPopUsage">${ICO.chart} 사용량 보기</button>
     </div>`;
-  if (pop._markup === markup || (focus?.id === 'popAgySwap' && pop.querySelector('#popAgySwap'))) return;
+  if (pop._markup === markup) return;
   pop._markup = markup;
   pop.innerHTML = markup;
   if (focus?.id) pop.querySelector('#' + CSS.escape(focus.id))?.focus({ preventScroll: true });
@@ -868,15 +858,6 @@ function paintServerStatusPopover(pop) {
         toast(er.message, 5000, 'danger');
         if (startBtn.isConnected) { startBtn.disabled = false; startBtn.textContent = '지금 켜기'; }
       }
-    };
-  }
-  const popAgySel = pop.querySelector('#popAgySwap');
-  if (popAgySel) {
-    popAgySel.onclick = (e) => e.stopPropagation();
-    popAgySel.onchange = async () => {
-      popAgySel.disabled = true;
-      await switchAgyAccount(popAgySel.value);
-      if (pop.isConnected) paintServerStatusPopover(pop);
     };
   }
   pop.querySelector('#btnPopUsage').onclick = () => { pop.closePopover(); select({ kind: 'usage' }); };
@@ -1164,6 +1145,7 @@ function fireTermDoneNotice(t, nextState) {
   const id = String(t.id);
   const label = termLabel(t);
   const outcome = nextState === 'idle' && interruptedTerm(t);
+  try { window.dispatchEvent(new CustomEvent('hub:turn-done', { detail: { termId: id, key: 'term:' + id, sessionId: t.sessionId, nextState, interrupted: Boolean(outcome) } })); } catch {}
   if (nextState === 'idle' && !outcome && termCompletionSeen(t)) return;
   if (outcome) {
     state.justDoneTerms.delete(id);

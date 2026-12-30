@@ -19,7 +19,9 @@ pub async fn create(State(h):State<Hub>,req:Request)->Reply{
     write(h,None,"create",req).await
 }
 pub async fn change(State(h):State<Hub>,Path(id):Path<String>,req:Request)->Reply{
-    let op=if req.uri().path().ends_with("/resume"){"resume"}else{match req.method().as_str(){"PATCH"=>"update","DELETE"=>"archive",_=>"pause"}};
+    let op=if req.uri().path().ends_with("/resume"){"resume"}
+        else if req.uri().path().ends_with("/hold"){"hold"}
+        else{match req.method().as_str(){"PATCH"=>"update","DELETE"=>"archive",_=>"pause"}};
     write(h,Some(id),op,req).await
 }
 async fn write(h:Hub,id:Option<String>,op:&'static str,req:Request)->Reply{
@@ -57,7 +59,7 @@ fn commit(h:&Hub,id:Option<&str>,op:&str,body:&V,terms:&[V])->Result<Reply>{
         if !h.host.schedule_launch{return Err(BUSY)}
         target::runner(&item["target"])?;
     }
-    if changed&&op!="archive"&&op!="pause"{triggers::initialize(&mut data,&mut item,terms,h.port)?}
+    if changed&&!matches!(op,"archive"|"pause"|"hold"){triggers::initialize(&mut data,&mut item,terms,h.port)?}
     if changed{edit::save(h,&mut data,version,&item,op,now)?;manual::changed()}
     Ok((if id.is_none(){Status::CREATED}else{Status::OK},
         Json(json!({"item":view::item(&item,true),"seq":data["seq"]}))))

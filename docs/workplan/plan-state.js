@@ -6,7 +6,7 @@ window.WORKPLAN_STATE = {
     "branch": "dev_rust",
     "worktreePath": "D:\\Gitsource\\개인\\agent-cli-hub\\.hub-worktrees\\dev_rust",
     "sourcePrompt": "hub/data/project-prompts/22bdcb8672ed326a86d9a25620d948fd1613a84551f61000df5e99bc3e8b5f94.md",
-    "updatedAt": "2026-12-30T16:08:00+09:00",
+    "updatedAt": "2026-12-30T17:11:00+09:00",
     "totalItems": 66,
     "activeItems": 63,
     "deferredItems": 3,
@@ -1642,8 +1642,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "Goal 표시를 모든 테마에서 선명한 전용 컴팩트 바로 재설계하고 달성/중단/재개/편집 액션을 통합하며 Codex 선택지 위치 누락을 해결한다.",
       "rootCause": "Goal 표기가 테마 변수를 일부 누락하고 제어 동선이 분산되어 있으며, Codex goal 변경 시 선택지가 하단 외 영역에 출력된다.",
@@ -1669,7 +1669,20 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — chat-goal-ui.js(테마 호환 Goal 바+달성/중단/재개/변경 인라인 컨트롤+parseNonBottomPrompt), chat-progress.css, chat-ui.js 연결, ptyhost approval/detect.rs·startup.rs 비하단 Codex 모달 탐지",
+        "검증: ptyhost 33/33 PASS (detects_codex_modal_above_composer_and_footer 포함), check-native-history.cjs PASS, check-native-wave2-qa.cjs PASS (goalModalParsed choices=2)",
+        "미실행(R3): 실제 브라우저 4테마 Goal 바 인라인 중단/재개/편집 클릭 및 대비 4.5:1 스크린샷 확인 필요"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": false,
+        "2": true
+      },
+      "verState": {
+        "0": "",
+        "1": "pass"
+      }
     },
     {
       "id": 4,
@@ -1679,8 +1692,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "좌상단 상태 팝오버의 불필요한 AGY 쿼터·계정·Node 표기와 상단 바의 잘 안 보이는 실행중·에이전트 종류 텍스트를 제거한다.",
       "rootCause": "중복·저우선 정보들이 상단 바와 팝오버에 동시에 노출되어 가독성이 떨어진다.",
@@ -1706,7 +1719,19 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — app-core.js(#srvStatusPop AGY 쿼터·#popAgySwap·Node/runtime 행 제거), terminals-ui.js(.session-meta 중복 정리)",
+        "검증: check-native-wave2-qa.cjs PASS (serverPopoverSlim=true, mobileOverflow=0, pageErrors=0, Esc 닫기 정상), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true,
+        "2": true
+      },
+      "verState": {
+        "0": "pass",
+        "1": "pass"
+      }
     },
     {
       "id": 5,
@@ -1716,8 +1741,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "세션 ... 메뉴에서 계정 CLI 전환을 제거하고, 외부에 있던 현재 세션 공유 액션을 ... 메뉴 안으로 이동한다.",
       "rootCause": "자주 쓰지 않는 계정 전환이 메뉴 공간을 차지하고 세션 공유 버튼이 헤더에 흩어져 있다.",
@@ -1739,7 +1764,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — terminals-ui.js·chat-composer.js 외부 [data-session-share] 버튼·sessionAccountItem 제거 및 #btnTermMore/#btnRecMore 내부 '현재 세션 공유' 이동",
+        "검증: check-native-ui.cjs PASS, build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright ... 메뉴 클릭→공유 드로어 오픈/Esc 닫기 직접 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 6,
@@ -1749,8 +1784,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "설정 화면과 i18n(ko/en) 리소스의 부자연스러운 문구·오역·중복 표현을 자연스럽고 간결한 용어로 통일한다.",
       "rootCause": "기능 추가가 누적되며 동일 개념의 용어와 문장 톤이 섞였다.",
@@ -1775,7 +1810,19 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — hub/i18n/en.json 오역 39건 수정+누락 키 11건 추가(14,115키), workspace-trust-ui.js 문구 다듬기('만화적 표현'·'단축키로 열 셸' 유지)",
+        "검증: JSON.parse PASS, check-sources.js PASS",
+        "미실행(R3): Playwright ko/en 전환 후 설정 화면 전 섹션 육안/잘림 확인 필요"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": true
+      },
+      "verState": {
+        "0": "pass",
+        "1": ""
+      }
     },
     {
       "id": 7,
@@ -1854,8 +1901,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "홈에서 스케줄과 최근 대화 카드의 높이를 고정하고 최근 대화 노출 수를 늘려 내부 스크롤을 제공하며, 스크롤 불가 시 화면 스크롤로 자연 위임한다.",
       "rootCause": "콘텐츠 길이 변화로 홈 카드 높이가 출렁이고 최근 대화가 적게 보인다.",
@@ -1877,7 +1924,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — home-terms-ui.js(최근 대화 4→16, 스케줄 4→12), wave2-polish.css(#homeLists align-items:stretch, min/max 높이 고정, overscroll-behavior:auto)",
+        "검증: check-native-wave2-qa.cjs homeLists alignItems=stretch 확인, build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 빈 목록/50건 목록/모바일 내부 스크롤 연결 확인 필요"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 10,
@@ -1930,8 +1988,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P3",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "즐겨찾기 별 버튼 호버의 과한 색상 반전을 제거하고 부드러운 scale/opacity 트랜지션으로 바꾼다.",
       "rootCause": "배경/전경 반전 스타일이 시각적 피로를 준다.",
@@ -1951,7 +2009,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — styles.css(.srow/.m-row 반전 셀렉터에서 .fav 제거) 및 wave2-polish.css(부드러운 scale+tint 호버, prefers-reduced-motion 준수, .fav.on --star 유지)",
+        "검증: build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright .fav hover/active/reduced-motion 계산 스타일 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 12,
@@ -1995,8 +2063,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "중복되는 별도 터미널/채팅 전환 버튼을 제거한다.",
       "rootCause": "탭/뷰 구조와 기능이 겹치는 전환 버튼이 상단 공간을 차지한다.",
@@ -2017,7 +2085,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — chat-composer.js(.bar-face-btn 제거), terminals-ui.js([data-face-toggle] 핸들러 제거), mobile-layout.css 정리 (Alt+J 단축키 유지)",
+        "검증: check-native-ui.cjs PASS, build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 세션 화면 내 전환 버튼 부재 및 탭 이동 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 14,
@@ -2027,8 +2105,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "사이드 패널과 상단 바에 중복 배치된 상태·버튼·탐색 요소를 역할별로 일원화한다.",
       "rootCause": "기능 추가 시 양쪽에 진입점을 동시에 넣어 정보 중복이 발생했다.",
@@ -2051,7 +2129,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — chat-composer.js 중복 .bar-tab-seg(files/floorplan) 제거해 .pv-rail로 역할 일원화(.bar-dock-seg 유지)",
+        "검증: check-native-ui.cjs PASS, build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 1280px/390px 패널 탐색 및 Esc 복귀 시 드래프트 보존 확인 필요"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 15,
@@ -2125,8 +2214,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "좌상단 브랜드/아이콘 영역과 상단 헤더의 겹침 및 중복 정보 표기를 단일 헤더 레이아웃으로 정리한다.",
       "rootCause": "폭이 좁아지거나 패널이 접힐 때 좌상단 요소와 헤더 요소의 공간 할당이 겹친다.",
@@ -2147,7 +2236,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — wave2-polish.css 접힘 #btnSideReopen 여백(>=64px), 모바일 세션 헤더 #aiChatDock 숨김, .side-hd 밀집 해소",
+        "검증: check-native-wave2-qa.cjs mobileOverflow=0 (390px) 및 1280px 4테마 overflow=0",
+        "미실행(R3): 390px/768px/1280px/1440px 바운딩박스 비중첩 전수 검사 미실행"
+      ],
+      "checksDone": {
+        "0": true
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 18,
@@ -2279,8 +2378,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "전역 단축키 이중 발동 및 팝업 중복 오픈·닫기 충돌 버그를 전수 제거한다.",
       "rootCause": "모듈별 개별 keydown 리스너와 중복 등록 방지 부재로 동일 입력이 두 번 처리된다.",
@@ -2306,7 +2405,19 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — shortcuts.js 중앙 디스패처(defaultPrevented/isComposing/repeat/editable/xterm/overlay 가드, closeTopOverlay), app.js·hub-ops-ui.js·code-workspace-ui.js·usage-ui.js(Esc 최상위 1개 닫기) 통합, summary-pins/work-summary 테스트 Alt+Shift+I 갱신",
+        "검증: check-native-wave2-qa.cjs PASS (#btnShortcuts 모달 오픈/Esc 닫기), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 중첩 팝업 2단계+ Esc 순차 닫기 및 단축키 1회 발동 전수 테스트 미실행"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": true,
+        "2": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 22,
@@ -2316,8 +2427,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "단축키 기본 배정을 사용성 기준으로 재정리하고 설정에서 사용자가 직접 재지정·충돌 검사·초기화할 수 있게 한다.",
       "rootCause": "단축키 맵이 코드 곳곳에 하드코딩되어 사용자가 바꿀 수 없다.",
@@ -2341,7 +2452,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — shortcuts.js(중앙 레지스트리·키 캡처·충돌 경고·단일/전체 복원 모달), prefs.rs(shortcuts 화이트리스트·프로토타입 키 차단·null 초기화), index.html(#btnShortcuts 노출), app.js(ui-prefs 동기화)",
+        "검증: lib prefs::tests::shortcuts_whitelist_validation_and_clear PASS, check-native-wave2-qa.cjs PASS (uiPrefsShortcuts=ok, shortcutsModalOk=true), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 23,
@@ -2351,8 +2472,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "불필요한 멀티세션관제 화면 진입점·메뉴·중복 상태를 제거한다.",
       "rootCause": "실사용 가치가 낮은 메뉴가 네비게이션을 복잡하게 만든다.",
@@ -2375,7 +2496,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — #btnMultiMonitor·openMultiMonitor·PRESETS monitor·cmdk/fx/sakuga/ui.js/CSS 참조 제거 (compare-ui.js 의존 readComparisonLines/sendComparison 및 관제 세션 유지)",
+        "검증: check-native-wave2-qa.cjs PASS (multiMonitorRemoved=true, pageErrors=0), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": "pass",
+        "1": "pass"
+      }
     },
     {
       "id": 24,
@@ -2475,8 +2607,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-G",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "일정·할일 인라인 수정, 시작/종료 기간 지정(유효성 검사 포함), 시간 겹침 이벤트 컬럼 배치를 개선한다.",
       "rootCause": "편집 폼 동선이 번거롭고 기간 역전/겹침 시 렌더링이 겹친다.",
@@ -2498,7 +2630,16 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-G — calendar.js(일정/할일 직접 수정 드로어·명시적 한글 기간/시각 검증·겹침 블록 data-overlap-count/--lane/--lanes), todo.rs(action: edit/delete, @who·note 보존), wave2-polish.css",
+        "검증: hub-server todo::tests::toggle_edit_and_delete_tasks PASS, check-native-wave2-qa.cjs PASS (calendarTaskCrud=ok), check-native-calendar-sync.cjs PASS, hub/tests/calendar-browser.cjs PASS (320/360/390/768/1366 + week/list/spanning/drag)"
+      ],
+      "checksDone": {
+        "0": true
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 27,
@@ -2508,8 +2649,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-G",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "스케줄 목록·생성·수정·실행 이력·일시정지/재개/즉시실행 동선을 한눈에 관리할 수 있게 단순화한다.",
       "rootCause": "정보 밀도가 불균형하고 자주 쓰는 제어 버튼 접근이 불편하다.",
@@ -2535,7 +2676,19 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-G + OMH-12(J3) — schedule-trigger.js(5종 크론 블루프린트+상시 다음 실행 미리보기), schedule-form.js(블루프린트 스트립+활성 편집 일시정지 안내), schedules-ui.js(Hold 토글/배지/필터), schedule-history.js(상태 필터+HELD 상세), 백엔드 input/edit/save/manual/due/scan/routes/view/hint 구현",
+        "검증: lib 6/6 PASS (hold_input_validation, held_hint_is_exposed, collect_skips_held_and_runs_after_expiry), check-native-wave2-qa.cjs PASS (scheduleHold held=true/released=true/state 보존)",
+        "미실행(R3): Playwright 스케줄 화면 생성→미리보기→Hold→이력 필터 QA 미실행 (check-native-schedules.cjs는 퇴역 JS 픽스처로 pre_existing 실패)"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": false
+      },
+      "verState": {
+        "0": "",
+        "1": ""
+      }
     },
     {
       "id": 28,
@@ -2821,8 +2974,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "실행설정 바의 텍스트/셀렉트 겹침과 줄바꿈을 없애고, 추론 강도 한글 부연 제거 및 실행설정 버튼 토글로 취소 버튼을 1칸 줄인다.",
       "rootCause": "고정 폭 부족과 긴 한글 라벨(\"높음/매우 높음\" 등)로 셀렉트와 텍스트가 겹치고 행이 넘어간다.",
@@ -2844,7 +2997,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — project-plan-form.js·chat-composer.js·projects/options/models/entry.rs 추론 강도 한글 부연 제거(low/medium/high/xhigh), [data-chat-cancel] 제거 및 토글/Esc 통합, wave2-polish.css .chat-me-bar 1줄 정렬·.chat-me-fast·빈 액션바 숨김",
+        "검증: check-native-wave2-qa.cjs PASS (effortLabelsClean=true), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 1280px/768px/390px 실행설정 바 겹침 0 및 토글/Esc 닫기 직접 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 36,
@@ -2854,8 +3017,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "과도하게 늘어난 대화도구를 정리하고 채팅 미니맵을 제거하며, 기능별 그룹화와 호버 시 우측 설명을 제공한다.",
       "rootCause": "도구들이 평면 나열되어 탐색이 어렵고 쓰지 않는 항목이 섞여 있다.",
@@ -2879,7 +3042,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — chat-navigation.js(채팅 미니맵·openChatMap 제거, 프로젝트 상황과 영향 유지), chat-tools-menu.js(4카테고리 그룹화+1줄 한국어 desc+우측/인라인 .mm-desc-pane), ui.js(enhance 연결), chat-composer.js",
+        "검증: check-native-wave2-qa.cjs PASS (toolsMenuOk headings=4, hasMinimap=false, hasDesc=true), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 37,
@@ -2932,8 +3105,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "세션 및 세션그룹 우클릭 메뉴를 빈도·위험도 순으로 재정렬하고 키보드/화면 가장자리 자동 반전을 적용한다.",
       "rootCause": "항목 순서와 문구가 불규칙하고 화면 하단에서 메뉴가 잘린다.",
@@ -2955,7 +3128,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — sidebar-ui.js(세션/그룹 컨텍스트 메뉴 빈도·위험도 구분선 정렬, 공유/종료/삭제 추가, delta -7), ui.js(뷰포트 하단/우측 자동 flip + transformOrigin)",
+        "검증: check-code-health.cjs PASS (sidebar-ui.js 2809/2816), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 최하단 세션 우클릭 플립 및 방향키/Esc 탐색 확인 필요"
+      ],
+      "checksDone": {
+        "0": false,
+        "1": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 39,
@@ -3058,8 +3242,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "스위치 형태는 유지하면서 의미를 바로 알 수 없는 SMART 라벨을 직관적 이름과 툴팁으로 교체한다.",
       "rootCause": "\"SMART\"라는 영문 약어만으로 진행 보고 기능을 유추하기 어렵다.",
@@ -3080,7 +3264,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — chat-progress-ui.js·smart-actions.js·sakuga-preview.js·app.js·interactive-ux.js·en.json 표시 라벨 'SMART' → '진행 보고'(EN 'Progress'), .smart-switch/와이어 태그 유지, ON/OFF 동일 폭·1줄 툴팁 적용",
+        "검증: build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 실제 세션 .smart-switch 라벨·툴팁·영문 전환·폭 불변 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 42,
@@ -3424,8 +3618,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-G",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "음성 명령 인식 완료 시 자동 전송(Enter)하고, 모든 작업 종료 후 사용자가 다른 세션으로 이동하지 않았으면 음성 대기 모드로 복귀한다.",
       "rootCause": "음성 입력이 텍스트 채우기까지만 끝나고 완료 후 복귀 상태 머신이 없다.",
@@ -3446,7 +3640,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-G — voice-mode.js(mountChatVoiceMode, ach-voice-prefs autoSend/autoReturn, hub:turn-done+onBusyChange 복귀, 세션 전환 시 즉시 취소), chat-composer.js(-123줄 추출), app-core.js(hub:turn-done 발행), app.js(select 취소)",
+        "검증: voice-mode.js Node 모의 SR 스모크 PASS (abort 부재 가드·자동 전송·동일 세션 유지·NotAllowedError 배너·세션 전환 취소), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 모의 음성 이벤트 통합 상태 머신 E2E 미실행"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 51,
@@ -3590,8 +3794,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "모양이 같은 버튼들이 화면마다 다른 hover/active/transition을 가지는 불일치를 공용 토큰으로 통일한다.",
       "rootCause": "기능별로 작성된 CSS 규칙이 기본 버튼 토큰을 덮어쓴다.",
@@ -3611,7 +3815,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — wave2-polish.css 통일 버튼 토큰(--btn-dur/--btn-ease/--btn-press) 및 :focus-visible/prefers-reduced-motion 적용",
+        "검증: check-native-wave2-qa.cjs PASS (wave2-polish.css 번들 로드 확인)",
+        "미실행(R3): Playwright 버튼 변형별 계산 스타일(transition/focus) 일관성 직접 검사 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 55,
@@ -3661,8 +3875,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F2",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "테마 전환 시 하드코딩된 색상이나 미정의 변수로 깨져 보이는 영역을 전수 수정한다.",
       "rootCause": "일부 컴포넌트에 #hex/고정 rgba 값이 남아 있어 다크/특수 테마에서 대비가 무너진다.",
@@ -3685,7 +3899,16 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F2 — wave2-polish.css·styles.css·components.css 13건 테마 대비/미정의 토큰 버그 수정(dark --diag-ink-strong, --calendar-color 오타, projects --kind-*, .sw i::after, .pill.bad, --acc/--bg2, .termhint, mark, .ck-*)",
+        "검증: check-native-wave2-qa.cjs PASS (light/dark/black/matrix 4테마 overflow=0 및 토큰 계산값 확인), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0"
+      ],
+      "checksDone": {
+        "0": true
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 57,
@@ -3728,8 +3951,8 @@ window.WORKPLAN_STATE = {
       "wave": "W2",
       "track": "Track-F1",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "세션 ... 메뉴 항목 라벨이 두 줄로 꺾이는 현상을 수정한다.",
       "rootCause": "메뉴 컨테이너 min-width가 부족하고 white-space: nowrap이 누락되어 있다.",
@@ -3750,7 +3973,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-F1 — wave2-polish.css .more-menu/.mm-item nowrap+ellipsis+폭 상한, terminals-ui.js·chat-composer.js 긴 라벨 축약('이 시점에서 분기', '폴더 열기', '명령창 열기 (cmd)')",
+        "검증: check-native-wave2-qa.cjs PASS (wave2-polish.css 번들 로드 확인), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "미실행(R3): Playwright 1280px/390px ... 메뉴 항목 단일 줄 높이 직접 측정 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 59,

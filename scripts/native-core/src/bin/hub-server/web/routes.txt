@@ -16,11 +16,13 @@ candidate-suggestion.js
 candidate-targets.js
 chat-answer.js
 chat-composer.js
+chat-goal-ui.js
 chat-navigation.js
 chat-progress-ui.js
 chat-progress-view.js
 chat-progress.css
 chat-queue-ui.js
+chat-tools-menu.js
 chat-ui.js
 chat-work-card.js
 chat-work-data.js
@@ -121,6 +123,7 @@ shared-editor.js
 shared-library.js
 shared-reader.js
 shared-synthesis.js
+shortcuts.js
 sidebar-ui.js
 slash-actions.js
 slash-commands.js
@@ -146,6 +149,8 @@ ui.js
 usage-ui.js
 vault-fields.js
 vault.js
+voice-mode.js
+wave2-polish.css
 wiki-archive.js
 wiki-draft.js
 wiki-editor.js

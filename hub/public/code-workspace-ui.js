@@ -1251,12 +1251,7 @@
     return ctl;
   }
 
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
-      e.preventDefault();
-      openCodeWorkspace({ mode: 'search' });
-    }
-  });
+  window.HUB_SHORTCUTS?.register?.('codeSearch', () => openCodeWorkspace({ mode: 'search' }));
 
   window.HUB_CODE = { open: openCodeWorkspace, mount: mountCodeWorkspace, activeWorkspaceCwd, gitFolderFor:term=>gitFolders.get(term.id+':'+term.startedAt) };
 })();

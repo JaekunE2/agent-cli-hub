@@ -8,6 +8,16 @@ pub const CAUSES:[(&str,&str,&str);6]=[
     ("port","포트가 이미 사용 중입니다. 앱의 포트 설정을 확인하세요.","포트 사용 중"),
 ];
 pub fn public(v:&V)->Option<&'static str>{
+    if v["reason"]=="HELD"{return Some("일시 보류 중")}
     if v["reason"]!="APP_FAILED"||text(&v["targetSnapshot"]["appId"]).is_empty(){return None}
     CAUSES.iter().find(|(_,msg,_)|*msg==v["errorSummary"]).map(|x|x.2)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn held_hint_is_exposed(){
+        assert_eq!(public(&json!({"reason":"HELD"})),Some("일시 보류 중"));
+    }
 }

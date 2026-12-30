@@ -38,6 +38,7 @@ function viewSchedules() {
       if (filterState === 'failed' && !scheduleNeedsCheck(it.lastRun)) return false;
       if (filterState === 'active' && it.state !== 'active') return false;
       if (filterState === 'paused' && it.state === 'active') return false;
+      if (filterState === 'held' && !it.held) return false;
       if (filterQuery) {
         const app = apps.find(app => app.id === it.target?.appId);
         const hay = `${it.name} ${it.target?.cwd || ''} ${it.target?.sessionLabel || ''} ${it.target?.cli || ''} ${app?.name || ''}`.toLowerCase();
@@ -47,11 +48,13 @@ function viewSchedules() {
     });
     const filter = (value, title, count) => `<button type="button" data-sch-filt="${value}" aria-pressed="${filterState === value}" class="${filterState === value ? 'on' : ''}">${title} <span class="seg-cnt">${count}</span></button>`;
     const activeCount = items.filter(x => x.state === 'active').length;
+    const heldCount = items.filter(x => x.held).length;
     const toolbar = items.length ? `<div class="schedule-toolbar">
       <div class="seg" role="group" aria-label="스케줄 상태 필터">
         ${filter('all', '전체', items.length)}
         ${filter('active', '활성', activeCount)}
         ${filter('paused', '일시정지', items.length - activeCount)}
+        ${filter('held', '보류 중', heldCount)}
         ${items.some(s=>scheduleNeedsCheck(s.lastRun)) ? filter('failed','확인',items.filter(s=>scheduleNeedsCheck(s.lastRun)).length) : ''}
       </div>
       <input type="search" class="btn-sm" data-sch-search placeholder="스케줄 이름 · 경로 검색…" value="${esc(filterQuery)}" aria-label="스케줄 검색">
@@ -147,6 +150,11 @@ function viewSchedules() {
     if (event.target.closest('[data-schedule-create-inline]')) {
       return edit(null, { name:'아침 점검', trigger:{ kind:'cron', expression:'0 9 * * *' } });
     }
+    const blueprintBtn = event.target.closest('[data-schedule-blueprint]');
+    if (blueprintBtn && Array.isArray(SCHEDULE_BLUEPRINTS)) {
+      const bp = SCHEDULE_BLUEPRINTS.find(x => x.id === blueprintBtn.dataset.scheduleBlueprint);
+      if (bp) return edit(null, { name: bp.name, prompt: bp.prompt, trigger: { kind: 'cron', expression: bp.expression } });
+    }
     const button = event.target.closest('[data-schedule-action]');
     const item = items.find(row => row.id === button?.dataset.id);
     if (!item) return;
@@ -187,6 +195,10 @@ function viewSchedules() {
     create.disabled = true;
     render();
     const body = { revision: item.revision };
+    if (action === 'hold') {
+      body.held = !item.held;
+      body.holdUntil = null;
+    }
     if (action === 'run') {
       if (!runKeys.has(item.id)) runKeys.set(item.id, crypto.randomUUID());
       body.requestId = runKeys.get(item.id);
@@ -195,6 +207,7 @@ function viewSchedules() {
     try {
       await scheduleRequest(schedulePath(item.id) + '/' + action, { method: 'POST', body });
       runKeys.delete(item.id);
+      if (action === 'hold') toast(body.held ? '전달을 일시 보류했습니다.' : '보류를 해제했습니다.');
       await refresh();
     } catch (cause) {
       if (cause.code && cause.code !== 'SCHEDULE_UNAVAILABLE') runKeys.delete(item.id);
@@ -295,10 +308,16 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
     .sort((a,b)=> Date.parse(a.nextRunAt)-Date.parse(b.nextRunAt))[0];
   if (!items.length) {
     if (hasAny) return '<div class="h-empty-card"><b>조건에 맞는 스케줄이 없습니다</b><span class="ums">필터나 검색어를 변경해 보세요.</span></div>';
+    const canCreate = local && (capabilities.length || apps.length);
+    const blueprintChips = canCreate && Array.isArray(SCHEDULE_BLUEPRINTS)
+      ? `<div class="sch-blueprints sch-blueprints-empty" role="group" aria-label="빠른 스케줄 템플릿">
+          ${SCHEDULE_BLUEPRINTS.map(bp => `<button type="button" class="sch-blueprint-chip" data-schedule-blueprint="${esc(bp.id)}" title="${esc(bp.expression)}">${esc(bp.name)} <small>${esc(bp.cadence)}</small></button>`).join('')}
+        </div>` : '';
     return `<div class="h-empty-card">
       <b>등록된 스케줄이 없습니다</b>
       <span class="ums">예시로 이름과 주기를 채운 뒤 실행 대상과 작업 지시를 확인하고 저장하세요.</span>
-      ${local && (capabilities.length || apps.length) ? '<button type="button" data-schedule-create-inline>예시 · 매일 오전 9시 점검</button>' : ''}
+      ${canCreate ? '<button type="button" data-schedule-create-inline>예시 · 매일 오전 9시 점검</button>' : ''}
+      ${blueprintChips}
     </div>`;
   }
   return `<ul class="schedule-list">${scheduleGroups(items, item => {
@@ -326,12 +345,16 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
     const editable=local && typeof item.prompt==='string';
     const history=button('history',issue && item.lastRun?.retryable?'실패 확인 · 재시도':'실행 이력',false,issue?'sch-check':'');
     const toggle=editable ? button(active?'pause':'resume',active?'일시정지':'재개',Boolean(busy)||(!active&&!runner),'',!active?noRunnerTip:'') : '';
-    return `<li class="schedule-card${issue?' sch-failed':''}">
+    const held = Boolean(item.held);
+    const holdBtn = editable ? `<button type="button" class="${held ? 'sch-hold-active' : 'ghost'}" data-schedule-action="hold" data-id="${esc(item.id)}" aria-pressed="${held ? 'true' : 'false'}" ${busy ? 'disabled' : ''} title="${held ? '일시 보류 해제 (다음 예약부터 실행)' : '전달 일시 보류 (예약 유지, 실행 건너뜀)'}">${held ? '보류 해제' : '보류'}</button>` : '';
+    const holdBadge = held ? `<span class="schedule-hold-badge" data-schedule-held="true" role="status">⏸ 보류 중${item.holdUntil ? ` · ${esc(scheduleDate(item.holdUntil, item.trigger.timeZone))}` : ''}</span>` : '';
+    return `<li class="schedule-card${issue?' sch-failed':''}${held?' sch-held':''}">
       <div class="schedule-row"><h3>${esc(item.name)}</h3>
-        <span class="schedule-badge ${active ? 'ok' : 'warn'}">예약 <span>${active ? '활성' : '일시정지됨'}</span></span></div>
+        <span class="schedule-badge ${active ? 'ok' : 'warn'}">예약 <span>${active ? '활성' : '일시정지됨'}</span></span>${holdBadge}</div>
       <p class="schedule-target" title="${esc(item.target.cwd || target)}">${esc(summary)}</p>
       ${item.eventError ? `<p role="alert">${esc(item.eventError)}</p>` : ''}
       ${issue?`<p class="sch-issue">${esc(issue)}</p>`:''}
+      ${held ? '<p class="schedule-action-note">⏸ 전달 일시 보류 중 · 예약 상태는 유지되며 실행 시 건너뜁니다.</p>' : ''}
       ${!active && local ? '<p class="schedule-action-note">자동 실행 중지 · 한 번 실행해도 정지 상태가 유지됩니다.</p>' : ''}
       <dl><div><dt>${soonest === item && items.length > 1 ? '가장 가까운 예약' : '다음 실행'}</dt><dd>${active && item.nextRunAt
         ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt,item.trigger.timeZone))}</time> <span class="schedule-countdown"></span>` : active && item.trigger.kind === 'event' ? '이벤트 대기' : '—'}</dd></div>
@@ -339,7 +362,7 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
       ${item.lastRun?.recheckAt?`<p class="schedule-target">재확인 · ${esc(scheduleDate(item.lastRun.recheckAt))}</p>`:''}
       ${local && !runner ? `<p class="schedule-action-note">${esc(noRunnerTip)}</p>` : ''}
       <div class="schedule-row schedule-actions">
-        ${history}${toggle}
+        ${history}${toggle}${holdBtn}
         ${editable ? button('run','한 번 실행',Boolean(busy)||!runner,'',noRunnerTip)+button('edit','편집',Boolean(busy)) : ''}
         ${liveTermLink}
         ${editable && app ? button('follow','후속 단계 추가',Boolean(busy),'ghost') : ''}

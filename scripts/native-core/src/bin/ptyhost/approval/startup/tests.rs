@@ -17,4 +17,7 @@ fn startup_menu_excludes_permission_login_and_stale_prompts(){
     assert_eq!(assess(&rows("Sign in with ChatGPT\nPress Enter to continue")).2,"login");
     assert_eq!(assess(&rows("This conversation is open in another app\nClose it there and press R to continue here")).2,"conversation-lock");
     assert_eq!(assess(&rows("Sign in with ChatGPT\n›")).0,"");
+    let codex_goal="Replace goal?\n› 1. Replace goal\n  2. Keep current goal\nenter select · esc back\n›\n? for shortcuts · gpt-5.4 · 80% left";
+    assert_eq!(assess(&rows(codex_goal)),("selection",false,""));
+    assert!(keys(&rows(codex_goal)).is_none());
 }

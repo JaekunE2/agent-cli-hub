@@ -95,7 +95,8 @@ window.smartActions=async function(row,turn,section,planned=[],recent=[],term) {
   const files=turn?.files||[],checks=turn?.checks?.length?turn.checks:row.activity?.checks||[],runs=turn?.runs||[];
   const group=(name,body)=>'<details '+(section===name?'open':'')+'>'+body+'</details>';
   const text=s=>esc(String(s||''));
-  const host=openDrawer({title:'SMART · 작업 상세',width:640,focus:true,footerHTML:'<div class="row" data-tools style="flex-wrap:wrap;max-height:28dvh;overflow:auto;gap:var(--sp-1)"></div>',bodyHTML:
+  const drawerTitle = document.documentElement.lang === 'en' ? 'Progress · Task details' : '진행 보고 · 작업 상세';
+  const host=openDrawer({title:drawerTitle,width:640,focus:true,footerHTML:'<div class="row" data-tools style="flex-wrap:wrap;max-height:28dvh;overflow:auto;gap:var(--sp-1)"></div>',bodyHTML:
     '<section data-smart-report style="overflow-wrap:anywhere;line-height:1.65">'+
     '<strong data-summary>'+text(smartSummary(row,turn,planned))+'</strong>'+
     '<div role="status" data-health>연결 상태 확인 중…</div><div data-project-context></div><div data-reviews></div><div data-impact></div>'+

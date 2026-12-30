@@ -1,14 +1,16 @@
 use super::*;
 pub fn save(h:&Hub,data:&mut V,version:String,item:&V,op:&str,now:i64)->Result<()>{
     let mut ids=vec![];
-    let reason=match op{"archive"=>"ARCHIVED","pause"=>"PAUSED",_=>"SCHEDULE_CHANGED"};
-    for r in data["runs"].as_array_mut().ok_or(BUSY)?{
-        if r["scheduleId"]!=item["id"]||r["status"]!="queued"{continue}
-        r["status"]=json!("cancelled");
-        r["reason"]=json!(reason);
-        r["finishedAt"]=json!(iso(now).map_err(|_|BUSY)?);
-        r.as_object_mut().ok_or(BUSY)?.remove("cancelRequestedAt");
-        ids.push(r["id"].clone());
+    let reason=match op{"archive"=>"ARCHIVED","pause"=>"PAUSED","hold" if item["held"]==true=>"HELD",_=>"SCHEDULE_CHANGED"};
+    if !(op=="hold"&&item["held"]!=true){
+        for r in data["runs"].as_array_mut().ok_or(BUSY)?{
+            if r["scheduleId"]!=item["id"]||r["status"]!="queued"{continue}
+            r["status"]=json!("cancelled");
+            r["reason"]=json!(reason);
+            r["finishedAt"]=json!(iso(now).map_err(|_|BUSY)?);
+            r.as_object_mut().ok_or(BUSY)?.remove("cancelRequestedAt");
+            ids.push(r["id"].clone());
+        }
     }
     persist(h,data,version,item,ids)
 }

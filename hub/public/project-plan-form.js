@@ -43,12 +43,12 @@ const FALLBACK_CLI_OPTIONS = {
     ],
     efforts: [
       { id: '', label: 'CLI 기본값' },
-      { id: 'low', label: '낮음 (low)' },
-      { id: 'medium', label: '보통 (medium)' },
-      { id: 'high', label: '높음 (high)' },
-      { id: 'xhigh', label: '매우 높음 (xhigh)' },
-      { id: 'max', label: '최대 (max)' },
-      { id: 'ultra', label: '울트라 (ultra)' },
+      { id: 'low', label: 'low' },
+      { id: 'medium', label: 'medium' },
+      { id: 'high', label: 'high' },
+      { id: 'xhigh', label: 'xhigh' },
+      { id: 'max', label: 'max' },
+      { id: 'ultra', label: 'ultra' },
     ],
   },
   claude: {
@@ -64,11 +64,11 @@ const FALLBACK_CLI_OPTIONS = {
     ],
     efforts: [
       { id: '', label: 'CLI 기본값' },
-      { id: 'low', label: '낮음 (low)' },
-      { id: 'medium', label: '보통 (medium)' },
-      { id: 'high', label: '높음 (high)' },
-      { id: 'xhigh', label: '매우 높음 (xhigh)' },
-      { id: 'max', label: '최대 (max)' },
+      { id: 'low', label: 'low' },
+      { id: 'medium', label: 'medium' },
+      { id: 'high', label: 'high' },
+      { id: 'xhigh', label: 'xhigh' },
+      { id: 'max', label: 'max' },
     ],
   },
   agy: {
@@ -107,11 +107,11 @@ const FALLBACK_CLI_OPTIONS = {
     ],
     efforts: [
       { id: '', label: 'CLI 기본값' },
-      { id: 'low', label: '낮음 (low)' },
-      { id: 'medium', label: '보통 (medium)' },
-      { id: 'high', label: '높음 (high)' },
-      { id: 'xhigh', label: '매우 높음 (xhigh)' },
-      { id: 'max', label: '최대 (max)' },
+      { id: 'low', label: 'low' },
+      { id: 'medium', label: 'medium' },
+      { id: 'high', label: 'high' },
+      { id: 'xhigh', label: 'xhigh' },
+      { id: 'max', label: 'max' },
     ],
   },
   cursor: {
@@ -122,14 +122,14 @@ const FALLBACK_CLI_OPTIONS = {
 
 const EFFORT_LABELS = {
   '': 'CLI 기본값',
-  minimal: '최소 (minimal)',
-  low: '낮음 (low)',
-  medium: '보통 (medium)',
-  high: '높음 (high)',
-  xhigh: '매우 높음 (xhigh)',
-  max: '최대 (max)',
-  ultra: '울트라 (ultra)',
-  persistent: '지속 (persistent)',
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+  ultra: 'ultra',
+  persistent: 'persistent',
 };
 
 function fmtCtxTokens(n) {
@@ -401,7 +401,7 @@ function createCliModelEffortController({
       const perModel = Array.isArray(meta?.efforts) && meta.efforts.length
         ? [{ id: '', label: effInheritLabel }, ...meta.efforts.filter((id) => id && EFFORT_LABELS[id]).map((id) => ({ id, label: EFFORT_LABELS[id] }))]
         : (cfg.efforts || [{ id: '', label: effInheritLabel }]);
-      const eOpts = perModel.map((e, i) => [e.id, i === 0 ? effInheritLabel : e.label]);
+      const eOpts = perModel.map((e, i) => [e.id, i === 0 ? effInheritLabel : (EFFORT_LABELS[e.id] || e.label)]);
       syncOptions(effortSel, eOpts);
       const we = String(wantEffort ?? '');
       effortSel.value = eOpts.some(([id]) => id === we) ? we : '';

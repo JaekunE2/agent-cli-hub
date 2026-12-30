@@ -96,7 +96,7 @@
     --badge-agy-bg: rgba(59, 130, 246, 0.16); --badge-agy-fg: #93c5fd; --badge-agy-bd: rgba(96, 165, 250, 0.28);
     --badge-codex: #10a37f; --badge-ms365: #7b83eb; --badge-gcal: #5b9cf0;
     --diag-paper: #12161f; --diag-paper-2: #1a1f2b; --diag-node: #181d28;
-    --diag-ink: #f1f3f7; --diag-ink-strong: #111111; --diag-muted: #b6bfce; --diag-soft: #94a0b4;
+    --diag-ink: #f1f3f7; --diag-ink-strong: #f8fafc; --diag-muted: #b6bfce; --diag-soft: #94a0b4;
     --diag-rule: rgba(241, 243, 247, 0.11); --diag-rule-solid: rgba(182, 191, 206, 0.26);
     --diag-accent: #f08a59; --diag-accent-tint: rgba(240, 138, 89, 0.11); --diag-link: #77a4e6;
     --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
@@ -118,7 +118,7 @@
   --badge-agy-bg: rgba(59, 130, 246, 0.16); --badge-agy-fg: #93c5fd; --badge-agy-bd: rgba(96, 165, 250, 0.28);
   --badge-codex: #10a37f; --badge-ms365: #7b83eb; --badge-gcal: #5b9cf0;
   --diag-paper: #12161f; --diag-paper-2: #1a1f2b; --diag-node: #181d28;
-  --diag-ink: #f1f3f7; --diag-ink-strong: #111111; --diag-muted: #b6bfce; --diag-soft: #94a0b4;
+  --diag-ink: #f1f3f7; --diag-ink-strong: #f8fafc; --diag-muted: #b6bfce; --diag-soft: #94a0b4;
   --diag-rule: rgba(241, 243, 247, 0.11); --diag-rule-solid: rgba(182, 191, 206, 0.26);
   --diag-accent: #f08a59; --diag-accent-tint: rgba(240, 138, 89, 0.11); --diag-link: #77a4e6;
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
@@ -2769,7 +2769,7 @@ svg:is([data-hub-icon=trash],[data-hub-icon=mail]) { overflow:visible; }
       transition-property:transform, box-shadow;
       & :is(.h-stat-title,.h-stat-val,.h-dots,.snav-lbl,.snav-sub-grip,.srow-t,.srow-open,.m-row-t,
         .app-tile-main,.app-tile-main strong,.snav-item > .ico,.snav-subitem > .ico,.snav-ico,
-        .fav,.side-group-btn,.side-rename,[data-recent-actions]) {
+        .side-group-btn,.side-rename,[data-recent-actions]) {
         color:var(--card-face,var(--text)); transition-property:transform;
       }
       & :is(.h-stat-sub,.srow-s,.m-row-s,.srow-meta,.seg-cnt,.app-tile-session,.app-tile-description,.home-failure) {
@@ -3264,7 +3264,7 @@ body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none
 /* ASCII workspace. Keep the native targets and their accessible names. */
 .ax-land,.ax-word,.ax-fx,.ax-samples{display:none}
 :root[data-theme=matrix]{
-  --gpu-color:var(--ax-link);--cal-color:var(--ax-warm);--chat-user:var(--ax-well);
+  --gpu-color:var(--ax-link);--calendar-color: var(--ax-warm);--chat-user:var(--ax-well);
   --mono:var(--ax-type);
   & body{letter-spacing:0;font-variant-ligatures:none;font-variant-numeric:tabular-nums}
   & :is(#side,#bar,.mtop,.pv-rail,.tool-stream-bar,.side-search,.side-foot,.sys-top,.dock-hd,.chat-reply-bar,.win-bar,.chat-conn-bar){

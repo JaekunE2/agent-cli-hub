@@ -213,9 +213,10 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
   };
   const onKey = (e) => {
     if (e.defaultPrevented || (e.key !== 'Escape' && e.key !== 'Tab')) return;
-    if (Array.from(document.querySelectorAll('.drw-backdrop, dialog[open]')).at(-1) !== d) return;
+    if (Array.from(document.querySelectorAll('.drw-backdrop, dialog[open], .cmdk-backdrop, .modal-bg, .more-menu, .srv-pop, .art-ctx-menu')).at(-1) !== d) return;
     if (e.key === 'Escape') {
-      if (parent !== document.body) e.preventDefault();
+      e.preventDefault();
+      e.stopPropagation();
       close();
       return;
     }

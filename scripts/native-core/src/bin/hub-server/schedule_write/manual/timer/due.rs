@@ -13,10 +13,12 @@ pub fn reserve(h:&Hub,terms:&[V])->Result<Option<Plan>>{
     let skip_missed=missed.is_some()&&s["misfire"]!="run_once";
     let when=if skip_missed{missed.unwrap()}else{latest};
     let next=if skip_missed{slot(trigger,when,None,true).map_err(|_|BUSY)?.ok_or(BUSY)?}else{next};
+    let held=held_skip(s,at);
     s["nextRunAt"]=json!(iso(next).map_err(|_|BUSY)?);
     s["lastConsumedAt"]=json!(iso(when).map_err(|_|BUSY)?);
     let item=s.clone();
-    let reason=if skip_missed{Some("MISFIRE_SKIPPED")}
+    let reason=if held{Some("HELD")}
+        else if skip_missed{Some("MISFIRE_SKIPPED")}
         else if prepare::busy(data["runs"].as_array().ok_or(BUSY)?){Some("OVERLAP")}
         else if item["nativeFolder"]==true||item["nativeAppKey"].is_string(){None}
         else{match bound::find(terms,&item["target"]){

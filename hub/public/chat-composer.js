@@ -832,42 +832,6 @@ function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat
   ${hasTerm && hasChat ? `<button type="button" class="ghost btn-sm bar-face-btn" data-face-toggle aria-label="터미널 / 채팅" title="터미널 / 채팅 전환 (Alt+J)">${ICO.swap || ''}</button>` : ''}`;
 }
 
-function sessionAccountItem(anchor, sid = '', termId = '') {
-  const term = termId && state.terms?.find(t => String(t.id) === String(termId));
-  if (!sid && !term?.claude && !term?.codex && !term?.agy) return null;
-  return {
-    label: '계정 · CLI 전환', icon: ICO.swap,
-    onClick: () => {
-      const agent = displayAgent(term, sid) || 'CLI';
-      const label = (kind,name) => [structuredLabels[kind] || kind,sessionAccountAlias(name || '현재 계정')].join(' · ');
-      const menu = openMoreMenu(anchor, [
-        {heading:label(agent,term?.accountLabel)},
-        {heading:'같은 대화 재개 · 추천 한도 확인 중…'},
-        { label: '추천 계정으로 계속', icon: ICO.swap, onClick: () => switchRecommended(sid, termId, anchor) },
-        { label: '계정 선택', onClick: () => openSwitch(sid, termId) },
-        {divider:true},{heading:'새 세션에 맥락 전달'},
-        { label: '다른 CLI로 이어하기', onClick: () => {
-          const session = sid || term?.sessionId || '';
-          const item = window.ACH_PREVIEW?.getActiveController()?.activeArtifact?.(session);
-          return openSwitch(session, termId, { workHandoff: true, artifactPath:item?.path || '' });
-        } },
-      ],'account-menu');
-      if (!menu) return;
-      const [current,remaining] = menu.querySelectorAll('.mm-heading');
-      const pct = v=>v==null?'—':Math.max(0,Math.round(100-v))+'%';
-      void api(`/api/switch/candidates?id=${encodeURIComponent(sid)}&term=${encodeURIComponent(termId)}`).then(r=>{
-        if (!menu.isConnected) return;
-        const kind = r.sourceAgent || agent;
-        const active = r.candidates?.find(c=>c.current && !c.sameAccount && c.agent===kind);
-        if (active) current.textContent = label(kind,active.label);
-        const best = r.candidates?.find(c=>c.best && c.usable && !c.current && c.agent===kind);
-        const effect = r.fresh ? '새 대화' : r.live ? '종료 후 재개' : '같은 대화 재개';
-        remaining.textContent = best ? `${effect} · 추천 잔여 5h ${pct(best.fiveH)} · 주 ${pct(best.weekly)}` : effect;
-      }).catch(()=>{ remaining.textContent='계정 선택에서 한도를 확인하세요.'; });
-    },
-  };
-}
-
 function paintSessionTokens(tokens) {
   const button = document.querySelector('#bar [data-session-tokens]');
   if (!button || !tokens?.total) return;
@@ -1829,98 +1793,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const uiLifetime = new AbortController();
   barHost._disposeComposerUI = () => uiLifetime.abort();
   const repIn = $('textarea', barHost);
-  (() => {
-    const micBtn = $('[data-chat-mic]', barHost);
-    const micStatus = $('[data-chat-mic-status]', barHost);
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!micBtn || !micStatus || !SR) return;
-    micBtn.hidden = false;
-    let rec = null;
-    let listening = false;
-    const resetUi = () => {
-      listening = false;
-      rec = null;
-      micBtn.setAttribute('aria-pressed', 'false');
-      micBtn.setAttribute('aria-label', '음성 입력 시작');
-      micBtn.classList.remove('primary');
-      micBtn.classList.add('ghost');
-      micStatus.hidden = true;
-      micStatus.textContent = '';
-    };
-    const onEsc = (e) => { if (e.key === 'Escape' && listening && rec) { try { rec.abort(); } catch {} } };
-    document.addEventListener('keydown', onEsc, { signal: uiLifetime.signal });
-    const stopIfDetached = () => {
-      if (!barHost.isConnected) {
-        document.removeEventListener('keydown', onEsc);
-        if (rec) try { rec.abort(); } catch {}
-        return true;
-      }
-      return false;
-    };
-    micBtn.addEventListener('click', () => {
-      if (stopIfDetached()) return;
-      if (listening && rec) {
-        try { rec.stop(); } catch {}
-        return;
-      }
-      try {
-        rec = new SR();
-        rec.lang = typeof uiLocale === 'function' ? uiLocale() : 'ko-KR';
-        rec.interimResults = true;
-        rec.continuous = false;
-        rec.onstart = () => {
-          listening = true;
-          micBtn.setAttribute('aria-pressed', 'true');
-          micBtn.setAttribute('aria-label', '음성 입력 중지');
-          window.hubMotion?.icon?.(micBtn,'mic');
-          micBtn.classList.remove('ghost');
-          micBtn.classList.add('primary');
-          micStatus.hidden = false;
-          micStatus.textContent = '듣는 중 · 마이크를 누르면 중지, Esc로 취소';
-        };
-        rec.onresult = (ev) => {
-          if (stopIfDetached()) return;
-          let interim = '';
-          let finalTxt = '';
-          for (let i = ev.resultIndex; i < ev.results.length; i++) {
-            const chunk = ev.results[i]?.[0]?.transcript || '';
-            if (ev.results[i].isFinal) finalTxt += chunk;
-            else interim += chunk;
-          }
-          if (interim) {
-            micStatus.hidden = false;
-            micStatus.textContent = `인식 중: ${interim}`;
-          }
-          if (finalTxt.trim()) {
-            const cur = repIn.value;
-            const sep = cur && !/\s$/.test(cur) ? ' ' : '';
-            const pos = typeof repIn.selectionStart === 'number' ? repIn.selectionStart : cur.length;
-            const end = typeof repIn.selectionEnd === 'number' ? repIn.selectionEnd : pos;
-            const before = cur.slice(0, pos);
-            const after = cur.slice(end);
-            const insertSep = before && !/\s$/.test(before) ? ' ' : '';
-            const insert = insertSep + finalTxt.trim();
-            repIn.value = pos === cur.length && end === cur.length ? cur + sep + finalTxt.trim() : before + insert + after;
-            const nextPos = (before + insert).length;
-            try { repIn.setSelectionRange(nextPos, nextPos); } catch {}
-            repIn.dispatchEvent(new Event('input', { bubbles: true }));
-            repIn.focus();
-          }
-        };
-        rec.onerror = (ev) => {
-          const code = ev?.error || '';
-          if (code === 'not-allowed' || code === 'service-not-allowed') toast('마이크 권한이 필요합니다.', 4000, 'danger');
-          else if (code === 'audio-capture') toast('사용 가능한 마이크를 찾을 수 없습니다.', 4000, 'danger');
-          resetUi();
-        };
-        rec.onend = () => resetUi();
-        rec.start();
-      } catch (err) {
-        resetUi();
-        toast(err?.message || '음성 입력을 시작할 수 없습니다.', 3500, 'danger');
-      }
-    });
-  })();
+  const voiceMode = window.mountChatVoiceMode?.({
+    barHost, repIn, sendReply: () => sendReply(), getTargetKey: () => recoveryKey,
+    isWorkBusy: () => !!(findLiveTerm() && termStateOf(findLiveTerm()) === 'busy') || !!isDirectCallRunning?.(resolveTermSessionId(findLiveTerm()) || sid || '', findLiveTerm()?.id || activeTermId || ''),
+    uiLifetime, onNotify: (msg, ms, tone) => toast(msg, ms, tone),
+  });
 
   if (chatHost) {
     let composing = false;

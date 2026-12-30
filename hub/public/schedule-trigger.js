@@ -1,5 +1,43 @@
 const scheduleEvents = { file:'폴더에 파일 추가', succeeded:'스케줄 성공', failed:'스케줄·앱 실패', agent:'에이전트 응답 완료', gpu:'GPU 작업 성공', error:'Hub 서버 오류', issues:'저장소 새 이슈', mrs:'GitLab 새 MR', chbook:'CHBook 후속 요청 수신' };
 
+const SCHEDULE_BLUEPRINTS = [
+  {
+    id: 'morning-check',
+    name: '아침 점검',
+    expression: '0 9 * * *',
+    cadence: '매일 09:00',
+    prompt: '오늘 진행할 작업, 보류 중인 이슈, 최근 오류 로그를 요약하고 우선순위를 정리해 주세요.',
+  },
+  {
+    id: 'daily-summary',
+    name: '일일 요약',
+    expression: '0 18 * * 1-5',
+    cadence: '평일 18:00',
+    prompt: '오늘 완료한 변경 사항, 남은 할 일, 내일 이어서 볼 항목을 간결하게 요약해 주세요.',
+  },
+  {
+    id: 'weekly-cleanup',
+    name: '주간 정리',
+    expression: '0 10 * * 1',
+    cadence: '매주 월 10:00',
+    prompt: '지난 주 완료 작업과 오래된 미처리 항목을 정리하고 이번 주 점검 대상을 제안해 주세요.',
+  },
+  {
+    id: 'hourly-health',
+    name: '매시간 헬스체크',
+    expression: '0 * * * *',
+    cadence: '매시간 정각',
+    prompt: '서비스 상태, 최근 실패·경고 로그, 리소스 사용량 이상 여부를 간단히 확인해 주세요.',
+  },
+  {
+    id: 'weekday-report',
+    name: '평일 퇴근 전 리포트',
+    expression: '30 17 * * 1-5',
+    cadence: '평일 17:30',
+    prompt: '퇴근 전 확인이 필요한 진행 중 작업, 실패한 빌드/테스트, 후속 조치 목록을 리포트로 작성해 주세요.',
+  },
+];
+
 function scheduleAgentSources() {
   const sessions=new Map();
   for(const t of state.terms||[]){
@@ -232,47 +270,53 @@ function bindScheduleTrigger(form, existing, schedules, editing) {
     else expression.value = value;
     sync();
   };
-  const publish = (label, rows=[]) => {
-    preview.dataset.first=label;
+  const publish = (label, rows = [], showCaption = false) => {
+    preview.dataset.first = label;
     output.replaceChildren();
-    if(rows.length) {
-      const list=document.createElement('ol');
-      list.className='sch-preview-list';
-      rows.forEach(value=>{
-        const li=document.createElement('li');
-        li.textContent=value;
+    if (rows.length) {
+      if (showCaption) {
+        const caption = document.createElement('p');
+        caption.className = 'sch-preview-caption';
+        caption.textContent = `다음 실행 예상 (${rows.length}회)`;
+        output.append(caption);
+      }
+      const list = document.createElement('ol');
+      list.className = 'sch-preview-list';
+      rows.forEach(value => {
+        const li = document.createElement('li');
+        li.textContent = value;
         list.append(li);
       });
       output.append(list);
-    } else output.textContent=label;
+    } else output.textContent = label;
     form.dispatchEvent(new Event('schedule-summary'));
   };
-  function queuePreview(expanded=false) {
+  function queuePreview(expanded = false) {
     clearTimeout(timer);
-    const current=++generation;
-    if (kind.value==='event') return publish('');
-    const inputs=[intervalHours,intervalMinutes,clockHour,clockMinute,expression,timeZone];
-    if (inputs.some(input=>!input.disabled && !input.validity.valid)) return publish('주기와 시각을 확인하세요.');
-    const trigger=read();
+    const current = ++generation;
+    if (kind.value === 'event') return publish('');
+    const inputs = [intervalHours, intervalMinutes, clockHour, clockMinute, expression, timeZone];
+    if (inputs.some(input => !input.disabled && !input.validity.valid)) return publish('주기와 시각을 확인하세요.');
+    const trigger = read();
     publish('예정 시각 계산 중…');
-    timer=setTimeout(async()=>{
-      if (!form.isConnected || generation!==current) return;
+    timer = setTimeout(async () => {
+      if (!form.isConnected || generation !== current) return;
       try {
-        const result=await scheduleRequest('/preview',{method:'POST',body:{trigger}});
-        if (generation!==current || !form.isConnected) return;
-        let slots=result.nextRunAts;
-        const step=trigger.everyMinutes*60000;
-        if (step && trigger.everyMinutes===existing?.everyMinutes && existing.anchorAt) {
-          const base=Date.parse(existing.anchorAt), now=Date.parse(result.now);
+        const result = await scheduleRequest('/preview', { method: 'POST', body: { trigger } });
+        if (generation !== current || !form.isConnected) return;
+        let slots = result.nextRunAts;
+        const step = trigger.everyMinutes * 60000;
+        if (step && trigger.everyMinutes === existing?.everyMinutes && existing.anchorAt) {
+          const base = Date.parse(existing.anchorAt), now = Date.parse(result.now);
           if (Number.isFinite(base) && Number.isFinite(now))
-            slots=slots.map((_,i)=>base+(Math.max(1,Math.floor((now-base)/step)+1)+i)*step);
+            slots = slots.map((_, i) => base + (Math.max(1, Math.floor((now - base) / step) + 1) + i) * step);
         }
-        const times=slots.map(iso=>scheduleDate(iso,trigger.timeZone));
-        publish(times[0] || '예정된 실행 없음',expanded?times:[]);
-      } catch(cause) {
-        if(current===generation) publish(cause.message);
+        const times = (Array.isArray(slots) ? slots : []).slice(0, 5).map(iso => scheduleDate(iso, trigger.timeZone));
+        publish(times[0] || '예정된 실행 없음', times, times.length > 0);
+      } catch (cause) {
+        if (current === generation) publish(cause.message);
       }
-    },expanded?0:300);
+    }, expanded ? 0 : 300);
   }
   preview.onclick=()=>queuePreview(true);
   sync();

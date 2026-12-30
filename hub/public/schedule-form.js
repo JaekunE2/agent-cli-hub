@@ -1,13 +1,26 @@
 function openScheduleForm({ item, projects, capabilities, defaults, apps = [], schedules, activateOnSave = false, onSaved = () => {}, onClose }) {
   const linked = !item && ['succeeded','failed'].includes(defaults?.trigger?.event);
   const scheduleFormId='schedule-'+Date.now();
+  const blueprints = !item && !linked && Array.isArray(SCHEDULE_BLUEPRINTS) ? SCHEDULE_BLUEPRINTS : [];
+  const activeEditHint = item && item.state === 'active'
+    ? `<div class="schedule-notice sch-edit-active-hint" role="note" data-sch-active-hint>
+        <span>⚠ 활성 스케줄을 편집 중입니다. 변경 중 자동 실행을 막으려면 먼저 일시정지하세요.</span>
+        <button type="button" class="btn-sm" data-sch-pause-now>지금 일시정지</button>
+      </div>` : '';
+  const blueprintStrip = blueprints.length
+    ? `<div class="sch-blueprints" role="group" aria-label="빠른 Cron 템플릿">
+        <span class="sch-help">템플릿</span>
+        ${blueprints.map(bp => `<button type="button" class="sch-blueprint-chip" data-sch-blueprint="${esc(bp.id)}" title="${esc(bp.cadence)} (${esc(bp.expression)})">${esc(bp.name)} <small>${esc(bp.expression)}</small></button>`).join('')}
+      </div>` : '';
   const drawer = openDrawer({
     title: item ? '스케줄 편집' : linked ? '후속 단계 추가' : '스케줄 만들기',
     width: 640,
     focus: true,
     onClose,
     bodyHTML: `<form class="schedule-form" id="${scheduleFormId}" novalidate>
+      ${activeEditHint}
       ${linked ? '<strong data-sch-follow></strong>' : ''}
+      ${blueprintStrip}
       <label>이름 <input name="name" required maxlength="120" placeholder="예: 일일 서버 점검" value="${esc(item?.name || defaults?.name || '')}"></label>
       ${scheduleTargetFields()}
       <label>작업 지시 <textarea name="prompt" required maxlength="16000" rows="3" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
@@ -49,6 +62,62 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
   const save = $('[data-schedule-save]', drawer);
   const error = $('[data-form-error]', drawer);
   save.onclick = () => form.requestSubmit();
+  let lastBlueprintName = '', lastBlueprintPrompt = '';
+  form.querySelectorAll('[data-sch-blueprint]').forEach(btn => {
+    btn.onclick = () => {
+      const bp = blueprints.find(x => x.id === btn.dataset.schBlueprint);
+      if (!bp) return;
+      if (!fields.name.value.trim() || fields.name.value === lastBlueprintName) {
+        fields.name.value = bp.name;
+        lastBlueprintName = bp.name;
+      }
+      fields.kind.value = 'cron';
+      fields.expression.value = bp.expression;
+      fields.kind.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!fields.prompt.disabled && (!fields.prompt.value.trim() || fields.prompt.value === lastBlueprintPrompt)) {
+        fields.prompt.value = bp.prompt;
+        lastBlueprintPrompt = bp.prompt;
+      }
+      form.querySelectorAll('[data-sch-blueprint]').forEach(el => {
+        el.setAttribute('aria-pressed', el === btn ? 'true' : 'false');
+        el.classList.toggle('on', el === btn);
+      });
+      form.dispatchEvent(new Event('schedule-summary'));
+    };
+  });
+  const pauseNowBtn = $('[data-sch-pause-now]', form);
+  if (pauseNowBtn && item) {
+    pauseNowBtn.onclick = async () => {
+      if (pauseNowBtn.disabled) return;
+      pauseNowBtn.disabled = true;
+      pauseNowBtn.textContent = '정지 중…';
+      try {
+        const res = await scheduleRequest(schedulePath(item.id) + '/pause', { method: 'POST', body: { revision: item.revision } });
+        item.state = 'paused';
+        const nextRev = res?.item?.revision ?? res?.schedule?.revision ?? (Number.isInteger(res?.revision) ? res.revision : null);
+        if (nextRev !== null) item.revision = nextRev;
+        else {
+          const refreshed = await scheduleRequest().catch(() => null);
+          const fresh = refreshed?.items?.find(x => x.id === item.id);
+          if (fresh) item.revision = fresh.revision;
+        }
+        const hint = $('[data-sch-active-hint]', form);
+        if (hint) {
+          hint.classList.add('is-paused');
+          hint.replaceChildren();
+          const msg = document.createElement('span');
+          msg.textContent = '✓ 일시정지되었습니다. 변경 내용을 확인하고 저장하세요.';
+          hint.append(msg);
+        }
+        form.dispatchEvent(new Event('schedule-summary'));
+        onSaved();
+      } catch (cause) {
+        error.textContent = cause.message;
+        pauseNowBtn.disabled = false;
+        pauseNowBtn.textContent = '지금 일시정지';
+      }
+    };
+  }
   bindScheduleSummary(form,trigger,target,item);
   function report(field,message) {
     error.textContent=message;

@@ -34,6 +34,24 @@ pub fn apply(data:&mut V,id:Option<&str>,op:&str,b:&V,now:i64,terms:&[V])->Resul
         if bound::live(&item["target"]){bound::find(terms,&item["target"])?;}
         else{target::check(item,terms,&V::Null)?;}
         activate(item,now)?;
+    }else if op=="hold"{
+        let held=b["held"].as_bool().ok_or(("INVALID_INPUT","held must be true or false"))?;
+        let until=if held{
+            match b.get("holdUntil"){
+                None|Some(V::Null)=>None,
+                Some(V::String(s)) if chrono::DateTime::parse_from_rfc3339(s).is_ok()=>Some(s.clone()),
+                _=>return Err(("INVALID_INPUT","holdUntil must be an RFC3339 timestamp")),
+            }
+        }else{None};
+        let cur_held=item["held"]==true;
+        let cur_until=item.get("holdUntil").and_then(V::as_str);
+        if cur_held==held&&cur_until==until.as_deref(){return Ok((item.clone(),false))}
+        item["held"]=json!(held);
+        if let Some(u)=until{
+            item["holdUntil"]=json!(u);
+        }else if let Some(obj)=item.as_object_mut(){
+            obj.remove("holdUntil");
+        }
     }else{
         let state=if op=="pause"{"paused"}else{"archived"};
         if item["state"]==state{return Ok((item.clone(),false))}
@@ -64,3 +82,60 @@ fn activate(item:&mut V,now:i64)->Result<()>{
 }
 mod save;
 pub use save::{save,persist};
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+
+    #[test]
+    fn hold_and_release_preserve_state_and_validate(){
+        let mut data=json!({"schedules":[
+            {"id":"s1","state":"active","revision":1},
+            {"id":"s2","state":"paused","revision":1},
+            {"id":"s3","state":"archived","revision":1}
+        ]});
+        let now=1798675200000i64;
+        let (item,changed)=apply(&mut data,Some("s1"),"hold",&json!({
+            "revision":1,"held":true,"holdUntil":"2026-12-31T01:00:00Z"
+        }),now,&[]).unwrap();
+        assert!(changed);
+        assert_eq!(item["state"],"active");
+        assert_eq!(item["held"],true);
+        assert_eq!(item["holdUntil"],"2026-12-31T01:00:00Z");
+        assert_eq!(item["revision"],2);
+
+        // Idempotent repeat
+        let (_,changed)=apply(&mut data,Some("s1"),"hold",&json!({
+            "revision":2,"held":true,"holdUntil":"2026-12-31T01:00:00Z"
+        }),now,&[]).unwrap();
+        assert!(!changed);
+
+        // Release clears held and removes holdUntil
+        let (item,changed)=apply(&mut data,Some("s1"),"hold",&json!({
+            "revision":2,"held":false
+        }),now,&[]).unwrap();
+        assert!(changed);
+        assert_eq!(item["state"],"active");
+        assert_eq!(item["held"],false);
+        assert!(item.get("holdUntil").is_none());
+        assert_eq!(item["revision"],3);
+
+        // Paused schedule can also be held
+        let (paused,changed)=apply(&mut data,Some("s2"),"hold",&json!({
+            "revision":1,"held":true
+        }),now,&[]).unwrap();
+        assert!(changed);
+        assert_eq!(paused["state"],"paused");
+        assert_eq!(paused["held"],true);
+
+        // Archived schedule rejects hold
+        assert!(apply(&mut data,Some("s3"),"hold",&json!({
+            "revision":1,"held":true
+        }),now,&[]).is_err());
+
+        // Invalid holdUntil rejected
+        assert!(apply(&mut data,Some("s1"),"hold",&json!({
+            "revision":3,"held":true,"holdUntil":"bad"
+        }),now,&[]).is_err());
+    }
+}

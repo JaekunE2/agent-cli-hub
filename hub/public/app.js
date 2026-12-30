@@ -1063,7 +1063,6 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.clock || ICO.sun, title: '다음 확인 필요 세션으로 이동', sub: '응답 대기 · 승인 필요 세션 순회 (Alt+A)', keys: 'attention next 확인 필요 응답 대기 순회', run: () => cycleAttentionSession(1) },
       { icon: ICO.clock || ICO.sun, title: '통합 이벤트 인박스', sub: '승인 대기 · 실패 · 한도 경고 (Ctrl+Shift+I)', keys: 'inbox events 알림 인박스 이벤트 확인 필요', run: () => window.HUB_OPS?.openEventInbox() },
       { icon: ICO.clock || ICO.sun, title: '외부 알림 (Webhook) 설정', sub: 'Telegram · Dooray · Slack · Discord · 일반 웹훅', keys: 'webhook telegram dooray slack discord 알림 웹훅', run: () => window.HUB_OPS?.openWebhookSettings() },
-      { icon: ICO.grid, title: '멀티 세션 관제 & 병렬 비교', sub: '2~4개 세션 동시 감시 · 프롬프트 비교 전송 (Ctrl+Shift+M)', keys: 'monitor compare multi 멀티 세션 관제 비교 브로드캐스트', run: () => window.HUB_OPS?.openMultiMonitor() },
       { icon: ICO.folder, title: '코드 워크스페이스 (파일 트리 · 편집)', sub: '작업 폴더 파일 탐색 · 줄 번호 편집 (Ctrl+S)', keys: 'code editor files tree 코드 편집기 파일 트리', run: () => window.HUB_CODE?.open({ mode: 'files' }) },
       { icon: ICO.search, title: '파일 빠른 열기', sub: '프로젝트 파일명 검색 · 최근 수정 파일 (Ctrl+P)', keys: 'files quick open 파일 검색', run: openHubFileSearch },
       { icon: ICO.folder, title: '보관된 대화', sub: '보관함 열기 · 복원', keys: 'archive 보관함 아카이브', run: () => openArchivedSessions() },
@@ -1278,34 +1277,6 @@ document.addEventListener('keydown', e => {
       else if (entry.kind === 'term') select({ kind: 'term', id: entry.item.id });
       else if (entry.kind === 'sid') select({ kind: 'recent', id: entry.sid });
     } else return;
-  } else if ((altOnly || ctrlOnly) && e.shiftKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
-    const rows = [...document.querySelectorAll('#side .srow[data-key]')].filter(row =>
-      /^(term|recent|console|structured|gemini):/.test(row.dataset.key || '') && !row.closest('[hidden]'));
-    if (!rows.length) return;
-    const focusedRow = document.activeElement?.closest?.('#side .srow[data-key]');
-    let current = (focusedRow && focusedRow.classList.contains('sel')) ? rows.indexOf(focusedRow) : -1;
-    if (current < 0 && Number.isInteger(window._lastSideNavIdx) && rows[window._lastSideNavIdx]?.classList.contains('sel')) {
-      current = window._lastSideNavIdx;
-    }
-    if (current < 0) current = rows.findIndex(row => row.classList.contains('sel'));
-    if (current < 0 && state.sel?.id != null) {
-      const directKey = `${state.sel.kind}:${state.sel.id}`;
-      const recentKey = `recent:${state.sel.id}`;
-      current = rows.findIndex(row => row.dataset.key === directKey || row.dataset.key === recentKey);
-    }
-    const step = e.key === 'ArrowDown' ? 1 : -1;
-    let next = current < 0 ? (step > 0 ? 0 : rows.length - 1) : current + step;
-    if (next < 0 || next >= rows.length) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    window._lastSideNavIdx = next;
-    const target = rows[next];
-    const btn = target.querySelector('.srow-open') || target;
-    btn.focus?.({ preventScroll: true });
-    btn.click();
-    target.scrollIntoView?.({ block: 'nearest' });
   } else return;
   e.preventDefault();
   e.stopPropagation();

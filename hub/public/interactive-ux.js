@@ -1477,7 +1477,7 @@ window.HUB_UX = (() => {
         if (known) percent=number;
         const text=status==='running' && !row.confirming && !known ? title ? title+' · '+reading : reading || '진행률 보고 대기' : label;
         if(details.dataset.status!==(status || 'idle')) details.dataset.status=status || 'idle';
-        if(!details.firstChild) details.innerHTML='<div><b>SMART</b><span></span></div>';
+        if(!details.firstChild) details.innerHTML='<div><b>진행 보고</b><span></span></div>';
         setProgressText(details.querySelector('span'),text);
         let meter=details.querySelector('.smart-meter');
         if(known) {

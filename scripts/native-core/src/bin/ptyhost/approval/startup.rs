@@ -8,11 +8,14 @@ pub(super) fn assess(lines:&[String])->(&'static str,bool,&'static str){
     let lines=&lines[end.saturating_sub(20)..end];
     let (kind,once)=detect::read(lines);
     let content=||lines.iter().map(|s|s.trim_matches([' ','│','┃','║','╎']).trim()).rev();
-    if content().take(3).any(|s|matches!(s,"›"|"❯"|">")){return ("",false,"")}
+    let composer_tail=content().take(6).any(|s|matches!(s,"›"|"❯"|">"));
+    if kind.is_empty()&&composer_tail{return ("",false,"")}
     let Some(last)=content().next()else{return ("",false,"")};
     let has=|word:&str|content().any(|s|s.contains(word));
     let selected=content().any(|s|s.starts_with(['›','❯','>','▶']));
-    let block=if has("This conversation is open in another app")&&has("press R to continue"){
+    let block=if composer_tail{
+        if kind=="approval"{"permission"}else{""}
+    }else if has("This conversation is open in another app")&&has("press R to continue"){
         "conversation-lock"
     }else if last.contains("enter copy & follow")&&last.ends_with("esc clear"){"copy-mode"}
     else if has("TERM is set to")&&last.contains("Continue anyway?"){"term-dumb"}

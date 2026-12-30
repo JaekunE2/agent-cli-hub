@@ -46,7 +46,7 @@
 }
   const el = document.createElement('sakuga-' + kind);
   const attrs = {
-    secondary: { variant: 'secondary' }, toggle: { label: 'SMART' },
+    secondary: { variant: 'secondary' }, toggle: { label: document.documentElement.lang === 'en' ? 'Progress' : '진행 보고' },
     input: { label: '입력', placeholder: '입력해 보세요' }, slider: { value: 30, label: '강도' },
     segmented: { options: '대화,파일,도구' }, accordion: { heading: '실행 내역' },
     progress: { demo: '', label: '진행률' }, copy: { value: 'Sakuga VFX' },

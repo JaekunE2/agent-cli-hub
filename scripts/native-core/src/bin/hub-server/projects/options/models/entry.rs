@@ -22,9 +22,9 @@ pub(super) fn push_meta(out:&mut Vec<V>,id:&str,display:&str,meta:Option<V>){
 }
 pub(in crate::projects::options) fn label(id:&str)->Option<&'static str>{
     Some(match id{
-        ""=>"CLI 기본값","minimal"=>"최소 (minimal)","low"=>"낮음 (low)","medium"=>"보통 (medium)",
-        "high"=>"높음 (high)","xhigh"=>"매우 높음 (xhigh)","ultra"=>"울트라 (ultra)","max"=>"최대 (max)",
-        "persistent"=>"지속 (persistent)",
+        ""=>"CLI 기본값","minimal"=>"minimal","low"=>"low","medium"=>"medium",
+        "high"=>"high","xhigh"=>"xhigh","ultra"=>"ultra","max"=>"max",
+        "persistent"=>"persistent",
         _=>return None
     })
 }

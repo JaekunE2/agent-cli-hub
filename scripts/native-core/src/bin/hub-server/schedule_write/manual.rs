@@ -57,3 +57,40 @@ fn now()->i64{crate::usage::millis()}
 fn ms(v:&V)->Option<i64>{
     chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|v|v.timestamp_millis())
 }
+fn held_skip(s:&mut V,at:i64)->bool{
+    if s["held"]!=true{return false}
+    if let Some(until)=s.get("holdUntil").and_then(ms){
+        if until<=at{
+            s["held"]=json!(false);
+            if let Some(o)=s.as_object_mut(){o.remove("holdUntil");}
+            return false
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+
+    #[test]
+    fn held_skip_checks_expiry_and_clears(){
+        let at=chrono::DateTime::parse_from_rfc3339("2026-12-30T10:00:00Z").unwrap().timestamp_millis();
+
+        let mut plain=json!({"held":false});
+        assert!(!held_skip(&mut plain,at));
+
+        let mut indefinite=json!({"held":true});
+        assert!(held_skip(&mut indefinite,at));
+        assert_eq!(indefinite["held"],true);
+
+        let mut future=json!({"held":true,"holdUntil":"2026-12-30T11:00:00Z"});
+        assert!(held_skip(&mut future,at));
+        assert_eq!(future["held"],true);
+
+        let mut expired=json!({"held":true,"holdUntil":"2026-12-30T10:00:00Z"});
+        assert!(!held_skip(&mut expired,at));
+        assert_eq!(expired["held"],false);
+        assert!(expired.get("holdUntil").is_none());
+    }
+}

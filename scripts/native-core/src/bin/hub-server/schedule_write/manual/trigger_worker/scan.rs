@@ -11,6 +11,15 @@ pub fn next(previous:Known,terms:Option<Vec<V>>,port:u16)->Result<(Vec<Stamp>,bo
     let busy=prepare::busy(data["runs"].as_array().ok_or(BUSY)?);
     for (index,s) in items.iter().enumerate(){
         if !active(s){continue}
+        if s["held"]==true{
+            let mut item=s.clone();
+            if held_skip(&mut item,now()){
+                if item.get("holdUntil").and_then(ms).is_some(){retry=true}
+                continue
+            }
+            data["schedules"][index]=item;
+            return Ok((dirs,true,Some(Job{data,version,index,result:V::Null}),known,ids))
+        }
         if triggers::feeds::forge(s){retry=true}
         if s["trigger"]["event"]=="agent"&&terms.is_none(){continue}
         if let Ok(paths)=triggers::feeds::watch(s,port){

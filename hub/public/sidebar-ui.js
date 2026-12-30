@@ -2137,33 +2137,26 @@ document.addEventListener('contextmenu', (event) => {
   openHubContextMenu(event, anchor, [
     name ? { heading: name } : null,
     anchor.matches('.srow-open, .m-row-t') ? {label:'열기',icon:ICO.eye,onClick:()=>anchor.click()} : null,
-    caller ? {label:`호출한 세션 열기 · t:${caller}`, icon:ICO.eye, onClick:()=>openCallTerm(caller)} : null,
-    calls.length ? {label:`이 세션이 호출한 목록 (${calls.length})`, icon:ICO.layers, onClick:()=>openCalledSessions(calls)} : null,
+    caller ? {label:`호출한 세션 · t:${caller}`, icon:ICO.eye, onClick:()=>openCallTerm(caller)} : null,
+    calls.length ? {label:`호출 목록 (${calls.length})`, icon:ICO.layers, onClick:()=>openCalledSessions(calls)} : null,
+    term?.linkedTerm ? {label:'실행 터미널 열기 t:'+term.linkedTerm.id,icon:ICO.terminal,onClick:()=>{const p=state.terms.find(t=>t.id===term.linkedTerm.id&&t.startedAt===term.linkedTerm.startedAt&&t.sessionId===term.sessionId&&t.exited===null&&t.pid>0);if(p)select({kind:'term',id:p.id},'chat');}} : null,
+    { divider: true },
+    (term && !term.operator) || kind === 'recent' ? {label:'이름 변경',icon:ICO.edit,onClick:()=>renameSessionItem({...(term?{termId:keyId}:{sessionId:sid}),currentTitle:name})} : null,
     rowFavoriteAction(row),
-    completionReadAction(term),
     row.querySelector('[data-side-group]') ? {label:'그룹 지정…',icon:ICO.folder,onClick:()=>openSessionGroupAssignMenu(anchor,key)} : null,
-    (term && !term.operator) || kind === 'recent' ? {
-      label: '세션 이름 변경', icon: ICO.edit,
-      onClick: () => renameSessionItem({ ...(term ? { termId: keyId } : { sessionId: sid }), currentTitle: name }),
-    } : null,
-    cwd && !IS_REMOTE ? {
-      label: '세션 위치 열기', icon: ICO.folder,
-      onClick: async () => {
-        try { await api('/api/fs/open-dir', { method: 'POST', requireOk: true, body: { path: cwd } }); }
-        catch (error) { toast(error.message, 4000, 'danger'); }
-      },
-    } : cwd ? { label: '작업 폴더 복사', icon: ICO.folder, onClick: () => copyText(cwd) } : null,
+    completionReadAction(term),
+    term?.queuedChatCount ? { label: '메시지 전송 대기열', icon: ICO.list, onClick: () => openChatQueue(term.id) } : null,
+    { divider: true },
+    (term || (kind === 'recent' && sid)) && window.openSessionShareDrawer ? {label:'현재 세션 공유',icon:ICO.share||ICO.external,onClick:()=>window.openSessionShareDrawer(term?`term:${term.id}`:`recent:${sid}`)} : null,
+    cwd && !IS_REMOTE ? {label:'세션 위치 열기',icon:ICO.folder,onClick:()=>api('/api/fs/open-dir',{method:'POST',requireOk:true,body:{path:cwd}}).catch(er=>toast(er.message,4000,'danger'))} : cwd ? {label:'작업 폴더 복사',icon:ICO.folder,onClick:()=>copyText(cwd)} : null,
     sid ? { label: `세션 ID 복사 (${sid.slice(0, 8)})`, icon: ICO.copy, onClick: () => copyText(sid) } : null,
     term || con ? { label: `${term ? '터미널' : '콘솔'} ID 복사 (${term ? `t:${term.id}` : `c:${con.id}`})`, icon: ICO.copy,
       onClick: () => copyText(term ? `t:${term.id}` : `c:${con.id}`) } : null,
     name ? { label: '세션 명칭 복사', icon: ICO.copy, onClick: () => copyText(name) } : null,
+    { divider: true },
     canOfferHibernation(term) ? { label: '세션 절전…', onClick: () => requestTermHibernation(term) } : null,
-    term?.linkedTerm ? {label:'같은 대화 · 실행 터미널 열기 t:'+term.linkedTerm.id,icon:ICO.terminal,onClick:()=>{
-      const peer=state.terms.find(t=>t.id===term.linkedTerm.id && t.startedAt===term.linkedTerm.startedAt &&
-        t.sessionId===term.sessionId && t.exited===null && t.pid>0);
-      if(peer)select({kind:'term',id:peer.id},'chat');
-    }} : null,
-    term?.queuedChatCount ? { label: '메시지 전송 대기열', icon: ICO.list, onClick: () => openChatQueue(term.id) } : null,
+    term && !term.operator && term.exited === null ? { label: '터미널 종료…', icon: ICO.x || ICO.trash, tone: 'danger', onClick: () => confirmAndCloseTerm(term.id, { triggerBtn: anchor }) } : null,
+    kind === 'recent' && sid && !IS_REMOTE && typeof hideRecentRecord === 'function' ? { label: '기록 삭제…', icon: ICO.trash, tone: 'danger', onClick: () => hideRecentRecord(sid, anchor) } : null,
   ]);
 });
 
@@ -2184,11 +2177,11 @@ $('#side')?.addEventListener('contextmenu', (e) => {
   if (!button) return;
   const id = button.dataset.sgrpNew;
   openHubContextMenu(e, button, [
-    { label: '그룹 위키', icon: ICO.edit, onClick: () => openGroupWiki(id) },
-    groupMuteAction(id),
-    { label: '그룹 관리…', icon: ICO.settings, onClick: () => openSessionGroupModal(id) },
     { label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(id) },
-    { label: '그룹 숨기기', onClick: async () => {
+    { label: '그룹 위키', icon: ICO.edit, onClick: () => openGroupWiki(id) }, { divider: true },
+    groupMuteAction(id),
+    { label: '그룹 관리…', icon: ICO.settings, onClick: () => openSessionGroupModal(id) }, { divider: true },
+    { label: '그룹 숨기기', tone: 'danger', onClick: async () => {
       if (await setSessionGroupHidden(id, true)) $('#side [data-session-menu]')?.focus({ preventScroll: true });
     } },
   ]);

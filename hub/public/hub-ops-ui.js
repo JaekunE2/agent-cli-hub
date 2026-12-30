@@ -1,4 +1,4 @@
-// ---------- Hub Operations UX: Unified Event Inbox, Multi-Session Monitor & Compare, Layout Presets & Shortcuts ----------
+// ---------- Hub Operations UX: Unified Event Inbox, Compare helpers, Layout Presets & Shortcuts ----------
 'use strict';
 
 (function () {
@@ -6,13 +6,11 @@
     { id: 'coding', label: '코딩 (터미널 + 채팅)', desc: '터미널과 채팅 창을 나란히 배치합니다.', panes: ['term', 'chat'], preview: false },
     { id: 'review', label: '리뷰 (채팅 + 미리보기)', desc: '채팅 창과 산출물·문서 미리보기에 집중합니다.', panes: ['chat'], preview: true },
     { id: 'terminal', label: '터미널 집중', desc: '전체 화면으로 CLI 터미널만 표시합니다.', panes: ['term'], preview: false },
-    { id: 'monitor', label: '멀티 세션 관제', desc: '여러 활성 세션을 그리드로 동시에 감시합니다.', action: 'monitor' },
   ];
 
   async function applyLayoutPreset(presetId, target = state.sel) {
     const p = PRESETS.find((x) => x.id === presetId);
     if (!p) return;
-    if (p.action === 'monitor') return openMultiMonitor();
     if (target?.kind !== 'term') return toast('레이아웃을 적용할 터미널을 선택하세요.');
     const tab = p.panes.length > 1 ? 'split' : (p.panes[0] === 'chat' ? 'chat' : 'screen');
     await select(target, tab, true);
@@ -234,6 +232,8 @@
   }
 
   function openEventInbox(){
+    const open=document.getElementById('hubEventInboxHost')?.closest('.drw-backdrop, dialog');
+    if(open){(open.close||open.remove).call(open);return;}
     let filter='all',signature='';
     const drw=openDrawer({title:'통합 이벤트 인박스',width:560,focus:true,
       bodyHTML:'<div id="hubEventInboxHost"></div>',onClose:()=>{if(refreshInbox===render)refreshInbox=null;}});
@@ -539,201 +539,6 @@
     }
   }
 
-  let compareSelections=[],compareDraft='',broadcastBusy=false;
-  function openMultiMonitor(){
-    if(broadcastBusy)return toast('이전 병렬 전송을 확인하고 있습니다.');
-    const running=()=>state.terms.filter(t=>t.exited===null&&!t.hibernation);
-    const key=t=>`${t.id}:${t.startedAt||''}:${t.sessionId||''}`;
-    const label=t=>termLabel(t)||`t:${t.id}`;
-    const status=t=>termStatusMeta(t);
-    const plan=t=>comparisonPlan(t,compareDraft);
-    const labels={hold:'전송 보류',queue:'대기열에 추가',send:'바로 입력'};
-    let previewText='';
-    let watch=running().slice(0,4).map(key), tab='grid',query='',index=0,pollTimer,sending=false,results=[];
-    let screenReads;
-    const d=openDrawer({title:'멀티 세션 관제',width:980,focus:true,bodyHTML:'<div id="hubMultiMonitorHost"></div>',
-      onClose:()=>{
-        clearInterval(pollTimer);
-        screenReads?.abort();
-        window.removeEventListener('resize',resize);
-        document.removeEventListener('visibilitychange',visibility);
-      }});
-    const host=$('#hubMultiMonitorHost',d);
-    const $m=s=>host.querySelector(s);
-    let compact=host.clientWidth<640;
-    const resize=()=>{
-      if(compact===(host.clientWidth<640))return;
-      compact=!compact;
-      if(!sending && tab==='grid')render();
-    };
-    window.addEventListener('resize',resize);
-    const screens=async()=>{
-      if(!host.isConnected || document.hidden || tab!=='grid')return;
-      screenReads ||= new AbortController();
-      const signal=AbortSignal.any([screenReads.signal,AbortSignal.timeout(6500)]);
-      await Promise.all([...host.querySelectorAll('[data-mm-screen]')].map(async pre=>{
-        if(pre.reading)return;
-        const id=pre.dataset.mmScreen;
-        const term=running().find(t=>String(t.id)===id && watch.includes(key(t)));
-        if(!term){pre.parentElement.querySelector('.badge').textContent='종료';pre.textContent='종료되었거나 교체된 세션입니다.';return;}
-        const meta=status(term);
-        const badge=pre.parentElement.querySelector('.badge'), name=sideAttentionReason(term)||meta.shortLabel;
-        if(badge.textContent!==name)badge.textContent=name;
-        pre.reading=true;
-        try{
-          const target=key(term);
-          const lines=await readComparisonLines(term,60,signal);
-          if(!pre.isConnected || signal.aborted)return;
-          if(!running().some(t=>key(t)===target)) {
-            pre.textContent='연결된 세션이 변경되었습니다.';
-            return;
-          }
-          const text=visibleChatReports(lines.join('\n').trimEnd(),true)||'출력 대기 중';
-          const selection=window.getSelection();
-          if(pre.textContent===text || (!selection?.isCollapsed && (pre.contains(selection.anchorNode)||pre.contains(selection.focusNode))))return;
-          if(pre.scrollHeight-pre.clientHeight-pre.scrollTop>3){
-            pre.parentElement.querySelector('[data-mm-latest]').hidden=false;
-            return;
-          }
-          pre.textContent=text;
-          pre.scrollTop=pre.scrollHeight;
-          pre.parentElement.querySelector('[data-mm-latest]').hidden=true;
-        }catch(err){
-          if(!pre.isConnected || err.name==='AbortError')return;
-          badge.textContent='조회 실패';
-          if(err.status===409)pre.textContent='연결된 세션이 변경되었습니다.';
-        }
-        finally{pre.reading=false;}
-      }));
-    };
-    const visibility=()=>{
-      if(document.hidden){screenReads?.abort();screenReads=null;}
-      else void screens();
-    };
-    document.addEventListener('visibilitychange',visibility);
-    const selected=()=>tab==='grid'?watch:compareSelections;
-    const picked=()=>selected().map(k=>running().find(t=>key(t)===k)).filter(Boolean);
-    const preview=()=>picked().map(t=>`<li><strong>${esc(label(t))}</strong> · ${esc(t.model||t.agent||'기본 모델')} · ${esc(sideAttentionReason(t)||status(t).shortLabel)} · ${labels[plan(t)]}</li>`).join('');
-    const updateList=()=>{
-      const list=$m('.mm-list');
-      list.innerHTML=running().filter(t=>(label(t)+' '+t.agent+' '+t.id).toLowerCase().includes(query.toLowerCase()))
-        .map(t=>`<label><input type="checkbox" data-mm-toggle="${esc(t.id)}" data-mm-key="${esc(key(t))}" ${selected().includes(key(t))?'checked':''}>
-        ${esc(label(t))} · ${esc(status(t).shortLabel)}</label>`).join('')||'<span>일치하는 세션이 없습니다.</span>';
-    };
-    function render(){
-      if(!host.isConnected)return;
-      screenReads?.abort();
-      screenReads=null;
-      const terms=running();
-      const stillActive=k=>terms.some(t=>key(t)===k);
-      watch=watch.filter(stillActive);
-      compareSelections=compareSelections.filter(stillActive);
-      const grid=tab==='grid', items=picked();
-      const open=$m('details')?.open||(!grid&&!items.length);
-      index=Math.min(index,Math.max(0,items.length-1));
-      const shown=compact?items.slice(index,index+1):items;
-      const count=items.filter(t=>sideAttentionReason(t)).length;
-      const card=t=>`<section class="ops-mon-card">
-        <div class="ops-mon-hd">
-          <strong>${esc(label(t))}</strong><span class="badge">${esc(status(t).shortLabel)}</span>
-          <button class="btn-sm" data-mm-open="${esc(t.id)}">열기</button>
-        </div>
-        <pre tabindex="0" class="ops-mon-pre" data-mm-screen="${esc(t.id)}">불러오는 중…</pre>
-        <div class="mm-actions"><button class="ghost btn-sm" data-mm-latest hidden>새 출력 ↓</button>
-          <button class="ghost btn-sm" data-mm-esc="${esc(t.id)}">세션에 Esc 전송</button></div></section>`;
-      const tabs=[['grid','실시간 관제'],['compare','병렬 비교']].map(([k,n])=>`<button role="tab" data-mm-tab="${k}" aria-selected="${tab===k}" tabindex="${tab===k?0:-1}" class="${tab===k?'on':''}">${n}</button>`).join('');
-      host.innerHTML=`<div class="ops-stack"><div class="ops-toolbar">
-        <div class="seg" role="tablist" aria-label="관제 보기" data-keyboard-tabs>${tabs}</div>
-        ${grid?'<button class="btn-sm" data-mm-refresh>새로고침</button>':''}</div>
-        <details ${open?'open':''}><summary>세션 선택 · ${items.length}/4${count?` · 주의 ${count}`:''}</summary>
-          <input type="search" placeholder="세션 검색" aria-label="세션 검색" value="${esc(query)}"><div class="mm-list"></div></details>
-        ${grid?`${compact&&items.length>1?`<div class="ops-toolbar"><button data-mm-step="-1">이전</button><span>${index+1} / ${items.length}</span><button data-mm-step="1">다음</button></div>`:''}
-          <div class="ops-mon-grid">${shown.map(card).join('')||'<div class="empty">관제할 세션을 선택하세요.</div>'}</div>`:
-          `<ul data-mm-preview>${preview()}</ul>
-          <textarea id="mmComparePrompt" aria-label="병렬 비교 프롬프트" rows="4" placeholder="선택한 세션에 보낼 프롬프트"></textarea>
-          <button class="primary" data-mm-broadcast ${items.length?'':'disabled'}>선택 세션 ${items.length}곳에 동시 전송</button>`}
-        <div id="mmBroadcastStatus" role="status">${results.map(r=>`<div>${esc(r)}</div>`).join('')}</div></div>`;
-      updateList();
-      const input=$m('#mmComparePrompt');
-      if(input){
-        previewText=preview();
-        input.value=compareDraft;
-        input.oninput=()=>{compareDraft=input.value;$m('[data-mm-preview]').innerHTML=previewText=preview();};
-      }
-      $m('[type=search]').oninput=e=>{query=e.target.value;updateList();};
-      if(grid)void screens();
-    }
-    host.onchange=e=>{
-      const b=e.target.closest('[data-mm-toggle]');
-      if(!b)return;
-      if(sending){b.checked=!b.checked;return;}
-      const k=b.dataset.mmKey, keys=selected();
-      if(b.checked && keys.length>=4){b.checked=false;return toast('세션은 최대 4개까지 선택할 수 있습니다.');}
-      const next=b.checked?[...keys,k]:keys.filter(x=>x!==k);
-      if(tab==='grid')watch=next;else compareSelections=next;
-      const listTop=$m('.mm-list').scrollTop;
-      render();
-      $m('.mm-list').scrollTop=listTop;
-      $m(`[data-mm-toggle="${CSS.escape(b.dataset.mmToggle)}"]`)?.focus({preventScroll:true});
-    };
-    host.onclick=async e=>{
-      const b=e.target.closest('button');
-      if(!b||sending)return;
-      const m=b.dataset;
-      if(m.mmTab){
-        tab=m.mmTab;query='';
-        if($m('details'))$m('details').open=false;
-        render();
-        return $m(`[data-mm-tab="${tab}"]`).focus();
-      }
-      if(m.mmStep){index=(index+Number(m.mmStep)+watch.length)%watch.length;return render();}
-      if('mmRefresh'in m)return screens();
-      if('mmLatest'in m){
-        const pre=b.closest('.ops-mon-card').querySelector('pre');
-        pre.scrollTop=pre.scrollHeight;b.hidden=true;return screens();
-      }
-      if(m.mmOpen||m.mmEsc){
-        const t=picked().find(t=>String(t.id)===(m.mmOpen||m.mmEsc));
-        if(!t)return render();
-        if(m.mmOpen){d.close();return select({kind:'term',id:t.id},'split');}
-        const body={id:t.id,keys:['esc'],expectedStartedAt:t.startedAt,expectedSessionId:t.sessionId || undefined};
-        if(!await confirmHubMessage(`${label(t)} · 세션에 Esc를 전송할까요? 현재 작업이 중단될 수 있습니다.`))return;
-        b.disabled=true;
-        try{
-          await sendTerminalAction('/api/term/send',body);
-          toast(`${label(t)} · Esc 전송 완료`);
-        }catch(error){toast(error.message,5000,'danger');}
-        finally{b.disabled=false;}
-        return;
-      }
-      if(!('mmBroadcast'in m))return;
-      const text=compareDraft.trim(),items=picked();
-      if(!text)return toast('전송할 프롬프트를 입력하세요.');
-      if(!items.length||items.length!==compareSelections.length||previewText!==preview()){
-        render();return toast('대상이 변경되었습니다. 목록을 다시 확인하세요.');
-      }
-      sending=broadcastBusy=true;
-      const retry=[];
-      let uncertain=false;
-      b.disabled=$m('#mmComparePrompt').readOnly=true;
-      $m('#mmBroadcastStatus').textContent='전송 중…';
-      results=await Promise.all(items.map(async t=>{
-        const prefix=`${label(t)} · t:${t.id}`, target=key(t);
-        const result=await sendComparison(t,text);
-        if(result.retry)retry.push(target);
-        if(result.uncertain)uncertain=true;
-        return prefix+' · '+result.message;
-      }));
-      sending=broadcastBusy=false;
-      compareSelections=compareSelections.filter(k=>retry.includes(k));
-      if(!retry.length&&!uncertain)compareDraft='';
-      if(!host.isConnected)toast(`전송 결과 · ${results.join(' / ')}`);
-      render();
-    };
-    render();
-    pollTimer=setInterval(screens,2200);
-  }
-
   function openShortcutsModal() {
     const current = state.sel.kind === 'term';
     const terms = sortTermsByState(state.terms.filter(t => t.exited === null));
@@ -741,23 +546,8 @@
     const preview = !!document.querySelector('[data-pv-side="preview"].on');
     const mobile = matchMedia('(max-width:760px)').matches;
     const active = current && PRESETS.find(p => p.panes && p.preview === preview && shown.length === p.panes.length && shown.every(id => p.panes.includes(id)));
-    const shortcuts = [
-      ['Ctrl + K', '커맨드 팔레트 (빠른 이동 · 전체 대화 검색)'],
-      ['Ctrl + P', '파일 빠른 열기'],
-      ['Ctrl + Shift + 1 ~ 4', '홈 / 일정 / 설정 / 앱 이동'],
-      ['Alt + 1 ~ 9 (앱: Ctrl + 1 ~ 9)', '★ 즐겨찾기 1~9번 바로 열기'],
-      ['Ctrl/Alt + Shift + ↑ / ↓', '사이드바의 이전 / 다음 세션으로 이동'],
-      ['Alt + A (Shift: 이전)', '응답 대기 · 확인 필요 세션 순회'],
-      ['Alt + J', 'TUI 터미널 ⇄ GUI 채팅 창 즉시 전환'],
-      ['Alt + O', '오른쪽 산출물 패널 열기 / 닫기'],
-      ['Ctrl + B', '사이드바 접기 / 펼치기'],
-      ['Ctrl + Shift + I', '통합 이벤트 인박스 열기'],
-      ['Ctrl + Shift + M', '멀티 세션 관제 & 병렬 비교 열기'],
-      ['Ctrl + Shift + F', '워크스페이스 코드 전체 검색 · 편집기 열기'],
-      ['Ctrl + S (편집기)', '코드 워크스페이스 파일 저장'],
-      ['Ctrl + 휠 (이미지)', '미리보기 이미지 커서 중심 확대/축소 (최대 1000%)'],
-      ['?', '키보드 단축키 및 레이아웃 프리셋 가이드'],
-    ];
+    const SC=window.HUB_SHORTCUTS;
+    const shortcuts = (SC?.list?.()||[]).filter(x=>x.chord).map(x=>[x.chord.replace(/\+/g,' + '),x.label+(x.desc?' · '+x.desc:'')]);
     const drw = openDrawer({
       title: '단축키 & 레이아웃 프리셋',
       width: 520,
@@ -773,7 +563,7 @@
           </div>
         </div>
         <div class="pg-card">
-          <h3>키보드 단축키</h3>
+          <h3>키보드 단축키 <button type="button" class="btn-sm" data-sc-customize>단축키 변경</button></h3>
           <div class="ops-kbd-list">
             ${shortcuts.map(([k, desc]) => `<div class="ops-kbd-row"><kbd class="snav-kbd">${esc(k)}</kbd><span>${esc(desc)}</span></div>`).join('')}
           </div>
@@ -781,10 +571,11 @@
       </div>`,
     });
     drw?.addEventListener('click', (e) => {
+      if (e.target.closest('[data-sc-customize]')) { drw.close(); return SC?.openModal?.(); }
       const btn = e.target.closest('[data-ops-preset]');
       if (!btn) return;
       const target = drw.querySelector('[data-preset-term]');
-      if (target && btn.dataset.opsPreset !== 'monitor') {
+      if (target) {
         if (!target.value) { target.focus(); return toast('레이아웃을 적용할 터미널을 선택하세요.'); }
         const id = target.value;
         if (!state.terms.some(t => String(t.id) === id && t.exited === null)) return toast('종료된 터미널입니다.');
@@ -796,25 +587,9 @@
     });
   }
 
-  // Global keyboard bindings
-  document.addEventListener('keydown', (e) => {
-    const tag = (document.activeElement?.tagName || '').toLowerCase();
-    const inEditable = tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable || document.activeElement?.closest?.('.xterm');
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'i') {
-      e.preventDefault();
-      openEventInbox();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
-      e.preventDefault();
-      openMultiMonitor();
-      return;
-    }
-    if (!inEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
-      e.preventDefault();
-      openShortcutsModal();
-    }
-  });
+  // Global keyboard bindings (central registry: shortcuts.js)
+  window.HUB_SHORTCUTS?.register?.('eventInbox', openEventInbox);
+  window.HUB_SHORTCUTS?.register?.('shortcutsModal', openShortcutsModal);
 
   async function openCHBookWeb({config,onSave}={}){
     const gen=viewGen;
@@ -1305,7 +1080,7 @@
         select(relay ? {kind:'ai-relay',pane:current} : {kind:'dots'});
       });
       document.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && !panel.hidden) { panel.hidden = true; syncFloatOpen(); }
+        if (ev.key === 'Escape' && !ev.defaultPrevented && !panel.hidden) { ev.preventDefault(); panel.hidden = true; syncFloatOpen(); }
       });
     }).catch(() => {}).finally(()=>document.body.classList.add('assistant-ready'));
   }
@@ -1314,7 +1089,6 @@
   function wireOpsButtons() {
     document.getElementById('btnEventInbox')?.addEventListener('click', openEventInbox);
     document.getElementById('btnCHBook')?.addEventListener('click', openCHBookWeb);
-    document.getElementById('btnMultiMonitor')?.addEventListener('click', openMultiMonitor);
     document.getElementById('btnShortcuts')?.addEventListener('click', openShortcutsModal);
     syncInboxBadge();
     setInterval(() => { if (!document.hidden) syncInboxBadge(); }, 3000);
@@ -1481,7 +1255,6 @@
     applyLayoutPreset,
     openEventInbox,
     openCHBookWeb,
-    openMultiMonitor,
     sendComparison,
     readComparisonLines,
     openShortcutsModal,

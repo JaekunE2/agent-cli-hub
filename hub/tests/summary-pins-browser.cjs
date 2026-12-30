@@ -24,7 +24,7 @@ const errors=[];
       p.setDefaultTimeout(5500);
       p.on('pageerror',e=>errors.push(e.message));
       await p.goto(app.url);
-      await p.keyboard.press('Control+Shift+i');
+      await p.keyboard.press('Alt+Shift+i');
       await p.click('[data-ib-work]');
       await p.waitForSelector('[data-work]');
       await p.selectOption('[data-source]','error');
