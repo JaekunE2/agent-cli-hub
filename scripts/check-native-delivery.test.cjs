@@ -39,6 +39,7 @@ test('integrity list requires native services and rejects stray runtime files be
   put('runtime/ccd.exe');
   a.equal(check().status,0);
   const list=JSON.parse(fs.readFileSync(path.join(dir,'integrity.json')));
+  a.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'payload/integrity.json'))),list);
   a.equal(list.length,12+require('./package-extras.json').length+require('./browser-vendor.cjs').names.length);
   a.ok(list.every(([name,digest])=>!name.includes('node')&&digest.length===32));
   put('runtime/NODE.EXE');

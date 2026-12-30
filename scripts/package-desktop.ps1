@@ -76,6 +76,7 @@ Run-Checked node scripts/check-native-schedule-agent.cjs
 Run-Checked node scripts/check-native-schedule-feeds.cjs
 Run-Checked node scripts/check-native-schedule-archive.cjs
 Run-Checked node scripts/check-native-ui.cjs
+Run-Checked node scripts/check-native-qa-sweep.cjs
 Run-Checked node scripts/check-native-rows.cjs $bridge
 Run-Checked node scripts/check-native-launch.cjs --schedule-only
 Run-Checked node scripts/check-native-stream.cjs
@@ -89,8 +90,8 @@ Run-Checked node scripts/check-native-layout.cjs $bridge
 Run-Checked node scripts/check-usage-client.cjs $bridge
 Run-Checked node scripts/check-migration.cjs $bridge
 Run-Checked node scripts/pack-hub.cjs $base.FullName
-Run-Checked node scripts/check-native-cold-start.cjs $base.FullName
 Run-Checked node scripts/release-manifest.cjs $base.FullName
+Run-Checked node scripts/check-native-cold-start.cjs $base.FullName
 $env:HUB_PAYLOAD_MANIFEST = "$base/integrity.json"
 $desktopTarget = if ($env:HUB_DESKTOP_TARGET) { $env:HUB_DESKTOP_TARGET } else { 'desktop/target' }
 try {

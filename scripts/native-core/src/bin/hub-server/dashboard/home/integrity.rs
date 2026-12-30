@@ -122,19 +122,17 @@ fn parse_digest_32(v: &V) -> Option<[u8; 32]> {
 
 fn find_manifest(exe_path: Option<&Path>, cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     if let Some(exe_dir) = exe_path.and_then(Path::parent) {
+        // Installed servers must never fall back to the development presence check.
+        if exe_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("runtime")) {
+            let root = exe_dir.parent()?;
+            return Some((root.join("integrity.json"), root.to_owned()));
+        }
         let direct = exe_dir.join("integrity.json");
         if direct.is_file() {
             return Some((direct, exe_dir.to_path_buf()));
         }
         if let Some(parent) = exe_dir.parent() {
-            let is_runtime = exe_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("runtime"));
             let parent_manifest = parent.join("integrity.json");
-            if is_runtime && parent_manifest.is_file() {
-                return Some((parent_manifest, parent.to_path_buf()));
-            }
             if parent_manifest.is_file() {
                 return Some((parent_manifest, parent.to_path_buf()));
             }
@@ -214,16 +212,15 @@ fn verify_installed(
     let mut missing = Vec::<String>::new();
     let mut modified = Vec::<String>::new();
 
+    if entries.is_empty() {
+        modified.push("integrity.json".to_owned());
+    }
     for entry in entries {
-        let Some(pair) = entry.as_array() else {
+        let Some(pair) = entry.as_array().filter(|p| p.len() == 2 && p[0].is_string()) else {
+            modified.push("integrity.json".to_owned());
             continue;
         };
-        if pair.len() != 2 {
-            continue;
-        }
-        let Some(rel_raw) = pair[0].as_str() else {
-            continue;
-        };
+        let rel_raw = pair[0].as_str().unwrap_or_default();
         let Some(expected) = parse_digest_32(&pair[1]) else {
             checked += 1;
             modified.push(rel_raw.to_owned());
@@ -453,6 +450,22 @@ mod tests {
         assert_eq!(res["missing"], json!([]));
         assert_eq!(res["modified"], json!([]));
         assert_eq!(res["restartPending"], false);
+    }
+
+    #[test]
+    fn runtime_requires_a_valid_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let exe = root.join("runtime/hub-server.exe");
+        let check = || verify_with_hashes(Some(&exe), root, None, None);
+        assert_eq!(check()["missing"], json!(["integrity.json"]));
+        for invalid in ["[]", "{}", "[null]", "invalid"] {
+            fs::write(root.join("integrity.json"), invalid).unwrap();
+            let res = check();
+            assert_eq!(res["mode"], "installed");
+            assert_eq!(res["ok"], false);
+            assert_eq!(res["modified"], json!(["integrity.json"]));
+        }
     }
 
     #[test]

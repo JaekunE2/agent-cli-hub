@@ -2641,7 +2641,8 @@ window.WORKPLAN_STATE = {
       "workLog": [
         "2026-12-30: Track-B — home-terms-ui.js(homeListsHTML 및 recentRowHTML 양쪽) .record-delete 버튼 및 viewHome 핸들러 추가",
         "검증: check-native-sessions.cjs PASS, build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0",
-        "2026-12-30: QA스윕 PASS: 홈 최근 대화 .record-delete 삭제 버튼 16개 노출 확인"
+        "2026-12-30: QA스윕 PASS: 홈 최근 대화 .record-delete 삭제 버튼 16개 노출 확인",
+        "2026-12-30 verified_pass. Playwright에서 격리된 테스트 세션의 삭제 확인 문구와 삭제 동작, 새로고침 후 화면 및 최근 기록 API에서 제거된 상태를 확인함."
       ],
       "checksDone": {
         "0": true,
@@ -2947,7 +2948,8 @@ window.WORKPLAN_STATE = {
       "workLog": [
         "2026-12-30: Track-D — project-floorplan.js·terminals-ui.js·chat-composer.js에서 project/termId/startedAt 전달로 현재 세션 기준 Floorplan 바인딩 수정",
         "검증: build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0",
-        "2026-12-30: QA스윕 PASS: renderStandaloneFloorplan 가용성 및 세션 컨텍스트 바인딩 확인"
+        "2026-12-30: QA스윕 PASS: renderStandaloneFloorplan 가용성 및 세션 컨텍스트 바인딩 확인",
+        "2026-12-30 pre_existing verified_fail → retry → verified_pass. 워크트리 내부 세션이 서버 및 브라우저에서 숨겨졌음. 로컬 일반 세션을 표시한 후 서로 다른 워크트리 두 곳으로 전환해 코드 구조 요청 경로, 응답 rootDir, 화면 렌더링 확인."
       ],
       "checksDone": {
         "0": true
@@ -3688,7 +3690,8 @@ window.WORKPLAN_STATE = {
       "workLog": [
         "2026-12-30: Track-D — group-wiki.js·shared-reader.js·memory-wiki.js·wiki-layout.js 그룹 위키 본문 내 읽기 방해 세션 이동 버튼 제거",
         "검증: check-native-library.cjs PASS, build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0",
-        "2026-12-30: QA스윕 PASS: group-wiki.js showWiki 드로어 오픈(27자), 본문 내 세션 이동 버튼 0건"
+        "2026-12-30: QA스윕 PASS: group-wiki.js showWiki 드로어 오픈(27자), 본문 내 세션 이동 버튼 0건",
+        "2026-12-30 pre_existing verified_fail → retry → verified_pass. 테스트 그룹 파일 위치 오류로 위키 API가 404를 반환함. 올바른 경로와 note 필드를 사용하고 위키 본문 표시까지 확인함. Playwright 33건 통과, 페이지 예외와 콘솔 오류 0건."
       ],
       "checksDone": {
         "0": true
@@ -4005,8 +4008,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-H",
       "priority": "P1",
-      "status": "work_done",
-      "progress": 90,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "package-desktop.ps1 실행 시 Setup.exe뿐 아니라 경량 업데이트 아티팩트(update zip/manifest + SHA-256)도 함께 생성·검증한다.",
       "rootCause": "현재 전체 설치본만 산출해 인앱 업데이트(#29) 흐름과 연결되지 않는다.",
@@ -4026,18 +4029,19 @@ window.WORKPLAN_STATE = {
       "verifications": [
         "package-desktop.ps1 exit 0 + 업데이트 아티팩트 7z/해시 검증"
       ],
-      "retryCount": 0,
-      "retryNote": "",
+      "retryCount": 2,
+      "retryNote": "CHBook과 채팅 테스트를 분리 재현 후 재검증",
       "workLog": [
         "2026-12-30: Track-H — release-manifest.cjs(--update-manifest), package-desktop.ps1(Agent-CLI-Hub-Update-<ver>.zip/.sha256/update-manifest.json/Setup.exe.sha256 고정 dist/ 이동), check-distribution.cjs(업데이트 아티팩트 검증 추가)",
         "검증: node --check(release-manifest.cjs, check-distribution.cjs) 및 PowerShell 파서 검사 exit 0",
-        "미실행(R3): 전체 릴리스 package-desktop.ps1 실행 및 7z 아티팩트 실검증 미실행 (디스크/시간 절약, 릴리스 시 실행)"
+        "2026-12-30 verified_fail → retry. CHBook 병렬 실행 시 실패, 단독 실행 통과. 브라우저 검사 순차 실행으로 전환. 다음 빌드에서 모의 터미널 첫 입력이 INPUT_BLOCKED로 실패하여 출력 버퍼 준비를 확인한 뒤 전송하도록 수정.",
+        "2026-12-30 verified_pass. scripts/package-desktop.ps1 종료 코드 0. 미서명 테스트 설치 파일 297개 및 업데이트 ZIP 매니페스트 290개 항목 확인. 두 배포 파일 SHA-256 일치. 실제 설치와 업데이트 적용은 미실행."
       ],
       "checksDone": {
-        "0": false
+        "0": true
       },
       "verState": {
-        "0": ""
+        "0": "pass"
       }
     },
     {
@@ -4205,7 +4209,9 @@ window.WORKPLAN_STATE = {
       "retryNote": "",
       "workLog": [
         "2026-12-30: Track-H + OMH-12(I4) + K5 — dashboard/home/integrity.rs(설치 모드 integrity.json SHA-256 감사·개발 모드 코어 바이너리 감사·시작 해시 대비 restartPending), main.rs(init_startup_hash + GET /api/system/verify-integrity), hub-integrity-ui.js(openIntegrityCheck), #btnHubCheck",
-        "검증: hub-server 400/400 PASS (restart_pending_detection/verify_dev_mode/verify_installed_manifest_all_ok), check-native-wave3-qa.cjs PASS (mode=dev, checked=3, okCount=3, #btnHubCheck 드로어 오픈/모드 표시/Esc 닫기)"
+        "검증: hub-server 400/400 PASS (restart_pending_detection/verify_dev_mode/verify_installed_manifest_all_ok), check-native-wave3-qa.cjs PASS (mode=dev, checked=3, okCount=3, #btnHubCheck 드로어 오픈/모드 표시/Esc 닫기)",
+        "2026-12-30 pre_existing verified_fail → retry → verified_pass. 기존 설치본이 검사 목록 누락으로 dev 4건만 확인함. runtime 경로의 개발 모드 전환 차단 및 배포 목록 포함. 첫 디버그 검사 15초 제한 초과 후 무결성 요청에만 120초 허용. 수정된 서버와 배포 자산으로 installed 289/289 확인, 서버 테스트 430건 통과.",
+        "2026-12-30 verified_pass. 새 Setup.exe에서 직접 추출한 런타임에서 check-native-cold-start.cjs dist --installer 종료 코드 0. installed 289/289, 첫 실행과 중복 실행, 브라우저 자산 7종 및 Office 11종 응답 확인."
       ],
       "checksDone": {
         "0": true,

@@ -17,8 +17,7 @@ async function run(){
       bin=path.join(scratch,'runtime');
       require('node:child_process').execFileSync(path.join(process.env.ProgramFiles,'7-Zip/7z.exe'),
         ['x',path.join(base,'Agent-CLI-Hub-Setup.exe'),'-o'+scratch,
-          'runtime/ccd.exe','runtime/hub-server.exe','runtime/ptyhost.exe',
-          'hub/public/*','hub/i18n/*','hub/plugins/*','hub/vendor/*','-x!hub/vendor/office/*.js'],
+          'runtime/*','hub/*','ai-usage/*','research-harness/*','integrity.json'],
         {windowsHide:true});
     }else for(const name of ['public','vendor','plugins','i18n']){
       fs.cpSync(path.join(source,name),path.join(dir,name),{recursive:true,

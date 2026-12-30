@@ -1008,7 +1008,7 @@ function sessionVisibility(runs, groups, allowBranches = groupBranches) {
     if (r.auto && !related(r) && !term && !r.projectId && !projectOfSession(r.sessionId)) return false;
     if (assigned({kind:'recent',item:r})?.hidden) return false;
     if (/[/\\]hub-(?:project-plan|accept-cli|badge-probe|subagent-probe|app-export)-[\w-]+/i.test(r.cwd || '')) return false;
-    return !/[/\\]\.hub-worktrees[/\\]/i.test(r.cwd || '') || (allowBranches && r.branch?.parentSessionId);
+    return !isHubGeneratedWorktree(r.cwd) || (allowBranches && r.branch?.parentSessionId);
   };
   const general = r => related(r) || (!isProjectSubRecent(r) && !r.projectId && !registered.get(r.sessionId)?.projectTask);
   const records = agent => {

@@ -14,6 +14,7 @@ function visit(dir){
     if(d.isSymbolicLink())throw Error('Unexpected linked file: '+name);
     if(d.isDirectory()){visit(file);continue;}
     if(!/\.(?:js|js\.gz|exe|ps1|py|cs|html?|css|svg|wasm|json|woff2|png)$/i.test(name))continue;
+    if(name==='integrity.json'&&!onlyUpdateManifest)continue;
     if(name==='agent-cli-hub.exe'||/\/(?:config|settings|error-mail|package-lock)\.json$/i.test(name))continue;
     const digest=crypto.createHash('sha256').update(fs.readFileSync(file)).digest();
     files.push([name,Array.from(digest)]);
@@ -26,6 +27,7 @@ for(const core of [...require('./package-extras.json'),...require('./browser-ven
 }
 if(!onlyUpdateManifest){
   fs.writeFileSync(path.join(base,'integrity.json'),JSON.stringify(files));
+  fs.copyFileSync(path.join(base,'integrity.json'),path.join(root,'integrity.json'),fs.constants.COPYFILE_EXCL);
   console.log('Startup integrity checks:',files.length);
 }
 if(updateManifestFlag>=0){

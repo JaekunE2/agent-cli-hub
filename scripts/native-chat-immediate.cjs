@@ -15,7 +15,7 @@ function cli(file,mode){
       else out('Queued: '+text+'\r\nEsc to interrupt\r\nPress up to edit\r\n❯ ');
     }else if(b.toString()==='\x1b')out(mode==='confirm'?'Would you like to run?\r\nEnter to confirm\r\n❯ ':'❯ '+text);
   });
-  out('> ');save('');
+  save('');out('Fixture ready\r\n> ');
   setTimeout(()=>process.exit(0),3100);
 }
 module.exports=async({host,api,dir,wait:until})=>{
@@ -24,7 +24,7 @@ module.exports=async({host,api,dir,wait:until})=>{
     const agent=mode==='other'?'agy':mode==='confirm'?'claude':mode;
     const code='('+cli+')("'+id+'","'+mode+'")';
     const t=await host('spawn',{id,cmd:process.execPath,args:['-e',code],cwd:dir,meta:{agent,sessionId}});
-    await until(()=>fs.existsSync(file));
+    await until(async()=> (await host('buf?id='+id)).buf.includes('Fixture ready'));
     const text='Review the second browser fixture.';
     const send=async retry=>api('send',{id,expectedStartedAt:t.startedAt,expectedSessionId:sessionId,
       text,submit:true,immediate:true,resendIfMissing:retry,deliveryId:randomUUID()});

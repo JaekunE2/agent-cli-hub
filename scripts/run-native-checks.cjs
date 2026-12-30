@@ -32,7 +32,7 @@ async function main(){
   const start=Date.now();
   const parallel=[...pending].filter(n=>isolated.has(n));
   // WebView and Chromium fixtures compete for the same desktop and relay timeouts.
-  const browser=new Set(['git-ui','ui','relay-ui','surfaces','git-view','window','code-ui','store-action-ui','store-ui','store-poll','store-settings']);
+  const browser=new Set(['chbook','git-ui','ui','relay-ui','surfaces','git-view','window','code-ui','store-action-ui','store-ui','store-poll','store-settings']);
   const visual=parallel.filter(n=>browser.has(n));
   const queue=parallel.filter(n=>!browser.has(n));
   // Start the slower restart tests first so smaller checks can finish alongside them.

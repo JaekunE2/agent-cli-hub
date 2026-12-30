@@ -7,6 +7,15 @@ module.exports=async({first,started,up,get,bin,port,done})=>{
   a.equal(path.resolve(started.exe),path.join(bin,'hub-server.exe'));
   a(first.pid>0);
   try{
+    if(path.basename(bin).toLowerCase()==='runtime'){
+      const report=await (await get('/api/system/verify-integrity',{signal:AbortSignal.timeout(120000)})).json();
+      a.equal(report.mode,'installed');
+      a.equal(report.ok,true,JSON.stringify({missing:report.missing,modified:report.modified}));
+      const manifest=JSON.parse(require('node:fs').readFileSync(path.join(bin,'../integrity.json')));
+      a.equal(report.checked,manifest.length);
+      a.equal(report.okCount,manifest.length);
+      console.log('Installed integrity passed:',report.checked);
+    }
     const second=up();
     a.equal(second.status,0,second.stderr);
     a.equal(JSON.parse(second.stdout).alreadyRunning,true);

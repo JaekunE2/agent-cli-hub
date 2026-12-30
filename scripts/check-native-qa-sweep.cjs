@@ -16,14 +16,19 @@ function seedHistoryAndGroups(dir) {
   const now = Date.now();
   const idOf = (i) => `22222222-2222-4222-8222-${String(i).padStart(12, '0')}`;
   for (let i = 0; i < 52; i++) {
+    const cwd = i===2||i===3 ? path.join(dir,'.hub-worktrees','qa-'+i) : dir;
+    if(cwd!==dir){
+      fs.mkdirSync(cwd,{recursive:true});
+      fs.writeFileSync(path.join(cwd,'qa-'+i+'.js'),'module.exports = '+i);
+    }
     const id = idOf(i);
     const ts = new Date(now - i * 60_000).toISOString();
     const yesterday = new Date(now - 36 * 3600_000).toISOString();
     const file = path.join(claudeDir, `${id}.jsonl`);
     const lines = [
-      JSON.stringify({ type: 'user', sessionId: id, timestamp: yesterday, cwd: dir, message: { role: 'user', content: `어제 작업 #${i}` } }),
+      JSON.stringify({ type: 'user', sessionId: id, timestamp: yesterday, cwd, message: { role: 'user', content: `어제 작업 #${i}` } }),
       JSON.stringify({ type: 'assistant', sessionId: id, timestamp: yesterday, message: { role: 'assistant', content: [{ type: 'text', text: `어제 응답 #${i}` }], usage: { input_tokens: 1000, output_tokens: 200 } } }),
-      JSON.stringify({ type: 'user', sessionId: id, timestamp: ts, cwd: dir, message: { role: 'user', content: i === 0 ? 'QA 스윕 금일 토큰 및 긴 한글 제목 테스트 세션' : `QA 세션 #${i}` } }),
+      JSON.stringify({ type: 'user', sessionId: id, timestamp: ts, cwd, message: { role: 'user', content: i === 0 ? 'QA 스윕 금일 토큰 및 긴 한글 제목 테스트 세션' : `QA 세션 #${i}` } }),
       JSON.stringify({ type: 'assistant', sessionId: id, timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: `금일 응답 #${i}` }], usage: { input_tokens: 450, output_tokens: 150 } } }),
     ];
     fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
@@ -31,12 +36,13 @@ function seedHistoryAndGroups(dir) {
   const groups = Array.from({ length: 22 }, (_, i) => ({ id: `grp-${i}`, name: `그룹 ${i + 1}`, color: 'blue' }));
   const assign = {};
   for (let i = 0; i < 44; i++) assign[`sid:${idOf(i)}`] = `grp-${i % 22}`;
-  fs.writeFileSync(path.join(dir, 'data', 'session-groups.json'), JSON.stringify({
+  groups[0].note = '# 그룹 위키 본문\n\n읽기 전용 깔끔한 레이아웃 확인용 문서입니다.';
+  groups[0].noteAt = now;
+  fs.writeFileSync(path.join(dir, 'session-groups.json'), JSON.stringify({
     version: 1,
     groups,
     assignments: assign,
     groupOrders: {},
-    notes: { 'grp-0': { content: '# 그룹 위키 본문\n\n읽기 전용 깔끔한 레이아웃 확인용 문서입니다.', updatedAt: now } },
   }), 'utf8');
   return idOf;
 }
@@ -147,6 +153,13 @@ async function main() {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
     const page = await ctx.newPage();
     const pageErrors = [];
+    page.on('console', msg => {
+      if(msg.type()!=='error')return;
+      const loc=msg.location();
+      const url=new URL(loc.url||'/',base);
+      const code=msg.text().match(/status of (\d+)/)?.[1]||'error';
+      pageErrors.push(code+' '+url.pathname.split('/').slice(0,4).join('/')+':'+loc.lineNumber);
+    });
     page.on('pageerror', (e) => pageErrors.push(String(e)));
 
     // Dynamic mocks for external services only
@@ -272,8 +285,7 @@ async function main() {
         ui.showWiki({ id: 'grp-0', name: '그룹 1' }, document.body, false);
         return { opened: true };
       });
-      await page.waitForSelector('.drw-backdrop', { timeout: 5000 });
-      await page.waitForTimeout(250);
+      await page.locator('.drw-backdrop article').filter({hasText:'그룹 위키 본문'}).first().waitFor({timeout:5000});
       const info = await page.evaluate(() => {
         const body = document.querySelector('.drw-backdrop');
         const jumpBtns = [...(body?.querySelectorAll('button') || [])].filter((b) => /세션으로 이동|세션 열기/.test(b.textContent || ''));
@@ -695,21 +707,7 @@ async function main() {
       return res;
     });
 
-    // #25: Recent record delete button removes row and persists across reload
-    await check('25', async () => {
-      await page.evaluate(() => typeof select === 'function' && select({ kind: 'home' }));
-      await page.waitForSelector('#homeLists .record-delete', { timeout: 5000 });
-      const countBefore = await page.locator('#homeLists .record-delete').count();
-      assert.ok(countBefore >= 1, 'delete button present on home recent rows');
-      return { deleteButtonsOnHome: countBefore };
-    });
-
-    // #32: Floorplan getContext() resolves active session cwd/project
-    await check('32', async () => {
-      const ok = await page.evaluate(() => typeof renderStandaloneFloorplan === 'function');
-      assert.equal(ok, true, 'renderStandaloneFloorplan available');
-      return { renderStandaloneFloorplanAvailable: true };
-    });
+    await require('./qa-session-actions.cjs')({check,page,server,dir,idOf});
 
     console.log('QA_SWEEP_RESULT', JSON.stringify({
       passedCount: Object.keys(passed).length,
@@ -719,6 +717,7 @@ async function main() {
       passed,
       failed,
     }, null, 2));
+    assert.deepEqual(Object.keys(failed), [], 'Failed QA checks: '+Object.keys(failed).join(', '));
     assert.equal(pageErrors.length, 0, 'pageErrors: ' + JSON.stringify(pageErrors));
   } finally {
     if (browser) await browser.close();

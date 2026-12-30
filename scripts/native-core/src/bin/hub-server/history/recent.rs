@@ -34,7 +34,7 @@ pub fn list(q:&Params,remote:bool)->Option<V>{
         if info.gemini["cli"]==true{return None}
         let title=policy.title(id,&info);
         if title.is_empty()||info.auto&&!include_auto{return None}
-        if !include_internal&&(info.cwd.contains(".hub-worktrees")||info.cwd.contains("store-apps")
+        if !include_internal&&((remote&&info.cwd.contains(".hub-worktrees"))||info.cwd.contains("store-apps")
             ||["Reply exactly HUB-","Create a proposed work plan only.","You are an independent automated reviewer",
                 "Read the entire UTF-8 project task file at","[OpenClaw 비서 시스템 지침]"]
                 .iter().any(|s|info.first.starts_with(s))){return None}
