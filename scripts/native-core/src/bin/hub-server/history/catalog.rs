@@ -3,6 +3,7 @@ use std::{sync::{Mutex,Arc},time::{Instant,Duration},collections::HashMap};
 #[derive(Clone)]
 pub struct List{pub files:Arc<Vec<Source>>,by_id:Arc<HashMap<String,usize>>,at:Instant}
 impl List{
+    pub(super) fn get(&self,id:&str)->Option<&Source>{self.files.get(*self.by_id.get(id)?)}
     pub(crate) fn cached_time(&self,id:&str)->Option<u64>{
         let source=self.files.get(*self.by_id.get(id)?)?;
         source.mtime.duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_millis() as u64)
@@ -14,7 +15,7 @@ pub fn list(force:bool)->Option<List>{
     static DISCOVER:Mutex<()>=Mutex::new(());
     let requested=Instant::now();
     let cached=||LIST.lock().ok()?.as_ref()
-        .filter(|d|d.at>=requested||!force&&d.at.elapsed()<Duration::from_secs(3)).cloned();
+        .filter(|d|d.at>=requested||!force&&d.at.elapsed()<Duration::from_secs(10)).cloned();
     if let Some(data)=cached(){return Some(data)}
     // Open transcripts can keep using their known source during a refresh.
     let _scan=DISCOVER.lock().ok()?;

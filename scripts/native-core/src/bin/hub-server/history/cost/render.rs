@@ -25,7 +25,12 @@ impl Summary{
         };
         self.parts.iter().zip(rates).map(|(&n,r)|n as f64*r).sum::<f64>()/1e6
     }
-    pub(super) fn view(self,agent:&str)->Option<V>{
+    pub(super) fn today_view(self)->V{
+        let mut v=self.usage();
+        v["short"]=short(self.total).into();
+        v
+    }
+    pub(super) fn view_with_today(self,agent:&str,today:Option<Summary>)->Option<V>{
         if self.total==0{return None}
         let [input,output,read,write]=self.parts;
         let pct=(100.*read as f64/input.saturating_add(read).max(1) as f64).round() as u64;
@@ -42,6 +47,13 @@ impl Summary{
         v["label"]=label.into();
         v["detail"]=detail.into();
         v["estUsd"]=json!((raw*scale).round()/scale);
+        if let Some(t)=today.filter(|s|s.total>0){
+            v["today"]=t.today_view();
+        }
         Some(v)
+    }
+    #[allow(dead_code)]
+    pub(super) fn view(self,agent:&str)->Option<V>{
+        self.view_with_today(agent,None)
     }
 }

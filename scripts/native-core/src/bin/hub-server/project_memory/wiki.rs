@@ -21,8 +21,13 @@ pub(super) fn policy(s:&Store,b:&V)->Output{
         if let Some(raw)=original{files::edit(&file,data.as_bytes(),&raw)?}
         else{files::create(&file,data.as_bytes())?}
     }
-    Ok(json!({"binding":cfg.binding,"agent":text(&cfg.raw["projects"][&s.key]),
-        "includeRequest":cfg.raw["includeRequests"][&s.key]==true,"readOnly":cfg.external}))
+    let proj=text(&cfg.raw["projects"][&s.key]);
+    let default_agent=text(&cfg.raw["defaultAgent"]);
+    let inherited=proj.is_empty()&&!default_agent.is_empty();
+    let effective=if proj.is_empty(){default_agent}else{proj};
+    let include_req=if proj.is_empty(){cfg.raw["defaultIncludeRequests"]==true}else{cfg.raw["includeRequests"][&s.key]==true};
+    Ok(json!({"binding":cfg.binding,"agent":proj,"effectiveAgent":effective,"inheritedDefault":inherited,
+        "includeRequest":include_req,"readOnly":cfg.external}))
 }
 pub(super) fn inspect(s:&Store,token:&str)->Output{
     let links=links::load()?;

@@ -1,31 +1,43 @@
 use super::{V,json,catalog,policy,Params,pack};
+use std::{collections::HashSet,time::Instant};
 pub fn list(q:&Params,remote:bool)->Option<V>{
+    let t_start=Instant::now();
     let flag=|name:&str|q.get(name).is_some_and(|v|v=="1");
+    let use_branches=flag("branches");
+    let include_auto=flag("auto");
+    let include_internal=flag("includeInternal");
     let limit=q.get("n").and_then(|v|v.parse::<usize>().ok()).unwrap_or(40).min(800);
+    let cap=limit+limit.min(32);
     let agent=q.get("agent").map(String::as_str).unwrap_or("");
     let policy=policy::read()?;
     let archived=policy::archived()?;
     let grouped=policy::grouped()?;
     let mut sessions=vec![];
+    let mut seen:HashSet<String>=HashSet::new();
+    let mut scanned=0usize;
+    let mut preview_us=0u64;
+    let t_disc=Instant::now();
     let all=catalog::list(flag("fresh"))?;
-    for src in all.files.iter(){
+    let discover_ms=t_disc.elapsed().as_millis() as u64;
+    let mut visit=|src:&super::Source|->Option<V>{
         let id=&src.id;
-        if !agent.is_empty()&&agent!=src.agent||policy.hidden.contains(id)||archived.contains(id){continue}
-        let edge=if flag("branches"){policy.lineage(id)}else{V::Null};
+        if !seen.insert(id.clone()){return None}
+        if !agent.is_empty()&&agent!=src.agent||policy.hidden.contains(id)||archived.contains(id){return None}
+        let edge=if use_branches{policy.lineage(id)}else{V::Null};
         let parent=&edge["parent"];
         let count=edge["children"].as_array().map_or(0,Vec::len);
-        if sessions.len()>=limit+limit.min(32)&&!grouped.contains(id)&&parent.is_null()&&count==0{
-            if grouped.is_empty()&&!flag("branches"){break}
-            continue
-        }
-        let Some(info)=catalog::preview(src)else{continue};
-        if info.gemini["cli"]==true{continue}
+        scanned+=1;
+        let t_prev=Instant::now();
+        let info=catalog::preview(src);
+        preview_us+=t_prev.elapsed().as_micros() as u64;
+        let info=info?;
+        if info.gemini["cli"]==true{return None}
         let title=policy.title(id,&info);
-        if title.is_empty()||info.auto&&!flag("auto"){continue}
-        if !flag("includeInternal")&&(info.cwd.contains(".hub-worktrees")||info.cwd.contains("store-apps")
+        if title.is_empty()||info.auto&&!include_auto{return None}
+        if !include_internal&&(info.cwd.contains(".hub-worktrees")||info.cwd.contains("store-apps")
             ||["Reply exactly HUB-","Create a proposed work plan only.","You are an independent automated reviewer",
                 "Read the entire UTF-8 project task file at","[OpenClaw 비서 시스템 지침]"]
-                .iter().any(|s|info.first.starts_with(s))){continue}
+                .iter().any(|s|info.first.starts_with(s))){return None}
         let mtime=src.mtime.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
         let mut row=json!({"sessionId":id,"title":title,"agent":src.agent,"mtime":mtime,"auto":info.auto});
         if let Some(time)=info.last_user_at{row["lastUserAt"]=json!(time)}
@@ -42,8 +54,24 @@ pub fn list(q:&Params,remote:bool)->Option<V>{
         }
         super::agy::describe(&mut row,&info,remote);
         super::cost::annotate(&mut row);
-        sessions.push(row);
-        if sessions.len()>=2000{break}
+        Some(row)
+    };
+    for src in all.files.iter(){
+        if sessions.len()>=cap{break}
+        if let Some(row)=visit(src){sessions.push(row)}
+    }
+    if sessions.len()<2000&&(!grouped.is_empty()||use_branches){
+        let mut extra:Vec<&str>=grouped.iter().map(String::as_str).collect();
+        if use_branches{
+            for b in policy.branches["branches"].as_array().into_iter().flatten(){
+                if let Some(p)=b["parentSessionId"].as_str(){extra.push(p)}
+                if let Some(c)=b["childSessionId"].as_str(){extra.push(c)}
+            }
+        }
+        for id in extra{
+            if sessions.len()>=2000{break}
+            if let Some(src)=all.get(id){if let Some(row)=visit(src){sessions.push(row)}}
+        }
     }
     sessions.sort_by_key(|r|std::cmp::Reverse(r["lastUserAt"].as_u64().or_else(||r["mtime"].as_u64())));
     let mut rank=0;
@@ -52,7 +80,10 @@ pub fn list(q:&Params,remote:bool)->Option<V>{
         rank<=limit||r["branch"].is_object()||r["sessionId"].as_str().is_some_and(|id|grouped.contains(id))
     });
     if !remote{crate::workspace::display::annotate(&mut sessions,false)}
-    let mut result=json!({"sessions":sessions});
+    let preview_ms=preview_us/1000;
+    let total_ms=t_start.elapsed().as_millis() as u64;
+    let slow_reason=if total_ms>=200{json!(if discover_ms>=preview_ms{"디스크 스캔"}else{"미리보기 파싱"})}else{V::Null};
+    let mut result=json!({"sessions":sessions,"timing":{"discoverMs":discover_ms,"previewMs":preview_ms,"totalMs":total_ms,"scanned":scanned,"slowReason":slow_reason}});
     pack(&format!("recent:{remote}:{agent}:{limit}"),q,&mut result,"sessions");
     Some(result)
 }

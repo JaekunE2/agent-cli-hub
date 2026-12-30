@@ -1291,7 +1291,7 @@ window.HUB_UX = (() => {
     msgsHost.addEventListener('touchcancel', () => endSwipe(false), { passive: true });
   }
 
-  // ---------- #14 Account Quota Chip ----------
+  // ---------- #14 / #43 Account Quota Chip ----------
   function syncQuotaChip(connBar, { agent = '', accountId = '', term = null, sid = '' } = {}) {
     if (!connBar || !connBar.isConnected) return;
     const apply = (list) => {
@@ -1300,16 +1300,48 @@ window.HUB_UX = (() => {
       let chip = existing[0] || null;
       for (let i = 1; i < existing.length; i++) existing[i].remove();
 
-      const cur = (list || []).find((c) => c.agent === agent && (accountId ? c.id === accountId : c.current)) || null;
-      const fiveH = typeof cur?.fiveH === 'number' ? Math.round(cur.fiveH) : 0;
-      const weekly = typeof cur?.weekly === 'number' ? Math.round(cur.weekly) : 0;
-      const label = fiveH >= 85 ? `⚠ 5h ${fiveH}% · 계정 전환`
-        : weekly >= 85 ? `⚠ 주간 ${weekly}% · 계정 전환` : '';
+      const pool = (list || []).filter((c) => c && c.agent === agent);
+      const explicitAcc = accountId && accountId !== 'auto' ? String(accountId) : '';
+      const email = String(term?.account?.email || '').trim().toLowerCase();
+      const labelHint = String(term?.accountLabel || '').trim().toLowerCase();
+      const hasMeter = (c) => Number.isFinite(c?.fiveH) || Number.isFinite(c?.weekly);
+      const cur = (explicitAcc && pool.find((c) => c.id === explicitAcc || (explicitAcc === 'default' && c.default === true)))
+        || ((email || labelHint) && pool.find((c) => {
+          const ce = String(c.email || '').trim().toLowerCase();
+          const cl = String(c.label || '').trim().toLowerCase();
+          return (email && (ce === email || cl === email || cl.includes(email)))
+            || (labelHint && (cl === labelHint || ce === labelHint));
+        }))
+        || pool.find((c) => c.current || c.active)
+        || pool.find((c) => c.default === true)
+        || pool.find(hasMeter)
+        || null;
 
-      if (!label) {
+      const hasFive = Number.isFinite(cur?.fiveH);
+      const hasWeekly = Number.isFinite(cur?.weekly);
+      if (!hasFive && !hasWeekly) {
         if (chip) chip.remove();
         return;
       }
+
+      const remOf = (v) => Math.max(0, Math.min(100, Math.round(100 - v)));
+      const fiveUsed = hasFive ? Math.round(cur.fiveH) : 0;
+      const weeklyUsed = hasWeekly ? Math.round(cur.weekly) : 0;
+      const fiveRem = hasFive ? remOf(cur.fiveH) : null;
+      const weeklyRem = hasWeekly ? remOf(cur.weekly) : null;
+      const isWarn = (hasFive && fiveUsed >= 85) || (hasWeekly && weeklyUsed >= 85);
+      const meterText = [
+        hasFive ? `5h ${fiveRem}%` : '',
+        hasWeekly ? `주 ${weeklyRem}%` : '',
+      ].filter(Boolean).join(' · ');
+      const label = isWarn ? `⚠ ${meterText}` : meterText;
+      const tipParts = [];
+      if (cur.label || cur.id) tipParts.push(String(cur.label || cur.id));
+      if (hasFive) tipParts.push(`5시간: ${fiveRem}% 남음 (${fiveUsed}% 사용)`);
+      if (hasWeekly) tipParts.push(`주간: ${weeklyRem}% 남음 (${weeklyUsed}% 사용)`);
+      tipParts.push(isWarn ? '클릭하여 계정 전환' : '클릭하여 추천 계정으로 전환');
+      const title = tipParts.join(' · ');
+
       if (!chip) {
         chip = document.createElement('button');
         chip.type = 'button';
@@ -1317,11 +1349,18 @@ window.HUB_UX = (() => {
         chip.dataset.uxQuotaChip = '1';
         connBar.insertBefore(chip, connBar.querySelector('[data-chat-tools]') || null);
       }
-      chip.textContent = label;
-      chip.classList.add('warn');
-      chip.onclick = () => {
-        if (typeof switchRecommended === 'function') switchRecommended(sid || term?.sessionId || '', term?.id || '', chip);
-      };
+      if (chip.textContent !== label) chip.textContent = label;
+      if (chip.classList.contains('warn') !== isWarn) chip.classList.toggle('warn', isWarn);
+      if (chip.title !== title) chip.title = title;
+      if (chip.getAttribute('aria-label') !== title) chip.setAttribute('aria-label', title);
+      chip._quotaTarget = { sid: sid || term?.sessionId || '', termId: term?.id || '' };
+      if (!chip._quotaBound) {
+        chip._quotaBound = true;
+        chip.onclick = () => {
+          const target = chip._quotaTarget || {};
+          if (typeof switchRecommended === 'function') switchRecommended(target.sid, target.termId, chip);
+        };
+      }
     };
     if (window.HUB_DIRECT_CLI?.getCandidates) {
       window.HUB_DIRECT_CLI.getCandidates().then(apply).catch(() => {});

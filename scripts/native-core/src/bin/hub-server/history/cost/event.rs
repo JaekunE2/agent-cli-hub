@@ -20,7 +20,8 @@ impl Counters{
             goal.context(&e.payload.turn_id,&info);
             if !info["total_token_usage"].is_object(){return}
             self.weekly.tally(&e.timestamp,&e.payload.turn_id,&info,&e.payload.rate_limits);
-            self.codex(&info["total_token_usage"],info["last_usage_includes_reasoning"]!=false);
+            self.codex(&info["total_token_usage"],info.get("last_token_usage"),
+                info["last_usage_includes_reasoning"]!=false,day_key(&e.timestamp));
             self.record(before,"codex",&e.payload.turn_id,goal)
         }
     }
@@ -32,17 +33,23 @@ impl Counters{
                 let info=&e["payload"]["info"];
                 goal.context(&e["payload"]["turn_id"],info);
                 let u=&info["total_token_usage"];
-                if u.is_object(){self.codex(u,info["last_usage_includes_reasoning"]!=false)}
+                if u.is_object(){
+                    self.codex(u,info.get("last_token_usage"),
+                        info["last_usage_includes_reasoning"]!=false,
+                        e["timestamp"].as_str().and_then(day_key))
+                }
             }
             "claude" if e["type"]=="assistant"&&e["message"]["usage"].is_object()&&e["isSidechain"]!=true=>{
                 let u=&e["message"]["usage"];
                 self.increment(key([&e["message"]["id"],&e["uuid"],&e["timestamp"]]),
-                    ["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"].map(|k|n(&u[k])))
+                    ["input_tokens","output_tokens","cache_read_input_tokens","cache_creation_input_tokens"].map(|k|n(&u[k])),
+                    e["timestamp"].as_str().and_then(day_key))
             }
             "agy" if e["type"]=="PLANNER_RESPONSE"=>{
                 let fields=["input_tokens","output_tokens","cache_read_tokens","cache_write_tokens"];
                 if fields.iter().any(|k|e[*k].is_u64()){
-                    self.increment(key([&e["step_index"],&e["created_at"],&V::Null]),fields.map(|k|n(&e[k])))
+                    self.increment(key([&e["step_index"],&e["created_at"],&V::Null]),fields.map(|k|n(&e[k])),
+                        e["created_at"].as_str().and_then(day_key))
                 }
             }
             _=>{}

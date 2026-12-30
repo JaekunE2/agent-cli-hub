@@ -64,67 +64,109 @@ function openMemoryWiki(request,attach,shared){
     };
     const heading=put('h2',p.title);
     heading.tabIndex=-1;
-    put('small',p.id);
-    if(p.changedSources)put('p','원문 변경 · 재학습 전까지 자동 참조 제외 · '+p.changedSources.join(' · '));
-    if(p.needsLearning)put('p','연결된 문서가 이전 원문을 사용 중입니다. 이 원문으로 다시 학습하세요.');
+    const subParts=[p.id];
+    if(p.mtime)subParts.push(new Date(p.mtime).toLocaleString(typeof uiLocale==='function'?uiLocale():undefined));
+    put('small',subParts.join(' · '));
+    const pills=document.createElement('div');
+    pills.className='mw-links';
+    const addPill=(label,cls='')=>{
+      const el=document.createElement('span');
+      el.className='badge'+(cls?' '+cls:'');
+      el.textContent=label;
+      pills.append(el);
+    };
     if(p.meta){
       const {tags,confidence,source,sources}=p.meta;
-      if(tags?.length)put('small',tags.map(t=>'#'+t).join(' '));
-      if(confidence?.length)put('small','신뢰도 · '+confidence.join(', '));
-      if(source||sources)put('small','출처 · '+[...source||[],...sources||[]].join(', '));
+      for(const t of tags||[])addPill('#'+t);
+      if(confidence?.length)addPill('신뢰도 · '+confidence.join(', '));
+      if(source||sources)addPill('출처 · '+[...source||[],...sources||[]].join(', '));
     }
+    if(p.changedSources)addPill('원문 변경 · 자동 참조 제외','warn');
+    if(p.needsLearning)addPill('재학습 필요','warn');
     const issues=Object.keys(checks).filter(k=>hit(p,k));
-    if(issues.length)put('p',issues.map(k=>checks[k]+(Array.isArray(p[k])?' · '+p[k].join(', '):'')).join('\n'));
-    const group=put('div','');
-    group.className='mw-links';
-    if(p.out.length+p.back.length){
-      const toggle=button(group,'연결 그래프',()=>{
-        const on=group.classList.toggle('mw-graph');
-        toggle.textContent=on?'목록으로':'연결 그래프';
-        toggle.setAttribute('aria-pressed',String(on));
+    for(const k of issues)addPill(checks[k]+(Array.isArray(p[k])?' ('+p[k].length+')':''),'warn');
+    if(pills.childElementCount)doc.append(pills);
+    if(typeof sharedReader==='function')sharedReader(doc,p,byId,show);
+    else put('pre',p.text);
+    if(!shared){
+      const use=button(doc,'근거 추가 · 전달 전 검토',async()=>{
+        const ref='[['+p.id.slice(0,-3)+']]';
+        const text='출처: '+ref+'\n'+p.text.slice(0,3000)+(p.text.length>3000?'\n(이하 생략)':'');
+        if(attach(text))await d.close();
+        else use.textContent='12,000자를 넘습니다. 기존 내용을 줄여 주세요.';
       });
-      toggle.setAttribute('aria-pressed','false');
-      const center=document.createElement('strong');
-      center.textContent=p.title;
-      group.append(center);
-      const searchLinks=document.createElement('input');
-      searchLinks.type='search';
-      searchLinks.placeholder='연결 문서 제목 · 폴더로 필터';
-      searchLinks.setAttribute('aria-label',searchLinks.placeholder);
-      searchLinks.oninput=()=>{
-        const term=searchLinks.value.trim().normalize('NFC').toLowerCase();
-        for(const link of group.querySelectorAll('[data-neighbor]'))
-          link.hidden=!link.dataset.neighbor.includes(term);
-      };
-      group.append(searchLinks);
+      use.className='primary';
     }
-    const reaches=new Set([p.id]),queue=[p.id];
-    while(queue.length){
-      for(const parent of byId.get(queue.pop()).back){
-        if(reaches.has(parent))continue;
-        reaches.add(parent);queue.push(parent);
+    const neighborIds=[...new Set([...p.out,...p.back])];
+    if(neighborIds.length||issues.length||p.changedSources){
+      const navBox=document.createElement('details');
+      const navSummary=document.createElement('summary');
+      navSummary.textContent='연결 문서 · 점검 정보'+(neighborIds.length?' ('+neighborIds.length+')':'');
+      navBox.append(navSummary);
+      if(p.changedSources){
+        const w=document.createElement('p');
+        w.textContent='원문 변경 · 재학습 전까지 자동 참조 제외 · '+p.changedSources.join(' · ');
+        navBox.append(w);
       }
-    }
-    for(const id of new Set([...p.out,...p.back])){
-      const type=p.out.includes(id)?p.back.includes(id)?'↔ 양방향':reaches.has(id)?'↻ 순환':'→ 연결':'← 역링크';
-      const page=byId.get(id);
-      const link=button(group,type+' · '+page.title,()=>show(page));
-      link.title=id;
-      link.dataset.neighbor=(page.title+' '+id).normalize('NFC').toLowerCase();
+      if(p.needsLearning){
+        const w=document.createElement('p');
+        w.textContent='연결된 문서가 이전 원문을 사용 중입니다. 이 원문으로 다시 학습하세요.';
+        navBox.append(w);
+      }
+      if(issues.length){
+        const w=document.createElement('p');
+        w.textContent=issues.map(k=>checks[k]+(Array.isArray(p[k])?' · '+p[k].join(', '):'')).join('\n');
+        navBox.append(w);
+      }
+      const group=document.createElement('div');
+      group.className='mw-links';
+      if(p.out.length+p.back.length){
+        const toggle=button(group,'연결 그래프',()=>{
+          const on=group.classList.toggle('mw-graph');
+          toggle.textContent=on?'목록으로':'연결 그래프';
+          toggle.setAttribute('aria-pressed',String(on));
+        });
+        toggle.setAttribute('aria-pressed','false');
+        const center=document.createElement('strong');
+        center.textContent=p.title;
+        group.append(center);
+        const searchLinks=document.createElement('input');
+        searchLinks.type='search';
+        searchLinks.placeholder='연결 문서 제목 · 폴더로 필터';
+        searchLinks.setAttribute('aria-label',searchLinks.placeholder);
+        searchLinks.oninput=()=>{
+          const term=searchLinks.value.trim().normalize('NFC').toLowerCase();
+          for(const link of group.querySelectorAll('[data-neighbor]'))
+            link.hidden=!link.dataset.neighbor.includes(term);
+        };
+        group.append(searchLinks);
+      }
+      const reaches=new Set([p.id]),queue=[p.id];
+      while(queue.length){
+        for(const parent of byId.get(queue.pop()).back){
+          if(reaches.has(parent))continue;
+          reaches.add(parent);queue.push(parent);
+        }
+      }
+      for(const id of neighborIds){
+        const type=p.out.includes(id)?p.back.includes(id)?'↔ 양방향':reaches.has(id)?'↻ 순환':'→ 연결':'← 역링크';
+        const page=byId.get(id);
+        const link=button(group,type+' · '+page.title,()=>show(page));
+        link.title=id;
+        link.dataset.neighbor=(page.title+' '+id).normalize('NFC').toLowerCase();
+      }
+      navBox.append(group);
+      doc.append(navBox);
     }
     if(shared){
-      sharedActions({doc,page:p,byId,button,shared,reload:load,close:()=>d.close()});
-    }else{
-    const use=button(doc,'근거 추가 · 전달 전 검토',async()=>{
-      const ref='[['+p.id.slice(0,-3)+']]';
-      const text='출처: '+ref+'\n'+p.text.slice(0,3000)+(p.text.length>3000?'\n(이하 생략)':'');
-      if(attach(text))await d.close();
-      else use.textContent='12,000자를 넘습니다. 기존 내용을 줄여 주세요.';
-    });
-    use.className='primary';
+      const extra=document.createElement('details');
+      const extraSum=document.createElement('summary');
+      extraSum.textContent='AI 질문 · 종합 · 문서 작업';
+      const extraHost=document.createElement('div');
+      extra.append(extraSum,extraHost);
+      doc.append(extra);
+      sharedActions({doc:extraHost,page:p,byId,button,shared,reload:load,close:()=>d.close()});
     }
-    if(shared)sharedReader(doc,p,byId,show);
-    else put('pre',p.text);
     doc.scrollTop=0;
     if(jump)heading.focus();
   }

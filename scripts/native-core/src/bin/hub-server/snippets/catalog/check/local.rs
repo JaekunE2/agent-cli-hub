@@ -1,0 +1,169 @@
+use super::*;
+
+fn is_invisible(c:char)->bool{
+    matches!(c,'\u{200b}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
+fn has_frontmatter_close(src:&str)->bool{
+    let mut lines=src.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim)!=Some("---"){return false}
+    lines.any(|l|matches!(l.trim(),"---"|"..." ))
+}
+
+fn body_after_frontmatter(src:&str)->(usize,&str){
+    let clean=src.trim_start_matches('\u{feff}');
+    let mut lines=clean.split_inclusive('\n');
+    let Some(first)=lines.next() else{return (1,clean)};
+    if first.trim()!="---"{return (1,clean)}
+    let mut offset=first.len();
+    let mut line_no=2usize;
+    for l in lines{
+        offset+=l.len();
+        line_no+=1;
+        if matches!(l.trim(),"---"|"..."){return (line_no,&clean[offset..])}
+    }
+    (1,clean)
+}
+
+fn issue(level:&str,rule:&str,line:Option<usize>,hint:&str)->V{
+    json!({"level":level,"rule":rule,"line":line,"hint":hint})
+}
+
+pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>)->R<V>{
+    let raw=if let Some(d)=draft{
+        d.to_owned()
+    }else{
+        let entry=v.files.iter().find(|(rel,data)|{
+            data.is_some()&&rel.components().count()==1&&rel.file_name().and_then(|s|s.to_str())==Some("SKILL.md")
+        }).ok_or(MISS)?;
+        let bytes=entry.1.as_deref().ok_or(MISS)?;
+        String::from_utf8(bytes.to_vec()).map_err(|_|BAD)?
+    };
+    let folder=id.file_name().and_then(|s|s.to_str()).unwrap_or_default();
+    let mut issues=vec![];
+    let mut errors=0u64;
+    let mut warnings=0u64;
+    let mut score=100i64;
+    let mut push=|level:&str,rule:&str,line:Option<usize>,hint:&str|{
+        match level{
+            "critical"|"high"=>{errors+=1;score-=25;}
+            "medium"=>{warnings+=1;score-=8;}
+            "low"=>{warnings+=1;score-=2;}
+            _=>{}
+        }
+        issues.push(issue(level,rule,line,hint));
+    };
+
+    // 1. Unicode / BOM check
+    let mut uni_ok=true;
+    if raw.starts_with('\u{feff}'){
+        uni_ok=false;
+        push("low","bom_marker",Some(1),"UTF-8 BOM 마커를 제거하세요.");
+    }
+    if let Some((idx,_))=raw.lines().enumerate().find(|(_,l)|l.chars().any(is_invisible)){
+        uni_ok=false;
+        push("medium","isolated_invisible_char",Some(idx+1),"보이지 않는 제어 문자를 확인하세요.");
+    }
+
+    // 2. Frontmatter schema check
+    let mut schema_ok=true;
+    let info=frontmatter::parse(&raw);
+    if !has_frontmatter_close(&raw){
+        schema_ok=false;
+        push("high","yaml_syntax",Some(1),"상단 YAML 머리말(--- ... ---)이 없거나 닫히지 않았습니다.");
+    }else{
+        if info.name.is_empty(){
+            schema_ok=false;
+            push("high","missing_name",Some(1),"머리말에 name 필드를 추가하세요.");
+        }else if !folder.is_empty()&&info.name!=folder{
+            schema_ok=false;
+            push("high","name_mismatch",Some(1),"SKILL.md의 name과 폴더 이름을 맞추세요.");
+        }
+        if info.description.is_empty(){
+            schema_ok=false;
+            push("high","missing_description",Some(1),"머리말에 description 필드를 추가하세요.");
+        }else if info.description.chars().count()<12{
+            push("low","description_trigger",Some(1),"설명 첫 60자에 언제 사용하는지 구체적으로 적으세요.");
+        }
+    }
+
+    // 3. Body quality check
+    let (body_line,body)=body_after_frontmatter(&raw);
+    let mut quality_ok=true;
+    let has_heading=body.lines().any(|l|l.trim_start().starts_with("# "));
+    if !has_heading{
+        quality_ok=false;
+        push("medium","body_heading",Some(body_line),"머리말 다음에 # 제목을 추가하세요.");
+    }
+    let line_count=raw.lines().count();
+    if line_count>500{
+        quality_ok=false;
+        push("medium","line_count",Some(501),"긴 설명은 references/로 분리하세요.");
+    }
+    if raw.len()>32*1024{
+        quality_ok=false;
+        push("low","manifest_size",None,"세부 자료를 분리해 SKILL.md 크기를 줄이세요.");
+    }
+
+    // 4. Structure check
+    let top_files=v.files.iter().filter(|(rel,data)|data.is_some()&&rel.components().count()==1).count();
+    let struct_ok=top_files<=20;
+    if !struct_ok{
+        push("low","unexpected_file",None,"루트 파일이 많습니다. 보조 자료는 하위 폴더로 정리하세요.");
+    }
+
+    let checks=vec![
+        json!({"name":"Frontmatter Schema","status":if schema_ok{"passed"}else{"failed"}}),
+        json!({"name":"Markdown Quality","status":if quality_ok{"passed"}else{"warning"}}),
+        json!({"name":"Unicode & BOM","status":if uni_ok{"passed"}else{"warning"}}),
+        json!({"name":"File Structure","status":if struct_ok{"passed"}else{"warning"}}),
+    ];
+    let score=score.clamp(0,100);
+    let status=if errors>0{"failed"}else{"passed"};
+    Ok(json!({
+        "engine":"local",
+        "checks":checks,
+        "profiles":[{"name":"local-static","notes":[]}],
+        "issues":issues,
+        "status":status,
+        "score":score,
+        "errors":errors,
+        "warnings":warnings,
+        "missing":[]
+    }))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn snap(content:&str)->snapshot::Snapshot{
+        snapshot::Snapshot{hash:"h".into(),files:vec![(PathBuf::from("SKILL.md"),Some(content.as_bytes().to_vec()))]}
+    }
+    #[test]
+    fn valid_skill_passes(){
+        let md="---\nname: demo\ndescription: Use this skill when testing local static checks.\n---\n\n# Demo\n\nBody.\n";
+        let res=run(Path::new("demo"),&snap(md),None).unwrap();
+        assert_eq!(res["engine"],"local");
+        assert_eq!(res["status"],"passed");
+        assert_eq!(res["score"],100);
+        assert_eq!(res["errors"],0);
+    }
+    #[test]
+    fn broken_skill_reports_issues(){
+        let md="\u{feff}# No Frontmatter\nzero\u{200b}width\n";
+        let res=run(Path::new("demo"),&snap(md),None).unwrap();
+        assert_eq!(res["status"],"failed");
+        assert!(res["errors"].as_u64().unwrap()>=1);
+        let rules:Vec<_>=res["issues"].as_array().unwrap().iter().map(|i|i["rule"].as_str().unwrap()).collect();
+        assert!(rules.contains(&"yaml_syntax"));
+        assert!(rules.contains(&"bom_marker"));
+        assert!(rules.contains(&"isolated_invisible_char"));
+    }
+    #[test]
+    fn name_mismatch_fails(){
+        let md="---\nname: other\ndescription: Valid description for skill check.\n---\n\n# Demo\n";
+        let res=run(Path::new("demo"),&snap(md),None).unwrap();
+        assert_eq!(res["status"],"failed");
+        assert!(res["issues"].as_array().unwrap().iter().any(|i|i["rule"]=="name_mismatch"));
+    }
+}

@@ -19,11 +19,15 @@ pub async fn identity(State(h):State<Hub>,headers:HeaderMap)->Reply{
 }
 pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashMap<String,String>>,headers:HeaderMap)->Reply{
     if !crate::schedule_read::local(&headers){return relay_overview(h,q,false).await}
+    let t_total=std::time::Instant::now();
+    let t_pty=std::time::Instant::now();
     let Ok((terms,stream))=h.host.display(&h.auth.token).await else{
         recovery::lost();
         return (StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PTY unavailable"})))
     };
+    let pty_ms=t_pty.elapsed().as_millis() as u64;
     tokio::task::spawn_blocking(move||{
+    let t_dec=std::time::Instant::now();
     let (terms,available)=super::seen::decorate(terms);
     let attention=super::attention::list(true);
     let mut body=json!({
@@ -38,6 +42,10 @@ pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashM
     body["services"]["hub"]["recovery"]=recovery::observe(&h,&body["terms"]);
     body["services"]["hub"]["lastError"]=crate::diagnostics::latest();
     crate::sessions::decorate(&mut body,q.get("groups"),false);
+    let decorate_ms=t_dec.elapsed().as_millis() as u64;
+    let total_ms=t_total.elapsed().as_millis() as u64;
+    let slow_reason=if total_ms>=200{json!(if pty_ms>=decorate_ms{"PTY 조회"}else{"세션 집계"})}else{Value::Null};
+    body["timing"]=json!({"ptyMs":pty_ms,"decorateMs":decorate_ms,"totalMs":total_ms,"slowReason":slow_reason});
     if let Some(previous)=q.get("rows"){rows::pack("overview",&mut body,previous);}
     (StatusCode::OK,Json(body))
     }).await.unwrap_or_else(|_|conflict())

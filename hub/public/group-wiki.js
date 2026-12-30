@@ -101,7 +101,13 @@ export function showWiki(group,parent,project=false) {
     versions.replaceChildren();
     menu.open=!matchMedia('(max-width: 680px)').matches || (firstView && pages.length>1 && !edit);
     q('summary').textContent='문서 목록 · '+pages.length;
-    q('.wiki-common').hidden=edit;
+    const libBtn=q('[data-library]');if(libBtn)libBtn.hidden=edit;
+    const meta=q('[data-wiki-meta]');
+    if(meta){
+      const ts=!edit&&page.updatedAt?new Date(page.updatedAt).toLocaleString(uiLocale()):'';
+      meta.textContent=ts?'수정 · '+ts:'';
+      meta.hidden=!ts;
+    }
     star.hidden=edit;
     paintStar();
     toc.replaceChildren();
@@ -143,13 +149,6 @@ export function showWiki(group,parent,project=false) {
           if(related.childElementCount>=5)break;
           if(t.title?.length>=3 && (page.body||'').includes(t.title))
             link('↗ '+t.title,()=>openProjectTaskDrawer(group,t));
-        }
-      }else{
-        const sg=getSessionGroupsData();
-        for(const t of state.terms||[]){
-          if(related.childElementCount>=5)break;
-          if(!t.exited && groupOfSessionKeys(sessionKeysForEntry({kind:'term',item:t}),sg)?.id===group.id)
-            link('↗ '+(t.title||'t:'+t.id),()=>select({kind:'term',id:t.id},'chat'));
         }
       }
       if(related.textContent)article.append(related);
@@ -206,7 +205,8 @@ export function showWiki(group,parent,project=false) {
     path.innerHTML=pageLink(page);
     list.hidden=false;
     toc.replaceChildren();
-    q('.wiki-common').hidden=true;
+    const libBtn=q('[data-library]');if(libBtn)libBtn.hidden=true;
+    const meta=q('[data-wiki-meta]');if(meta)meta.hidden=true;
     star.hidden=add.hidden=mode.hidden=remove.hidden=use.hidden=undo.hidden=article.hidden=versions.hidden=q('[data-history]').hidden=true;
     status.textContent='';
     bin.textContent='문서로 돌아가기';

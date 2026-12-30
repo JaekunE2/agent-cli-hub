@@ -11,13 +11,14 @@ export const bodyHTML=`<div class="wiki-layout" hidden>
   </details>
   <div class="wiki-page">
     <div class="wiki-path"></div>
-    <div class="wiki-common"><button type="button" class="ghost btn-sm" data-library>공용 LLM 위키</button></div>
     <div class="wiki-heading">
       <h2></h2>
+      <button type="button" class="ghost btn-sm" data-library>공용 LLM 위키</button>
       <button class="ghost" data-star aria-label="문서 즐겨찾기"></button>
       <button class="ghost btn-sm" data-history>버전 기록</button>
       <button class="ghost danger btn-sm" data-delete>${ICO.trash} 삭제</button>
     </div>
+    <div class="ums" data-wiki-meta hidden></div>
     <div data-versions hidden></div>
     <div data-fields hidden>
       <input data-title aria-label="문서 제목" placeholder="문서 제목" maxlength="80">

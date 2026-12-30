@@ -27,45 +27,52 @@ async function wikiMerge(ask,page,id,ids,raw,summary,tools={wikiDigest,wikiEvide
 function sharedReader(box,p,byId,show){
   const labels=new Map();
   const key=s=>s.trim().normalize('NFC').toLowerCase().replace(/\.md$/,'');
-  for(const id of p.out){
-    const page=byId.get(id);
+  for(const id of p.out||[]){
+    const page=byId?.get(id);
+    if(!page)continue;
     for(const name of [id,id.split('/').pop(),page.title,...page.meta?.aliases||[]]){
       const k=key(name);
       labels.set(k,labels.has(k)&&labels.get(k)!==page?null:page);
     }
   }
+  const cleaned=String(p.text||'').replace(/<!--\s*(?:hub-wiki:(?:start|end)|wiki-source:[^>]*)\s*-->/g,'').trim();
   const article=document.createElement('article');
   article.className='md shared-reading';
-  let code;
-  for(const line of p.text.split('\n')){
-    if(/^<!-- (?:hub-wiki:(start|end)|wiki-source:.*) -->$/.test(line))continue;
-    if(/^\s*(?:```|~~~)/.test(line)){
-      if(code)code=null;
-      else{code=document.createElement('pre');article.append(code)}
-      continue;
+  if(typeof md==='function')article.innerHTML=md(cleaned);
+  else{
+    const pre=document.createElement('pre');
+    pre.textContent=cleaned;
+    article.append(pre);
+  }
+  if(labels.size&&typeof document.createTreeWalker==='function'){
+    const re=/\[\[([^\]#|]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
+    const walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT);
+    const nodes=[];
+    let n;
+    while((n=walker.nextNode())){
+      if(n.parentElement?.closest('pre,code,button,a'))continue;
+      if(n.nodeValue&&n.nodeValue.includes('[['))nodes.push(n);
     }
-    if(code){code.append(line+'\n');continue}
-    const heading=line.match(/^(#{1,5})\s+(.+)/);
-    const block=document.createElement(heading?'h'+(heading[1].length+1):'div');
-    const value=heading?.[2]||line;
-    const links=/\[\[([^\]#|]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]|\*\*([^*]+)\*\*|`([^`]+)`/g;
-    let start=0;
-    for(const m of value.matchAll(links)){
-      block.append(value.slice(start,m.index));
-      const target=m[1]&&labels.get(key(m[1]));
-      if(target){
+    for(const node of nodes){
+      const text=node.nodeValue;
+      re.lastIndex=0;
+      let start=0,changed=false;
+      const frag=document.createDocumentFragment();
+      for(const m of text.matchAll(re)){
+        const target=m[1]&&labels.get(key(m[1]));
+        if(!target)continue;
+        changed=true;
+        if(m.index>start)frag.append(text.slice(start,m.index));
         const b=document.createElement('button');
-        b.className='ghost';b.textContent=m[2]||m[1];b.onclick=()=>show(target);
-        block.append(b);
-      }else if(m[3]||m[4]){
-        const el=document.createElement(m[3]?'strong':'code');
-        el.textContent=m[3]||m[4];block.append(el);
-      }else block.append(m[0]);
-      start=m.index+m[0].length;
+        b.type='button';b.className='ghost';b.textContent=m[2]||m[1];
+        b.onclick=()=>show(target);
+        frag.append(b);
+        start=m.index+m[0].length;
+      }
+      if(!changed)continue;
+      if(start<text.length)frag.append(text.slice(start));
+      node.replaceWith(frag);
     }
-    block.append(value.slice(start));
-    if(!value)block.append(document.createElement('br'));
-    article.append(block);
   }
   box.append(article);
 }

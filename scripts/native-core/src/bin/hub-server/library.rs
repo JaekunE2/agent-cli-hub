@@ -32,8 +32,8 @@ fn run(b:&Value,local:bool,token:&str)->Output{
     let action=text(&b["action"]);
     if action!="list"&&b["binding"]!=cfg.binding{return Err(REFRESH.into())}
     match action{
-        "bind"|"inspect"|"vaults"|"recall" if !local=>Err("허브 PC에서 설정하세요.".into()),
-        "bind"|"inspect"|"recall"=>cfg.set(b,token),
+        "bind"|"inspect"|"vaults"|"recall"|"auto-learning" if !local=>Err("허브 PC에서 설정하세요.".into()),
+        "bind"|"inspect"|"recall"|"auto-learning"=>cfg.set(b,token),
         "vaults"=>config::vaults(),
         "list"=>jobs::list(&cfg,b,local,token),
         "jobs"=>jobs::run(&cfg,b,token),

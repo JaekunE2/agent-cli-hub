@@ -10,8 +10,14 @@ pub fn read(root:&Path,token:&str)->R<V>{
         let v=&m["skills"][&n];
         let info=frontmatter::info(&p.join("SKILL.md"));
         let has=info.is_some();
+        let nested_count=if has{0}else{
+            let mut left=512;
+            let mut found=vec![];
+            let _=check::snapshot::targets(&skill_dir,Path::new(&n),&mut left,&mut found);
+            found.len()
+        };
         let info=info.unwrap_or_default();
-        skills.push(json!({"name":n,"path":p,"hasSkillMd":has,
+        skills.push(json!({"name":n,"path":p,"hasSkillMd":has,"nestedCount":nested_count,
             "displayName":if info.name.is_empty(){&n}else{&info.name},
             "description":crate::redaction::clean(&info.description,token),
             "enabled":v["enabled"]!=false,"targets":targets(v,true),

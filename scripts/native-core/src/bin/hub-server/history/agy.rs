@@ -1,5 +1,10 @@
 use super::{Source,files,parse::Info,V,json};
 use crate::library::files as local;
+use std::{collections::HashMap,sync::{LazyLock,Mutex},time::{Duration,Instant,SystemTime}};
+const CACHE_TTL:Duration=Duration::from_secs(10);
+const CACHE_MAX:usize=2048;
+static CLI_CACHE:LazyLock<Mutex<HashMap<String,(Instant,bool)>>>=LazyLock::new(Default::default);
+static ENRICH_CACHE:LazyLock<Mutex<HashMap<String,(Instant,SystemTime,bool,String,Vec<String>)>>>=LazyLock::new(Default::default);
 mod summary;
 pub(in crate::history) use summary::children;
 mod folders;
@@ -24,25 +29,55 @@ pub(super) fn live(path:&std::path::Path)->Option<std::fs::File>{
 }
 
 // Only a matching CLI store can be resumed. IDE transcripts remain readable.
+fn cli_probe(sid:&str)->bool{
+    let Some(home)=std::env::var("USERPROFILE").or_else(|_|std::env::var("HOME")).ok()else{return false};
+    let Some(root)=local::absolute(&home).ok().map(|p|p.join(".gemini/antigravity-cli/conversations"))else{return false};
+    if !local::directory(&root).is_ok_and(|ok|ok){return false}
+    ["db","pb"].iter().any(|ext|{
+        let path=root.join(format!("{sid}.{ext}"));
+        live(&path).and_then(|f|f.metadata().ok()).is_some_and(|m|m.len()>0)
+    })
+}
+
 pub(crate) fn cli(sid:&str)->Option<()>{
     if !files::valid(sid){return None}
-    let home=std::env::var("USERPROFILE").or_else(|_|std::env::var("HOME")).ok()?;
-    let root=local::absolute(&home).ok()?.join(".gemini/antigravity-cli/conversations");
-    if !local::directory(&root).ok()?{return None}
-    for ext in ["db","pb"]{
-        let path=root.join(format!("{sid}.{ext}"));
-        if live(&path).and_then(|f|f.metadata().ok()).is_some_and(|m|m.len()>0){return Some(())}
+    if let Ok(cache)=CLI_CACHE.lock(){
+        if let Some((at,has))=cache.get(sid){
+            if at.elapsed()<CACHE_TTL{return has.then_some(())}
+        }
     }
-    None
+    let has=cli_probe(sid);
+    if let Ok(mut cache)=CLI_CACHE.lock(){
+        if cache.len()>=CACHE_MAX{cache.clear()}
+        cache.insert(sid.to_owned(),(Instant::now(),has));
+    }
+    has.then_some(())
 }
 
 pub(super) fn enrich(src:&Source,info:&mut Info){
     if src.agent!="agy"{return}
-    info.ide_only=cli(&src.id).is_none();
-    let Some(row)=summary::get(src)else{return};
-    if info.title.is_empty(){info.title=row.title}
-    if row.dirs.len()==1{info.cwd=row.dirs[0].clone()}
-    else{info.observed_dirs=row.dirs}
+    if let Ok(cache)=ENRICH_CACHE.lock(){
+        if let Some((at,mtime,ide_only,title,dirs))=cache.get(&src.id){
+            if at.elapsed()<CACHE_TTL&&*mtime==src.mtime{
+                info.ide_only=*ide_only;
+                if info.title.is_empty()&&!title.is_empty(){info.title=title.clone()}
+                if dirs.len()==1{info.cwd=dirs[0].clone()}
+                else if !dirs.is_empty(){info.observed_dirs=dirs.clone()}
+                return
+            }
+        }
+    }
+    let ide_only=cli(&src.id).is_none();
+    info.ide_only=ide_only;
+    let row=summary::get(src);
+    let (title,dirs)=row.map_or_else(||(String::new(),Vec::new()),|r|(r.title,r.dirs));
+    if info.title.is_empty()&&!title.is_empty(){info.title=title.clone()}
+    if dirs.len()==1{info.cwd=dirs[0].clone()}
+    else if !dirs.is_empty(){info.observed_dirs=dirs.clone()}
+    if let Ok(mut cache)=ENRICH_CACHE.lock(){
+        if cache.len()>=CACHE_MAX{cache.clear()}
+        cache.insert(src.id.clone(),(Instant::now(),src.mtime,ide_only,title,dirs));
+    }
 }
 
 pub(super) fn describe(v:&mut V,info:&Info,remote:bool){

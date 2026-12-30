@@ -288,8 +288,11 @@ function sharedSettings(host,data,shared,reload){
     <button data-discover>Obsidian 보관함 찾기</button><div data-vaults role="status"></div>
     <button data-bind>보관함 선택</button><button data-default>허브 기본 저장소로 전환</button>
     <button data-inspect>외부 위키 검사 · 읽기 전용</button>
-    <label><input type="checkbox"> 관련 문서를 AI에 자동 참조</label>
-    <small>켜면 CLI 세션과 프로젝트 작업에 일치하는 공용 문서의 발췌문이 전달됩니다.</small>`;
+    <label><input type="checkbox" data-recall> 관련 문서를 AI에 자동 참조</label>
+    <small>켜면 CLI 세션과 프로젝트 작업에 일치하는 공용 문서의 발췌문이 전달됩니다.</small>
+    <label>자동 위키 학습 (기본 AI) <select data-default-agent><option value="">끔</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">AGY</option></select></label>
+    <label><input type="checkbox" data-default-include-req> 요청 내용도 함께 위키에 포함</label>
+    <small>프로젝트별 별도 설정이 없으면 이 기본 AI로 새 대화의 결정·해결·선호·결과를 공용 위키 대기열에 자동 등록합니다.</small>`;
   host.append(tools);
   tools.querySelector('summary').textContent=data.external?'저장소 전환 · AI 설정':data.custom?location+' · 저장소 변경':'허브에 저장 중 · Obsidian 연결';
   if(data.external===undefined){
@@ -300,8 +303,31 @@ function sharedSettings(host,data,shared,reload){
   }
   tools.open=offline;
   tools.querySelector('p').textContent=(offline?'연결 끊김 · ':data.custom?'연결됨 · ':'기본 폴더 · ')+data.root;
-  const recall=tools.querySelector('input');
+  const recall=tools.querySelector('[data-recall]');
   recall.checked=data.recall;
+  const defaultAgent=tools.querySelector('[data-default-agent]');
+  const defaultReq=tools.querySelector('[data-default-include-req]');
+  defaultAgent.value=data.defaultAgent||'';
+  defaultReq.checked=!!data.defaultIncludeRequests;
+  defaultAgent.disabled=!!data.external;
+  defaultReq.disabled=!!data.external||!defaultAgent.value;
+  async function saveAutoLearning(){
+    const agent=defaultAgent.value;
+    const includeRequests=!!agent&&defaultReq.checked;
+    defaultReq.disabled=!agent;
+    if(!agent)defaultReq.checked=false;
+    try{
+      await shared.call('auto-learning',{agent,includeRequests});
+      return reload();
+    }catch(e){
+      toast(e.message);
+      defaultAgent.value=data.defaultAgent||'';
+      defaultReq.checked=!!data.defaultIncludeRequests;
+      defaultReq.disabled=!!data.external||!defaultAgent.value;
+    }
+  }
+  defaultAgent.onchange=saveAutoLearning;
+  defaultReq.onchange=saveAutoLearning;
   async function change(action,extra,question){
     try{
       if(await confirmHubMessage(question)){

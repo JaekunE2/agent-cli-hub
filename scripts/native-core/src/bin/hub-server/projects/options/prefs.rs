@@ -8,6 +8,16 @@ fn change(data:&mut V,v:&V)->Result<bool>{
     let update=v["updateCli"]!=false;
     let mut clean=json!({});
     settings::choice(&mut clean,v,false).ok_or(BAD)?;
+    let raw_tier=match v.get("serviceTier"){
+        None|Some(V::Null)=>"",
+        Some(t)=>{
+            let st=t.as_str().ok_or(BAD)?;
+            if !matches!(st,""|"default"|"fast"){return Err(BAD)}
+            st
+        }
+    };
+    let service_tier=if agent=="codex"{raw_tier}else{""};
+    clean["serviceTier"]=json!(service_tier);
     let key=match s(&clean["account"]).trim(){
         ""|"__cli__:claude"=>if agent=="claude"{"default".into()}else{format!("__cli__:{agent}")},
         "agy-cli" if agent=="agy"=>"__cli__:agy".to_owned(),
@@ -17,7 +27,8 @@ fn change(data:&mut V,v:&V)->Result<bool>{
         key.starts_with("__cli__:")&&key!=format!("__cli__:{agent}"){return Err(BAD)}
     let prev=&data["byAccount"][&key];
     let cli=&data["byCli"][agent];
-    let same=|r:&V|r["model"]==clean["model"]&&r["effort"]==clean["effort"];
+    let same=|r:&V|r["model"]==clean["model"]&&r["effort"]==clean["effort"]&&
+        r["serviceTier"].as_str().unwrap_or("")==service_tier;
     if prev["agent"]==agent&&same(prev)&&(!update||cli["account"]==key&&same(cli)){return Ok(false)}
     let a=prev["updatedAt"].as_u64().unwrap_or(0);
     let c=cli["updatedAt"].as_u64().unwrap_or(0);
@@ -25,7 +36,7 @@ fn change(data:&mut V,v:&V)->Result<bool>{
         if e["account"]!=a||e["cli"]!=c{return Err((StatusCode::CONFLICT,"다른 화면에서 변경했습니다. 새로고침 후 다시 저장하세요."))}
     }
     let time=(crate::usage::millis() as u64).max(a.max(c).checked_add(1).ok_or(IO)?);
-    let mut item=view::pick(&clean,"model effort");
+    let mut item=view::pick(&clean,"model effort serviceTier");
     item["updatedAt"]=json!(time);
     let mut entry=item.clone();
     entry["agent"]=json!(agent);
@@ -48,7 +59,7 @@ pub(super) fn read(v:Option<&V>)->Result<V>{
     for key in ["byAccount","byCli"]{
         for (id,row) in data[key].as_object().ok_or(IO)?{
             if !row.is_object()||matches!(id.as_str(),"__proto__"|"prototype"|"constructor"){continue}
-            out[key][id]=view::pick(row,"agent account model effort updatedAt");
+            out[key][id]=view::pick(row,"agent account model effort serviceTier updatedAt");
         }
     }
     Ok(out)

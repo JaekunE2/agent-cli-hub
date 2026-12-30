@@ -593,9 +593,15 @@
         sideProjectId = '';
       }
       const pickedProject = sideProjectId ? projects.find((x) => x.id === sideProjectId) || null : null;
+      const sidVal = ctx.sid || getSessionId?.() || '';
+      const termIdVal = ctx.termId || '';
+      const liveTerm = termIdVal
+        ? (st?.terms || []).find((t) => String(t.id) === String(termIdVal))
+        : (sidVal ? (st?.terms || []).find((t) => t.exited === null && t.sessionId === sidVal) : null);
       return {
-        sid: ctx.sid || getSessionId?.() || '',
-        termId: ctx.termId || '',
+        sid: sidVal,
+        termId: termIdVal,
+        startedAt: ctx.startedAt ?? liveTerm?.startedAt ?? '',
         cwd: ctx.cwd || linkedProject?.cwd || '',
         linkedProject,
         project: pickedProject,
@@ -603,11 +609,15 @@
       };
     };
 
+    const specialSig = (ctx) => paneKind === 'floorplan'
+      ? `floorplan|${ctx.linkedProject?.id || ''}|${ctx.termId || ''}|${ctx.sid || ''}|${ctx.cwd || ''}`
+      : `refs|${ctx.project?.id || ''}|${ctx.sid || ''}|${ctx.termId || ''}`;
+
     const renderSpecialPanel = async () => {
       const ctx = resolveSideContext();
       if (paneKind === 'floorplan') {
-        lastRenderedSig = `floorplan|${ctx.linkedProject?.id || ''}|${ctx.cwd}`;
-        if (!ctx.cwd && !ctx.linkedProject) {
+        lastRenderedSig = specialSig(ctx);
+        if (!ctx.cwd && !ctx.linkedProject && !ctx.termId) {
           bodyEl.innerHTML = '<div class="empty" style="padding:24px">이 세션의 작업 폴더(cwd)를 확인할 수 없습니다.</div>';
           return;
         }
@@ -617,7 +627,7 @@
             p: ctx.linkedProject,
             cwd: ctx.cwd,
             gen: typeof viewGen === 'number' ? viewGen : 0,
-            termCtx: { sessionId: ctx.sid, termId: ctx.termId },
+            termCtx: { sessionId: ctx.sid, termId: ctx.termId, startedAt: ctx.startedAt, project: ctx.linkedProject },
           });
         } else {
           bodyEl.innerHTML = '<div class="empty" style="padding:24px">코드 구조 모듈을 불러오는 중입니다.</div>';
@@ -625,7 +635,7 @@
         return;
       }
       if (paneKind === 'refs') {
-        lastRenderedSig = `refs|${ctx.project?.id || ''}|${ctx.sid}|${ctx.termId}`;
+        lastRenderedSig = specialSig(ctx);
         const scopeOpts = [
           (ctx.sid || ctx.termId) ? `<option value=""${!ctx.project ? ' selected' : ''}>현재 세션 산출물</option>` : '',
           ...ctx.projects.map((p) => `<option value="${esc(p.id)}"${p.id === ctx.project?.id ? ' selected' : ''}>프로젝트 · ${esc(p.name)}</option>`),
@@ -673,7 +683,7 @@
         askEl.hidden = true;
         areaEl.hidden = true;
         modesEl.hidden = true;
-        const sig = `${paneKind}|${sideProjectId}|${getSessionId?.() || ''}`;
+        const sig = specialSig(resolveSideContext());
         if (forcePaint || lastRenderedSig !== sig) renderSpecialPanel();
         return;
       }

@@ -1598,7 +1598,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       <label class="nt-account">실행 계정<select id="nAccount"></select></label>
       <details class="new-term-options">
         <summary>모델 및 추론 옵션 <span id="nModelSummary"></span></summary>
-        <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}</div>
+        <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}<label data-n-fast-wrap hidden class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nFastMode"> Codex Fast 모드</label></div>
       </details>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nSkip" checked> YOLO 모드 자동 승인 (Claude · Codex · Antigravity)</label>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nWorktree"> 격리 Git worktree로 시작 <span class="ums">(현재 커밋 기준 · 미커밋 변경 제외)</span></label>
@@ -1627,17 +1627,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const supportsME = (k) => k === 'claude' || k === 'codex' || k === 'agy';
   const account = $('#nAccount',d);
   const nMeCtl = typeof createCliModelEffortController === 'function'
-    ? createCliModelEffortController({
-      modelPick: d.querySelector('[name=modelPick]'),
-      modelIn: d.querySelector('[name=model]'),
-      effortSel: d.querySelector('[name=effort]'),
-      hintEl: d.querySelector('[data-cli-opt-hint]'),
-      initialKind: supportsME(resolvedKind) ? resolvedKind : 'claude',
-      useSavedDefaults: true,
-      persistDefaults: true,
-      getAccount: () => account.value,
-      onOptionsLoaded: () => explain(),
-    })
+    ? createCliModelEffortController({ modelPick: d.querySelector('[name=modelPick]'), modelIn: d.querySelector('[name=model]'), effortSel: d.querySelector('[name=effort]'), fastChk: $('#nFastMode', d), fastWrap: $('[data-n-fast-wrap]', d), hintEl: d.querySelector('[data-cli-opt-hint]'), initialKind: supportsME(resolvedKind) ? resolvedKind : 'claude', useSavedDefaults: true, persistDefaults: true, getAccount: () => account.value, onOptionsLoaded: () => explain() })
     : null;
   const isRemoteCli = (k) => k === 'claude' || k === 'codex';
   const remoteHostSel = $('#nRemoteHost', d);
@@ -5725,7 +5715,7 @@ function initialSelection(previous) {
     $('#view').innerHTML = '<div class="hub-skeleton session-loading" role="status">' + loadingText + '</div>';
   }, 220);
   const overview = refreshOverview();
-  const index = needRecent && refreshRecent();
+  const index = (needRecent || !document.body.classList.contains('side-collapsed')) && refreshRecent();
   const tab = open ? qs.get('tab') : restored?.tab;
   const canReadHistory=historyId && !historyTarget.archivedRecord && !(historyTarget.at >= 0)
     && !['files','floorplan'].includes(tab) && !document.hidden && navigator.onLine!==false;
@@ -5848,7 +5838,7 @@ function initialSelection(previous) {
     else select({ kind: 'home' });
   }
   // Let the selected view claim the first network slots on a busy relay.
-  if (!needRecent) void refreshRecent();
+  if (!needRecent && !index) void refreshRecent();
   if (!needProjects && state.sel.kind !== 'projects') void refreshProjects();
   void syncSharedUiPrefs();
   window.HUB_OPS?.syncInboxBadge?.();

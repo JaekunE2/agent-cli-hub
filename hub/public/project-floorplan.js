@@ -246,7 +246,7 @@
   const pendingScan = new WeakMap();
   const FLOORPLAN_TTL_MS = 120_000;
 
-  async function renderFloorplanInto({ host, p = null, cwd = '', gen, previewCwd = '', termCtx = null, force = false }) {
+  async function renderFloorplanInto({ host, p = null, cwd = '', gen, previewCwd = '', termCtx = null, force = false, candidates = null }) {
     const ico = window.UI_ICO || {};
     if (!host) return;
     const scan = Symbol();
@@ -257,7 +257,58 @@
     const diagramSession = termCtx?.sessionId || currentSessionId() || '';
     const diagramTerm = termCtx?.termId || (state.sel.kind === 'term' ? state.sel.id : '');
     const canShareDiagram = !previewCwd && (p?.id || diagramSession || diagramTerm);
+    const normFpPath = (v) => String(v || '').replaceAll('\\', '/').replace(/[\\/]+$/, '').toLowerCase();
     let activeCwd = version ? version.workspace || '' : previewCwd || cwd || p?.cwd || '';
+    let resolvedDirs = Array.isArray(candidates) ? candidates : [];
+
+    if (!previewCwd && !version && !p?.id) {
+      const liveTerm = diagramTerm ? (state.terms || []).find((t) => String(t.id) === String(diagramTerm)) : null;
+      const startedAt = termCtx?.startedAt ?? liveTerm?.startedAt ?? '';
+      const sessionKey = termCtx?.termId
+        ? `term:${termCtx.termId}`
+        : (liveTerm?.agent && liveTerm?.sessionId ? `session:${liveTerm.agent}:${liveTerm.sessionId}` : '');
+      const list = [];
+      const addDir = (dir, label) => {
+        if (!dir) return;
+        const k = normFpPath(dir);
+        if (!list.some((item) => normFpPath(item.dir) === k)) list.push({ dir, label });
+      };
+      let target = null;
+      if (diagramTerm && startedAt !== '' && startedAt !== null) {
+        try {
+          const qs = new URLSearchParams({ term: String(diagramTerm), startedAt: String(startedAt) });
+          target = await api(`/api/git/target?${qs}`);
+          if (!current()) return;
+        } catch {}
+      }
+      let codeFolder = '';
+      if (liveTerm) {
+        try { codeFolder = window.HUB_CODE?.gitFolderFor?.(liveTerm) || ''; } catch {}
+      }
+      let refDirs = [];
+      if (sessionKey) {
+        try {
+          const f = await api(`/api/sessions/${encodeURIComponent(sessionKey)}/folders`);
+          if (!current()) return;
+          if (Array.isArray(f?.referenceDirs)) refDirs = f.referenceDirs.filter(Boolean);
+        } catch {}
+      }
+      if (target?.pinned && target.cwd) addDir(target.cwd, '선택 대상');
+      if (target?.suggested) addDir(target.suggested, '추천 저장소');
+      if (codeFolder) addDir(codeFolder, '코드');
+      if (target?.startRoot) addDir(target.startRoot, '시작 저장소');
+      for (const r of target?.repos || []) if (r?.root) addDir(r.root, '저장소');
+      if (target?.shell) addDir(target.shell, '터미널');
+      for (const d of refDirs) addDir(d, '참조');
+      if (p?.cwd || cwd) addDir(p?.cwd || cwd, '시작 폴더');
+      resolvedDirs = list;
+      activeCwd = (target?.pinned && target.cwd)
+        || target?.suggested
+        || codeFolder
+        || target?.startRoot
+        || target?.repos?.[0]?.root
+        || (cwd || refDirs[0] || p?.cwd || '');
+    }
 
     let fp, cachedAt = 0;
     if (!activeCwd && !p?.id) {
@@ -299,15 +350,31 @@
     const root = fp.rootDir || activeCwd || p?.name || '';
     const scope = previewCwd ? '선택한 폴더' : version ? 'v' + version.number : p ? '기본 작업' : '세션 폴더';
     const scanTime = (fp.scannedAt ? '' : '조회 ') + new Date(fp.scannedAt || viewed).toLocaleString(uiLocale());
+    const chipsHTML = resolvedDirs.length > 1
+      ? `<div class="row" style="gap:4px;flex-wrap:wrap" role="group" aria-label="분석 폴더 후보">${resolvedDirs.map((c) => {
+          const on = normFpPath(c.dir) === normFpPath(activeCwd);
+          return `<button type="button" class="btn-sm${on ? ' primary' : ' ghost'}" data-fm-dir-chip="${esc(c.dir)}" aria-pressed="${on}" title="${esc(c.dir)}">${esc(c.label)} · ${esc(base(c.dir) || c.dir)}</button>`;
+        }).join('')}</div>`
+      : '';
     const context = `<div class="fm-context"><b>${esc(scope)} · ${esc(base(root) || root)}</b>
       <span>${cachedAt ? '이전 분석' : force ? '재분석' : '현재 폴더 분석'} · ${esc(scanTime)}</span>
-      <code class="fm-scan-root">${esc(root)}</code>`;
+      <code class="fm-scan-root">${esc(root)}</code>${chipsHTML}`;
+    const bindDirChips = () => {
+      host.querySelectorAll('[data-fm-dir-chip]').forEach((btn) => {
+        btn.onclick = () => {
+          const chosen = btn.dataset.fmDirChip;
+          if (!chosen || normFpPath(chosen) === normFpPath(activeCwd)) return;
+          renderFloorplanInto({ host, p, cwd, gen, previewCwd: chosen, termCtx, candidates: resolvedDirs });
+        };
+      });
+    };
     if (!fp.exists || !fp.nodes?.length) {
       host.innerHTML = `<div class="fm-wrap">${context}</div></div>` + buildBlueprintFallback(p, activeCwd);
-      $('#fmRescan', host)?.addEventListener('click', () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force: true }));
+      bindDirChips();
+      $('#fmRescan', host)?.addEventListener('click', () => renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force: true, candidates: resolvedDirs }));
       $('#fmPickDir', host)?.addEventListener('click', () => {
         if (typeof openFolderPickerDialog === 'function') {
-          openFolderPickerDialog(activeCwd, (chosen) => renderFloorplanInto({ host, p, cwd, gen, previewCwd: chosen, termCtx }));
+          openFolderPickerDialog(activeCwd, (chosen) => renderFloorplanInto({ host, p, cwd, gen, previewCwd: chosen, termCtx, candidates: resolvedDirs }));
         }
       });
       host.querySelectorAll('[data-bp-task]').forEach((el) => {
@@ -818,6 +885,7 @@
       const scrollLeft = oldViewport?.scrollLeft || 0;
       const scrollTop = oldViewport?.scrollTop || 0;
       host.innerHTML = `<div class="fm-wrap">${!p ? '<h1 class="sr-only">코드 구조</h1>' : ''}${toolbar}${body}</div>`;
+      bindDirChips();
       showCreated();
 
       const srch = $('#fmSearchIn', host);
@@ -938,7 +1006,7 @@
         }
         return;
       }
-      if (e.target.closest('#fmRescan')) return renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force:true });
+      if (e.target.closest('#fmRescan')) return renderFloorplanInto({ host, p, cwd, gen, previewCwd, termCtx, force:true, candidates: resolvedDirs });
       const share = e.target.closest('#fmShareDiagram');
       if (share && !share.disabled) {
         share.disabled = true;
@@ -958,10 +1026,10 @@
         }
         return;
       }
-      if (e.target.closest('#fmBackProjDir')) return renderFloorplanInto({ host, p, cwd, gen, previewCwd: '', termCtx });
+      if (e.target.closest('#fmBackProjDir')) return renderFloorplanInto({ host, p, cwd, gen, previewCwd: '', termCtx, candidates: resolvedDirs });
       if (e.target.closest('#fmPickDir')) {
         if (typeof openFolderPickerDialog === 'function') {
-          openFolderPickerDialog(activeCwd, (chosen) => renderFloorplanInto({ host, p, cwd, gen, previewCwd: chosen, termCtx }));
+          openFolderPickerDialog(activeCwd, (chosen) => renderFloorplanInto({ host, p, cwd, gen, previewCwd: chosen, termCtx, candidates: resolvedDirs }));
         }
         return;
       }
@@ -1075,11 +1143,11 @@
     return renderFloorplanInto({ host: $('#projectContent'), p, cwd: p?.cwd || '', gen, previewCwd });
   }
 
-  function renderStandaloneFloorplan(cwd, gen, termCtx = null) {
+  function renderStandaloneFloorplan(cwd, gen, termCtx = null, p = null) {
     const view = $('#view');
     if (!view) return;
     view.innerHTML = '<div class="page-wrap" id="standaloneFloorplanHost"></div>';
-    return renderFloorplanInto({ host: $('#standaloneFloorplanHost', view), p: null, cwd, gen, termCtx });
+    return renderFloorplanInto({ host: $('#standaloneFloorplanHost', view), p: p || termCtx?.project || null, cwd, gen, termCtx });
   }
 
   window.projectFloorplan = projectFloorplan;

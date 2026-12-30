@@ -19,6 +19,7 @@ pub fn collect(root:&Path,token:&str)->Result<Scan,String>{
 pub fn list(c:&Config,b:&Value,local:bool,token:&str)->Output{
     let custom=c.external||c.raw.get("parent").is_some();
     let mut out=json!({"binding":c.binding,"external":c.external,"recall":c.raw["recall"]==true,
+        "defaultAgent":text(&c.raw["defaultAgent"]),"defaultIncludeRequests":c.raw["defaultIncludeRequests"]==true,
         "local":local,"custom":custom,"available":false,"pages":[]});
     if local{out["root"]=json!(c.root)}
     let exists=files::directory(&c.data)?&&files::directory(&c.root).unwrap_or(false);

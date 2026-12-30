@@ -25,7 +25,7 @@ function bindProjectExecution(dialog, project) {
     agent.addEventListener('change', sync);
     sync();
     bindProjectAccounts(row, selected?.account || '', { agent: 'custom' }, selected?.model, selected?.effort,
-      { ignoreAgent: id => !id || projectApiMode(id) });
+      { ignoreAgent: id => !id || projectApiMode(id), initServiceTier: selected?.serviceTier || '' });
     bindProjectApiFields(row, agent, row.querySelector('[data-review-cli]'), selected);
     return row;
   });
@@ -48,8 +48,17 @@ function readProjectExecution(dialog) {
   for (const row of dialog.querySelectorAll('[data-project-execution] [data-target]')) {
     const value = name => row.querySelector('[name=' + name + ']').value;
     const agent = value('agent');
-    if (agent) execution[row.dataset.target] = projectApiMode(agent) ? projectApiFormValue({ get: value }, agent)
-      : { agent, account: value('account'), model: value('model').trim(), effort: value('effort') };
+    if (agent) {
+      if (projectApiMode(agent)) {
+        execution[row.dataset.target] = projectApiFormValue({ get: value }, agent);
+      } else {
+        const fastChk = row.querySelector('[name=fastMode]');
+        const model = (row.querySelector('[name=modelPick]')?.value || value('model') || '').trim();
+        const entry = { agent, account: value('account'), model, effort: value('effort') };
+        if (agent === 'codex' && fastChk && !fastChk.disabled && fastChk.checked) entry.serviceTier = 'fast';
+        execution[row.dataset.target] = entry;
+      }
+    }
   }
   if (dialog.querySelector('[name=leaderCards]')?.checked) execution.leaderCards = true;
   return execution;

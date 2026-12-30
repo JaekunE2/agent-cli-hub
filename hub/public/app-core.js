@@ -641,7 +641,7 @@ function clearPendingTermDone(id) {
 }
 const state = {
   sel: { kind: 'home' }, tab: 'screen', showHidden: false, favs: new Set(), sessionGroups: { version: 1, groups: [], assignments: {}, groupOrders: {} }, showDesktop: (() => { try { return !!localStorage.getItem('ccd-show-desktop'); } catch { return false; } })(),
-  live: [], consoles: [], terms: [], recent: [], projects: [], err: null,
+  live: [], consoles: [], terms: [], recent: [], projects: [], err: null, recentLoading: false, recentError: null, sidePerf: null,
   usage: null, research: [], gpu: null, services: null, hubDown: false, hubAuthRequired: false,
   recentFilter: (() => {
     // Each new Quick Tunnel hostname starts with empty storage. An explicit '' means All.
@@ -1522,7 +1522,7 @@ async function refreshOverview() {
   const opening = !booted;
   let projectRevisions;
   let previousTerms = state.terms;
-  const wasHubDown = state.hubDown;
+  const wasHubDown = state.hubDown, ovT0 = performance.now();
   let buildChanged = false;
   try {
     const readOverview = async () => {
@@ -1540,6 +1540,8 @@ async function refreshOverview() {
     }
     if (request < overviewApplied) return;
     overviewApplied = request;
+    const ovMs = Math.round(performance.now() - ovT0), sp = state.sidePerf || {}, ovReason = o.timing?.slowReason || '';
+    state.sidePerf = { ...sp, ovMs, ovReason, apiMs: Math.max(ovMs, sp.recMs || 0), reason: ovReason || sp.recReason || '', detail: o.timing ? `PTY ${o.timing.ptyMs}ms · 집계 ${o.timing.decorateMs}ms` : sp.detail || '' };
     state.hubAuthRequired = false;
     projectRevisions = o.projectRevisions;
     const starts=o.projectStarts || {};
@@ -1824,19 +1826,11 @@ async function refreshOverview() {
   }
 }
 const sessionAgents = ['claude','codex','agy','cursor','local','gemini','gflow'];
-try {
-  const saved = localStorage.getItem('ach-session-agent');
-  if (sessionAgents.includes(saved)) state.recentAgent = saved;
-} catch {}
+try { const saved = localStorage.getItem('ach-session-agent'); if (sessionAgents.includes(saved)) state.recentAgent = saved; } catch {}
 function sessionAgentPicker() {
-  const current = state.recentAgent || '';
-  const choices = sessionAgents.filter(id => !['gemini','gflow'].includes(id) || current === id ||
-    [state.terms,state.recent,state.activeApiChats].some(rows => rows?.some(row => row.agent === id)));
+  const current = state.recentAgent || '', choices = sessionAgents.filter(id => !['gemini','gflow'].includes(id) || current === id || [state.terms,state.recent,state.activeApiChats].some(rows => rows?.some(row => row.agent === id)));
   const label = id => id === 'agy' ? 'AGY' : id === 'claude' ? 'Claude' : id === 'gemini' ? 'Gemini' : providerName(id);
-  return `<select class="btn-sm" data-session-agent aria-label="에이전트 필터" title="에이전트 필터">
-    <option value="">${current ? '필터 해제' : '모든 AI'}</option>
-    ${choices.map(id => `<option value="${id}"${id === current ? ' selected' : ''}>${esc(label(id))}</option>`).join('')}
-  </select>`;
+  return `<select class="btn-sm" data-session-agent aria-label="에이전트 필터" title="에이전트 필터"><option value="">${current ? '필터 해제' : '모든 AI'}</option>${choices.map(id => `<option value="${id}"${id === current ? ' selected' : ''}>${esc(label(id))}</option>`).join('')}</select>`;
 }
 function chooseSessionAgent(id) {
   const agent = sessionAgents.includes(id) ? id : '';
@@ -1862,64 +1856,47 @@ function forgetRecentSession(id) {
   renderSide();
 }
 async function refreshRecent(fresh = false) {
-  const branches = typeof groupBranches !== 'undefined' && groupBranches ? '&branches=1' : '';
-  const agent = state.recentAgent;
-  const running = recentScan;
+  const branches = typeof groupBranches !== 'undefined' && groupBranches ? '&branches=1' : '', agent = state.recentAgent, running = recentScan;
   if (!fresh && running?.generation === recentRead && running.agent === agent && running.branches === branches) return running.task;
   const generation = ++recentRead;
-  if (running && !fresh) {
-    // Switching providers needs the new index, never the previous provider's response.
-    await running.index;
-    if (generation !== recentRead) return;
-    if (recentScan === running) recentScan = null;
-  }
+  if (running && !fresh) { await running.index; if (generation !== recentRead) return; if (recentScan === running) recentScan = null; }
   if (!fresh) return readRecent(generation, branches, agent);
-  // A provider read already in flight belongs to the old index.
-  for (const key of hubReads.keys()) if (key.startsWith('/api/recent?')) hubReads.delete(key);
-  const scan = { generation, branches, agent };
-  scan.task = readRecent(generation, branches, agent, scan);
-  recentScan = scan;
-  try { return await scan.task; }
-  finally { if (recentScan === scan) recentScan = null; }
+  for (const key of hubReads.keys()) if (key.includes('/api/recent?')) hubReads.delete(key);
+  const scan = { generation, branches, agent }; scan.task = readRecent(generation, branches, agent, scan); recentScan = scan;
+  try { return await scan.task; } finally { if (recentScan === scan) recentScan = null; }
 }
 
 async function readRecent(generation, branches, agent, scan) {
-  // The initial index establishes mtime. Opening a view already reads its transcript.
-  const sid = (generation > 1 || scan) && !state.chatEventsOnline?.() && currentSessionId();
-  const previous = sid && recentSession(sid);
+  const sid = (generation > 1 || scan) && !state.chatEventsOnline?.() && currentSessionId(), previous = sid && recentSession(sid);
   const url = `/api/recent?n=100${branches}${scan ? '&fresh=1' : ''}`;
+  state.recentLoading = true;
+  let recErr = null;
   const read = async path => {
-    const data = await api(path).catch(()=>null);
-    return Array.isArray(data?.sessions) ? data.sessions : undefined;
+    const t0 = performance.now();
+    try { const d = await api(path, { requireOk: true }); return Array.isArray(d?.sessions) ? { sessions: d.sessions, ms: Math.round(performance.now() - t0), timing: d.timing } : undefined; }
+    catch (err) { recErr = err; return undefined; }
   };
   const all = read(url);
-  // An explicit index refresh must finish before filtering that new index.
-  if (scan) {
-    scan.index = all;
-    await all;
+  if (scan) { scan.index = all; await all; }
+  if (generation !== recentRead || state.recentAgent !== agent) return;
+  const [recentRes, filteredRes] = await Promise.all([all, agent ? read(`/api/recent?n=100${branches}&agent=${encodeURIComponent(agent)}`) : undefined]);
+  if (generation !== recentRead || state.recentAgent !== agent) return;
+  state.recentLoading = false;
+  const recent = recentRes?.sessions, filtered = filteredRes?.sessions, sp = state.sidePerf || {};
+  if (recent) {
+    const recReason = recentRes.timing?.slowReason || (recentRes.ms >= 500 ? '세션 목록 지연' : '');
+    state.recent = recent; state.recentError = null;
+    state.sidePerf = { ...sp, recMs: recentRes.ms, recReason, apiMs: Math.max(recentRes.ms, sp.ovMs || 0), reason: recReason || sp.ovReason || '', detail: recentRes.timing ? `스캔 ${recentRes.timing.discoverMs}ms · 미리보기 ${recentRes.timing.previewMs}ms · ${recentRes.timing.scanned}건` : sp.detail || '' };
+  } else if (recErr) {
+    state.recentError = recErr.status ? `HTTP ${recErr.status}` : (recErr.message || '조회 실패');
+    state.sidePerf = { ...sp, reason: recErr.status === 429 ? '요청 과다(429)' : recErr.status === 503 ? '목록 일시 불가(503)' : '세션 조회 오류', detail: recErr.message || state.recentError };
   }
-  if (generation !== recentRead || state.recentAgent !== agent) return;
-  const [recent,filtered] = await Promise.all([
-    all, agent ? read(`/api/recent?n=100${branches}&agent=${encodeURIComponent(agent)}`) : undefined,
-  ]);
-  if (generation !== recentRead || state.recentAgent !== agent) return;
-  if (recent) state.recent = recent;
   if (recent || filtered) state.recentByAgent = filtered ? { [agent]: filtered } : {};
   if (state.sel.kind === 'recent') {
-    const record = recentSession(state.sel.id);
-    const heading = record && $('#bar [data-session-title]');
-    if (heading) {
-      const title = sessionLabel(record);
-      if (heading.title !== title) {
-        heading.title = title;
-        heading.innerHTML = sessionTitleHTML(title);
-      }
-    }
+    const record = recentSession(state.sel.id), heading = record && $('#bar [data-session-title]');
+    if (heading) { const title = sessionLabel(record); if (heading.title !== title) { heading.title = title; heading.innerHTML = sessionTitleHTML(title); } }
   }
-  if (sid && sid === currentSessionId()) {
-    const next = recentSession(sid);
-    if (next && previous?.mtime !== next.mtime) $('.chat-scroll')?._notifyOutput?.();
-  }
+  if (sid && sid === currentSessionId()) { const next = recentSession(sid); if (next && previous?.mtime !== next.mtime) $('.chat-scroll')?._notifyOutput?.(); }
   queueHubPaint(true);
   return !!recent && (!agent || !!filtered);
 }
@@ -2545,9 +2522,15 @@ function sideFolded() {
   try { return new Set(JSON.parse(localStorage.getItem('ach-sec-fold') || '[]')); } catch { return new Set(); }
 }
 function toggleSideFold(sec) {
-  const s = sideFolded();
-  if (s.has(sec)) s.delete(sec); else s.add(sec);
+  const s = sideFolded(), isFolded = !s.has(sec);
+  isFolded ? s.add(sec) : s.delete(sec);
+  const side = $('#side'), blk = side && sec.startsWith('sgrp:') ? side.querySelector(`.sgrp-block[data-sgrp-id="${CSS.escape(sec.slice(5))}"]`) : null;
+  const body = blk?.querySelector('.sgrp-body'), btn = blk?.querySelector('button[data-sec-fold]');
+  if (btn) { btn.setAttribute('aria-expanded', String(!isFolded)); btn.innerHTML = isFolded ? ICO.chevRight : ICO.chevDown; }
+  if (body) body.hidden = isFolded;
   try { localStorage.setItem('ach-sec-fold', JSON.stringify([...s])); } catch {}
+  if (side) side._lastSig = null;
+  if (body) return void requestAnimationFrame(() => renderSide(false));
   renderSide();
 }
 const foldBtnHTML = (sec, isFolded, label) => {

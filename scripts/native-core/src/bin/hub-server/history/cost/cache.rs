@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{LazyLock,RwLock};
 use std::collections::VecDeque;
-type Usage=(&'static str,Summary);
+type Usage=(&'static str,Summary,Option<(i32,Summary)>);
 #[derive(Default)]
 struct Cache{rows:HashMap<String,Usage>,order:VecDeque<String>,dirty:std::collections::HashSet<String>}
 static CACHE:LazyLock<RwLock<Cache>>=LazyLock::new(Default::default);
@@ -9,15 +9,23 @@ static CACHE:LazyLock<RwLock<Cache>>=LazyLock::new(Default::default);
 pub(in crate::history) fn remember(src:&Source,usage:Option<&Counters>){
     let Ok(mut c)=CACHE.write()else{return};
     if let Some(value)=usage.and_then(|v|v.value){
+        let today=usage.and_then(|v|{
+            let day=today_key()?;
+            Some((day,v.by_day.get(&day).copied().filter(|s|s.total>0)?))
+        });
+        let row=(src.agent,value,today);
         if !c.rows.contains_key(&src.id){
             if c.rows.len()>=4096{
                 if let Some(old)=c.order.pop_front(){c.rows.remove(&old);c.dirty.remove(&old);}
             }
             c.order.push_back(src.id.clone());
         }
-        if c.rows.get(&src.id)!=Some(&(src.agent,value)){
+        let prev=c.rows.get(&src.id).copied();
+        if prev.map(|r|(r.0,r.1))!=Some((src.agent,value)){
             c.dirty.insert(src.id.clone());
-            c.rows.insert(src.id.clone(),(src.agent,value));
+        }
+        if prev!=Some(row){
+            c.rows.insert(src.id.clone(),row);
         }
     }else if c.rows.remove(&src.id).is_some(){
         c.dirty.remove(&src.id);
@@ -33,12 +41,14 @@ pub(crate) fn retry<'a>(ids:impl Iterator<Item=&'a String>){
     }
 }
 pub(crate) fn entry(id:&str,prev:&V)->Option<(&'static str,V)>{
-    let (agent,value)=lookup(id)?;
+    let (agent,value,_)=lookup(id)?;
     Some((agent,project::merge(prev,Some(value))?.usage()))
 }
 pub(crate) fn annotate(v:&mut V){
     let Some(id)=v["sessionId"].as_str()else{return};
-    let Some((agent,tokens))=lookup(id)else{return};
+    let Some((agent,tokens,today))=lookup(id)else{return};
     if v["agent"].is_string()&&v["agent"]!=agent{return}
-    if let Some(cost)=tokens.view(agent){v["tokenCost"]=cost}
+    let cur_day=today_key();
+    let today_summary=today.and_then(|(d,s)|(cur_day==Some(d)).then_some(s));
+    if let Some(cost)=tokens.view_with_today(agent,today_summary){v["tokenCost"]=cost}
 }

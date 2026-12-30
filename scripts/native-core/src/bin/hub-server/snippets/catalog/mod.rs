@@ -25,10 +25,10 @@ const PENDING:Fail=(Code::NOT_IMPLEMENTED,"이 작업은 현재 로컬 허브에
 
 pub fn routes()->Router<crate::Hub>{
     let mut r=Router::new().route("/api/vault",get(read));
-    for key in ["cli","skill","skill/batch","gather"]{
+    for key in ["cli","skill","skill/batch","skill-check/env","gather"]{
         r=r.route(&format!("/api/vault/{key}"),get(read));
     }
-    for key in ["dir","open-dir","autoload","sync","sync/preview","skill","harness","mcp","skill/check","skill/batch","mcp/check","mcp/preview","gather","import"]{
+    for key in ["dir","open-dir","autoload","sync","sync/preview","skill","harness","mcp","skill/check","skill/batch","skill-check/config","mcp/check","mcp/preview","gather","import"]{
         r=r.route(&format!("/api/vault/{key}"),post(write));
     }
     r
@@ -55,6 +55,11 @@ async fn call(h:crate::Hub,head:HeaderMap,path:&str,post:bool,b:V)->Reply{
     let status=if post&&key=="skill/batch"{Code::ACCEPTED}else{Code::OK};
     match tokio::task::spawn_blocking(move||{
         if !b.is_object(){return Err(BAD)}
+        if key=="skill-check/env"&&!post{return check::env_info()}
+        if key=="skill-check/config"&&post{
+            let _write=WRITE.lock().map_err(|_|IO)?;
+            return check::set_config(&b)
+        }
         if matches!(key.as_str(),"skill/check"|"skill/batch"){
             return check::run(key=="skill/batch",post,&b)
         }

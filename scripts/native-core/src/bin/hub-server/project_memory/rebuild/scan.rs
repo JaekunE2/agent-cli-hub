@@ -31,8 +31,19 @@ pub(super) fn run(h:&Hub,b:&V,job:&str)->Result<(),String>{
             let Ok(current)=Store::load(b)else{error=Some(BAD.to_owned());return false};
             if current.root!=store.root||!auto::enabled(&current,&src.id){return false}
             let input=json!({"action":"save","sessionId":src.id,"source":format!("History {}",src.agent),"text":body});
-            match notes::run(&current,&input,&h.auth.token,Some(turn.at)){
-                Ok(v)=>increment(job,if v["duplicate"]==true{"duplicate"}else{"saved"}),
+            let saved=notes::run(&current,&input,&h.auth.token,Some(turn.at));
+            drop(_guard);
+            match saved{
+                Ok(v)=>{
+                    let dup=v["duplicate"]==true;
+                    increment(job,if dup{"duplicate"}else{"saved"});
+                    if !dup&&v["id"].is_string()&&
+                        matches!(turns::kind(&turn.request,&turn.answer),"사용자 선호"|"결정"|"문제 해결"|"작업 결과"){
+                        if let Err(err)=library::jobs::collect(&h,&store.cwd,&store.key,src.agent,&body,&turn.answer){
+                            eprintln!("프로젝트 위키 원문을 대기열에 등록하지 못했습니다: {err}");
+                        }
+                    }
+                }
                 Err(e)=>{error=Some(e);return false}
             }
             true

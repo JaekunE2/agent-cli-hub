@@ -266,7 +266,7 @@
 .side .srow-open > .srow-s { max-inline-size:100%; min-inline-size:0; }
 @media (max-width:760px) {
   #sidebar { width:min(88vw,360px); }
-  #side .side-history .srow { gap:var(--sp-2); padding:var(--sp-1); }
+  #side .side-history .srow { --srow-h:50px; min-height:var(--srow-h); gap:var(--sp-2); padding:var(--sp-1); }
   #side .side-history .srow-open {
     align-items:stretch;
     flex-flow:column nowrap;
@@ -276,9 +276,10 @@
     gap:var(--sp-1);
   }
   #side .side-history .srow-s {
-    flex-wrap:wrap;
-    white-space:normal;
-    overflow:visible;
+    flex-wrap:nowrap;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
     gap:var(--sp-1);
   }
   #side .side-history .srow-s > * { max-inline-size:100%; white-space:nowrap; }

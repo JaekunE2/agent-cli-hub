@@ -93,28 +93,104 @@
     const accounts = state.usage?.accounts || [];
     for (const a of accounts) {
       if (a.ok === false) continue;
-      const worst = a.meters?.length ? usageWorstOf(a) :
-        Math.max(Number(a.fiveHour?.pct ?? a.fiveHourPct ?? -1), Number(a.weekly?.pct ?? a.weeklyPct ?? -1));
-      if (limitLow(worst)) {
-        const meters=a.meters?.length?a.meters:[{name:'5시간',usedPercent:a.fiveHour?.pct??a.fiveHourPct,resetsAt:a.fiveHour?.resetsAt},{name:'주간',usedPercent:a.weekly?.pct??a.weeklyPct,resetsAt:a.weekly?.resetsAt}];
-        const detail=meters.filter(m=>limitLow(m.usedPercent)).sort((x,y)=>y.usedPercent-x.usedPercent)
-          .map(m=>`${m.name||''} ${usageLeft(m.usedPercent)}% 남음${m.resetsAt?' · '+shortResetAt(m.resetsAt)+' 초기화':''}`).join(' / ');
-        events.push({
-          key: `quota:${a.id || a.email || a.label}`,
-          cat: 'quota',
-          severity: 'warn',
-          title: a.label || a.email || a.id || 'AI 계정',
-          reason: '한도 경고',detail,link:'계정 상세',
-          dismissible:false,
-          onOpen:async()=>{
-            await select({ kind: 'usage' });
-            const live=state.usage?.accounts?.find(x=>(x.id||x.email||x.label)===(a.id||a.email||a.label));
-            if(live && state.sel.kind==='usage')openUsageDetailDrawer(live);
-          },
-        });
-      }
+      const lowMeters = quotaLowMetersOf(a);
+      if (!lowMeters.length) continue;
+      const acctKey = quotaAccountKey(a);
+      const sig = quotaAlertSig(a, lowMeters);
+      if (isQuotaAcked(acctKey, sig)) continue;
+      const isFive = (m) => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(String(m?.name || ''));
+      const hasLowFive = lowMeters.some(isFive);
+      const hasLowOther = lowMeters.some((m) => !isFive(m));
+      const reason = hasLowFive && hasLowOther ? '한도 임박'
+        : hasLowFive ? '5시간 한도 임박'
+        : '주간 한도 임박';
+      const detail = lowMeters.slice().sort((x, y) => y.usedPercent - x.usedPercent)
+        .map((m) => `${m.name || ''} ${usageLeft(m.usedPercent)}% 남음${m.resetsAt ? ' · ' + shortResetAt(m.resetsAt) + ' 초기화' : ''}`).join(' / ');
+      events.push({
+        key: `quota:${acctKey}`,
+        cat: 'quota',
+        severity: 'warn',
+        title: a.label || a.email || a.id || 'AI 계정',
+        reason, detail, link: '계정 상세',
+        dismissible: true,
+        onDismiss: () => {
+          ackQuotaAlert(acctKey, sig);
+          syncInboxBadge();
+        },
+        onOpen: async () => {
+          ackQuotaAlert(acctKey, sig);
+          syncInboxBadge();
+          await select({ kind: 'usage' });
+          const live = state.usage?.accounts?.find((x) => quotaAccountKey(x) === acctKey);
+          if (live && state.sel.kind === 'usage') openUsageDetailDrawer(live);
+        },
+      });
     }
     return events;
+  }
+
+  const QUOTA_ACK_KEY = 'hub.inbox.quotaAck.v1';
+  function quotaAccountKey(a) {
+    return String(typeof a === 'string' ? a : (a?.id || a?.email || a?.label || '')).trim();
+  }
+  function quotaMetersOf(a) {
+    if (!a || typeof a !== 'object') return [];
+    return a.meters?.length
+      ? a.meters
+      : [
+          { name: '5시간', usedPercent: a.fiveHour?.pct ?? a.fiveHourPct, resetsAt: a.fiveHour?.resetsAt },
+          { name: '주간', usedPercent: a.weekly?.pct ?? a.weeklyPct, resetsAt: a.weekly?.resetsAt },
+        ];
+  }
+  function quotaLowMetersOf(a) {
+    return quotaMetersOf(a).filter((m) => limitLow(m.usedPercent));
+  }
+  function quotaAlertSig(a, lowMeters = quotaLowMetersOf(a)) {
+    const key = quotaAccountKey(a);
+    const parts = (Array.isArray(lowMeters) ? lowMeters : [])
+      .slice()
+      .sort((x, y) => String(x?.name || '').localeCompare(String(y?.name || '')))
+      .map((m) => {
+        const bucket = Number.isFinite(m?.usedPercent) ? Math.floor(m.usedPercent / 5) * 5 : '';
+        return `${String(m?.name || '').trim()}:${m?.resetsAt || ''}:${bucket}`;
+      });
+    return `${key}|${parts.join(',')}`;
+  }
+  function readQuotaAckMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUOTA_ACK_KEY) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+  function isQuotaAcked(key, sig) {
+    const k = String(key || '').trim();
+    if (!k || !sig) return false;
+    return readQuotaAckMap()[k] === sig;
+  }
+  function ackQuotaAlert(accountOrKey, sigOrMeters) {
+    const key = quotaAccountKey(accountOrKey);
+    if (!key) return;
+    let sig = '';
+    if (typeof sigOrMeters === 'string') {
+      sig = sigOrMeters;
+    } else if (Array.isArray(sigOrMeters)) {
+      if (!sigOrMeters.length) return;
+      sig = quotaAlertSig(accountOrKey, sigOrMeters);
+    } else if (accountOrKey && typeof accountOrKey === 'object') {
+      const low = quotaLowMetersOf(accountOrKey);
+      if (!low.length) return;
+      sig = quotaAlertSig(accountOrKey, low);
+    }
+    if (!sig) return;
+    const map = readQuotaAckMap();
+    map[key] = sig;
+    try {
+      const entries = Object.entries(map);
+      const trimmed = entries.length > 100 ? Object.fromEntries(entries.slice(-100)) : map;
+      localStorage.setItem(QUOTA_ACK_KEY, JSON.stringify(trimmed));
+    } catch {}
   }
 
   let previousInboxKeys = null;
@@ -1410,6 +1486,7 @@
     readComparisonLines,
     openShortcutsModal,
     openWebhookSettings,
+    ackQuotaAlert,
     syncInboxBadge,
     syncDelegationApprovals,
     upsertPipelineState,

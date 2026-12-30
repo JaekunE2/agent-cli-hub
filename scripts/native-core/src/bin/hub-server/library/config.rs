@@ -26,6 +26,19 @@ pub fn load()->Result<Config,String>{
 impl Config{
     pub fn set(mut self,b:&Value,token:&str)->Output{
         if b["action"]=="recall"{self.raw["recall"]=json!(b["enabled"]==true)}
+        else if b["action"]=="auto-learning"{
+            let agent=text(&b["agent"]);
+            if !matches!(agent,""|"codex"|"claude"|"agy"){return Err("AI를 다시 선택하세요.".into())}
+            if agent.is_empty(){
+                if let Some(map)=self.raw.as_object_mut(){
+                    map.remove("defaultAgent");
+                    map.remove("defaultIncludeRequests");
+                }
+            }else{
+                self.raw["defaultAgent"]=json!(agent);
+                self.raw["defaultIncludeRequests"]=json!(b["includeRequests"]==true);
+            }
+        }
         else{
             let map=self.raw.as_object_mut().ok_or(BAD)?;
             for key in ["external","parent","projects","includeRequests"]{map.remove(key);}

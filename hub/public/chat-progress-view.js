@@ -195,7 +195,7 @@ function progressReading(row,status,reference){
     const count=row.history?.length;
     const en=globalThis.document?.documentElement?.lang==='en';
     // A report with "?" records activity, not a fraction of the whole task.
-    if(!goal && count && row.history.at(-1).percent===null){
+    if(count && row.history.at(-1).percent===null){
       const total=count===100?'100+':String(count);
       const phase=progressPhase(row.message);
       return {number:null,activity:true,label:en?total+(count===1?' report':' reports'):'보고 '+total+'건',
@@ -203,19 +203,19 @@ function progressReading(row,status,reference){
     }
   }
   if(goal && !row.confirming && (held || status==='running' && !row.endedAt)){
-    // Only advance on a new observation. Median time is the midpoint, never a deadline.
+    // Only advance on a new observation. Never synthesize a numeric % from timestamps alone.
     const at=goalObservation(row);
     if(row.iteration && status==='running' && !at && !(row.pageActivity?.tools ?? row.tools))
       return {number:0,label:globalThis.document?.documentElement?.lang==='en'?'Started 0%':'시작 0%',starting:true};
     const elapsed=at-row.startedAt;
+    const tools=row.pageActivity?.tools ?? row.tools;
     if(reference?.source==='reference' && reference.typicalMs>0 && Number.isFinite(elapsed) && elapsed>0){
-      const number=Math.min(99,Math.max(1,Math.floor(100*elapsed/(elapsed+reference.typicalMs))));
       const seconds=Math.round(reference.typicalMs/1000);
       const duration=Math.floor(seconds/60)+'분 '+seconds%60+'초';
-      const basis=(reference.rounds?'최근 '+reference.sampleCount+'회차':'최근 완료 '+reference.sampleCount+'건')+'의 소요 시간 중앙값('+duration+')을 50%로 두고 마지막 도구 활동 시점까지 추정합니다.';
+      const basis=(reference.rounds?'최근 '+reference.sampleCount+'회차':'최근 완료 '+reference.sampleCount+'건')+'의 소요 시간 중앙값('+duration+') 기준 참고 정보';
+      const number=Math.min(95,Math.round(100*elapsed/(elapsed+reference.typicalMs)));
       return {number,label:'시간 추정 '+number+'%',basis};
     }
-    const tools=row.pageActivity?.tools ?? row.tools;
     if(tools>0)return {number:null,label:globalThis.document?.documentElement?.lang==='en'?tools+' calls':'도구 '+tools+'회'};
     if(held)return {number:null,activity:true,label:''};
     return {number:null,label:'산정 중'};
@@ -490,10 +490,18 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     }
     const entry=row.history?.at(-1);
     const last=entry?.at || row.startedAt;
+    let noteTitle;
     if(host.dataset.status==='running' && reading.basis){
       const activityAt=goalObservation(row);
       const stale=Date.now()-Math.max(activityAt||0,outputAt(row),last)>=120000;
-      noteText=(estimate.rounds?'최근 '+estimate.sampleCount+'회차':'최근 완료 '+estimate.sampleCount+'건')+' 기준 · '+(stale?'최근 활동 미확인':'마지막 도구 활동 '+clock(activityAt));
+      const basisNote=(estimate?.rounds?'최근 '+estimate.sampleCount+'회차':'최근 완료 '+estimate.sampleCount+'건')+' 기준 · '+(stale?'최근 활동 미확인':'마지막 도구 활동 '+clock(activityAt));
+      const msg=progressText(row.message);
+      if(msg && msg!=='Codex 목표 작업 진행 중'){
+        noteTitle=basisNote;
+        noteText=msg;
+      }else{
+        noteText=basisNote;
+      }
     }else if(host.dataset.status==='running' && !entry && reading.plan){
       noteText='계획 '+reading.plan.total+'단계 중 '+reading.plan.done+'단계 완료';
     }else if(host.dataset.status==='running' && !row.confirming && Date.now()-last>=60000){
@@ -507,7 +515,9 @@ window.createProgressView = (host,readTerminal=()=>null) => {
         : active || stale || reading.number!=null ? stamp : (en?'Waiting for first report':'첫 진행 보고를 기다리고 있습니다.');
       noteText=text;
     }
-    if(noteText!=null && note.title!==noteText) note.lastChild.textContent=note.title=noteText;
+    const title=noteTitle ?? noteText;
+    if(noteText!=null && note.lastChild.textContent!==noteText) note.lastChild.textContent=noteText;
+    if(title!=null && note.title!==title) note.title=title;
     const wait=['waiting','approval'].includes(host.dataset.status) && row.waitingSince;
     const s = Math.max(0,Math.floor(((row.endedAt || Date.now())-(wait||row.startedAt))/1000));
     const duration = [Math.floor(s/3600),Math.floor(s/60)%60,s%60].slice(s>=3600?0:1)

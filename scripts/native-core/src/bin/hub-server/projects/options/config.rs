@@ -38,6 +38,16 @@ pub(super) fn for_home(root:Option<PathBuf>)->Config{
     }
     c
 }
+pub(super) fn claude()->Config{
+    let mut c=Config::default();
+    let Some(dir)=home().map(|p|p.join(".claude"))else{return c};
+    if let Some(data)=read(&dir,"settings.json",1024*1024).and_then(|v|serde_json::from_slice::<V>(&v).ok()){
+        c.model=s(&data["model"]).trim().into();
+        c.effort=s(&data["effortLevel"]).trim().into();
+        if c.effort.is_empty(){c.effort=s(&data["effort"]).trim().into();}
+    }
+    c
+}
 pub(super) fn agy()->Config{
     let mut c=Config::default();
     let Some(dir)=home().map(|p|p.join(".gemini/antigravity-cli"))else{return c};
@@ -46,4 +56,17 @@ pub(super) fn agy()->Config{
         c.effort=s(&data["effort"]).trim().into();
     }
     c
+}
+pub(super) fn agy_quota_models()->Vec<(String,String)>{
+    let Some(report)=crate::history::policy::load("agy-quota.json") else{return vec![]};
+    let mut out=vec![];
+    for group in list(&report["groups"]).iter().take(64){
+        let raw=s(&group["models"]);
+        for item in raw.split(',').take(64){
+            let id=item.trim();
+            if id.is_empty()||!models::entry::model(id)||out.iter().any(|(k,_)|k==id){continue}
+            out.push((id.to_owned(),id.to_owned()));
+        }
+    }
+    out
 }

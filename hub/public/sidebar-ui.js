@@ -1168,9 +1168,9 @@ function sideRenderSig() {
     state.sideStaleOpen,sideOrderMode(),[...(state.favs || [])],state.projects?.map(p=>[p.id,p.name,p.revision,p.archivedAt])]);
   let prefs = '';
   try {
-    prefs = `${localStorage.getItem('hub.side.allFavs') || ''}|${localStorage.getItem('hub.side.folded') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
+    prefs = `${localStorage.getItem('hub.side.allFavs') || ''}|${localStorage.getItem('ach-sec-fold') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
   } catch {}
-  return `${state.sel?.kind}:${state.sel?.id}:${state.sideFilter || ''}:${state.sideStatusFilter || ''}:${state.recentAgent || ''}:${state.recentFilter || ''}:${groupBranches ? 1 : 0}:${state.gpu?.waiting?.length || 0}:${state.research?.length || 0}:${Math.floor(Date.now() / 60000)}:${listState}:${unread}:${JSON.stringify((state.attention || []).filter(i=>!window.isAttentionAcked(i)).map(i=>[i.ackId,i.kind,i.id,i.event,i.task,i.reason,i.title]))}:${prefs}:${terms}:${rec}:${live}:${cons}`;
+  return `${state.sel?.kind}:${state.sel?.id}:${state.sideFilter || ''}:${state.sideStatusFilter || ''}:${state.recentAgent || ''}:${state.recentFilter || ''}:${groupBranches ? 1 : 0}:${state.gpu?.waiting?.length || 0}:${state.research?.length || 0}:${state.recentError || ''}:${(state.sidePerf?.apiMs || 0) >= 500 ? 'slow' : ''}:${Math.floor(Date.now() / 60000)}:${listState}:${unread}:${JSON.stringify((state.attention || []).filter(i=>!window.isAttentionAcked(i)).map(i=>[i.ackId,i.kind,i.id,i.event,i.task,i.reason,i.title]))}:${prefs}:${terms}:${rec}:${live}:${cons}`;
 }
 
 // Draft badges change independently of the row HTML and selection animation.
@@ -1214,7 +1214,72 @@ function renderSide(refreshLists = true, fillNav) {
   side._lastSig = sig;
   return withTermSnapshot(() => renderSideRows(side, refreshLists, fillNav));
 }
+function seedSideMeta(root) {
+  for (const el of root.querySelectorAll('.srow[data-key]')) { el._rowHTML = el.outerHTML; el._rowInner = el.innerHTML; }
+  for (const el of root.querySelectorAll('.sgrp-block,.ssec-hd,.session-filters,.side-status-chips')) { el._blkHTML = el.outerHTML; el._blkInner = el.innerHTML; }
+}
+function syncElAttrs(live, next, keep = '') {
+  for (const a of [...live.attributes]) if (!next.hasAttribute(a.name)) live.removeAttribute(a.name);
+  for (const a of next.attributes) if (live.getAttribute(a.name) !== a.value) live.setAttribute(a.name, a.value);
+  if (keep) for (const c of keep.split(' ')) if (c) live.classList.add(c);
+}
+function patchHtmlPreservingImgs(live, next, prevInner, nextInner, keep = '') {
+  const pw = window.patchWidgetReadings;
+  if (prevInner && pw && !live.querySelector('.srow-tag.draft') && pw(live, prevInner, nextInner)) { syncElAttrs(live, next, keep); return true; }
+  const imgs = new Map([...live.querySelectorAll('img[src]')].map(img => [img.getAttribute('src'), img])), frag = document.createDocumentFragment();
+  for (const node of [...next.childNodes]) frag.append(node);
+  for (const img of frag.querySelectorAll('img[src]')) { const old = imgs.get(img.getAttribute('src')); if (old) img.replaceWith(old); }
+  syncElAttrs(live, next, keep); live.replaceChildren(frag); return false;
+}
+function sideChildKey(el, i) {
+  const d = el.dataset;
+  if (d?.sideSec) return 'sec:' + d.sideSec;
+  if (d?.sgrpId) return 'grp:' + d.sgrpId;
+  if (d?.branchFamily) return 'br:' + d.branchFamily;
+  if (d?.branchNode) return 'bn:' + d.branchNode;
+  if (d?.key) return 'k:' + d.key;
+  for (const a of ['data-more-history','data-open-archive','data-toggle-proj-terms','data-open-sgrp-mgr']) if (el.hasAttribute(a)) return a;
+  if (el.matches?.('.ssec-hd,.session-filters,.side-status-chips,.side-history,.sgrp-hd,.sgrp-body')) return 'c:' + el.className.split(' ')[0];
+  return 'i:' + el.tagName + ':' + i;
+}
+function patchSideDOM(side, html, sessionRowKey, fillNav) {
+  const tpl = document.createElement('template'); tpl.innerHTML = html;
+  const nextRoot = tpl.content, liveNav = side.querySelector('nav.snav'), nextNav = nextRoot.querySelector('nav.snav');
+  if (!liveNav || !nextNav) { side.innerHTML = html; seedSideMeta(side); syncSideDrafts(); fillNav?.(); return; }
+  const liveItems = new Map([...liveNav.querySelectorAll('.snav-item[data-key]')].map(el => [el.dataset.key, el]));
+  for (const n of nextNav.querySelectorAll('.snav-item[data-key]')) {
+    const l = liveItems.get(n.dataset.key); if (!l) continue;
+    l.classList.toggle('sel', n.classList.contains('sel'));
+    const lc = l.querySelector('.snav-count'), nc = n.querySelector('.snav-count');
+    if (lc && nc) { if (lc.textContent !== nc.textContent) lc.textContent = nc.textContent; if (lc.title !== nc.title) { lc.title = nc.title; lc.setAttribute('aria-label', nc.getAttribute('aria-label') || ''); } }
+    else if (nc) l.append(nc.cloneNode(true)); else if (lc) lc.remove();
+  }
+  const lf = liveNav.querySelector('[data-apps-fold]'), nf = nextNav.querySelector('[data-apps-fold]');
+  if (lf && nf && lf.getAttribute('aria-expanded') !== nf.getAttribute('aria-expanded')) { lf.setAttribute('aria-expanded', nf.getAttribute('aria-expanded')); lf.innerHTML = nf.innerHTML; }
+  const lch = liveNav.querySelector('[data-snav-chips]'), nch = nextNav.querySelector('[data-snav-chips]');
+  if (lch && nch) lch.hidden = nch.hidden; if (lch && !lch.childElementCount) fillNav?.();
+  let needDrafts = false;
+  const reconcile = (parent, nextParent) => {
+    const map = new Map(), kept = new Set();
+    [...parent.children].forEach((el, i) => { if (el !== liveNav) map.set(sideChildKey(el, i), el); });
+    let cur = parent === side ? liveNav.nextElementSibling : parent.firstElementChild;
+    [...nextParent.children].forEach((n, i) => {
+      if (n === nextNav) return;
+      const l = map.get(sideChildKey(n, i));
+      if (!l) { seedSideMeta(n); if (n.matches('.srow[data-key]')) { n._rowHTML = n.outerHTML; n._rowInner = n.innerHTML; needDrafts = true; } else if (n.matches('.sgrp-block,.ssec-hd,.session-filters,.side-status-chips')) { n._blkHTML = n.outerHTML; n._blkInner = n.innerHTML; } parent.insertBefore(n, cur); kept.add(n); return; }
+      kept.add(l); if (l !== cur) parent.insertBefore(l, cur); cur = l.nextElementSibling;
+      if (l.matches('.srow[data-key]')) { const no = n.outerHTML, ni = n.innerHTML; if (l._rowHTML === no) return; const keep = l.dataset.key === sessionRowKey ? ['sel','session-slide'].filter(c => l.classList.contains(c)).join(' ') : ''; if (!patchHtmlPreservingImgs(l, n, l._rowInner, ni, keep)) needDrafts = true; l._rowHTML = no; l._rowInner = ni; }
+      else if (l.matches('.sgrp-block')) { const no = n.outerHTML; if (l._blkHTML !== no) { reconcile(l, n); l._blkHTML = no; } }
+      else if (l.matches('.ssec-hd,.session-filters,.side-status-chips')) { const no = n.outerHTML, ni = n.innerHTML; if (l._blkHTML !== no) { patchHtmlPreservingImgs(l, n, l._blkInner, ni); l._blkHTML = no; l._blkInner = ni; } }
+      else if (l.matches('.ssec,.side-history,.sgrp-body,.branch-tree-line')) { syncElAttrs(l, n); reconcile(l, n); }
+      else if (l.outerHTML !== n.outerHTML) { l.replaceWith(n); cur = n.nextElementSibling; kept.add(n); }
+    });
+    for (const el of [...parent.children]) if (el !== liveNav && !kept.has(el)) el.remove();
+  };
+  reconcile(side, nextRoot); if (needDrafts) syncSideDrafts();
+}
 function renderSideRows(side, refreshLists, fillNav) {
+  const renderStart = performance.now();
   staleGroups = [];
   const projectRuns = projectRunVisibility(state.projects, state.terms);
   const liveBySid = new Map((state.live || []).filter((x) => x.sessionId).map((x) => [x.sessionId, x]));
@@ -1223,24 +1288,14 @@ function renderSideRows(side, refreshLists, fillNav) {
   const focusedBranchFold = document.activeElement?.closest('[data-branch-family] [data-sec-fold]')?.dataset.secFold;
   const focusedControl = side.contains(document.activeElement) && document.activeElement.closest('.srow-open, .folder-badge');
   const focusedSession = focusedControl?.closest?.('[data-key]')?.dataset.key;
-  const folded = sideFolded();
-  const curKind = state.sel.kind;
-  const selectedSid = ['recent', 'structured', 'gemini'].includes(curKind) ? state.sel.id : '';
-  let sessionRowKey = selectedSid ? 'recent:' + selectedSid
-    : ['term', 'console'].includes(curKind) && state.sel.id != null ? curKind + ':' + state.sel.id : '';
+  const folded = sideFolded(), curKind = state.sel.kind, selectedSid = ['recent', 'structured', 'gemini'].includes(curKind) ? state.sel.id : '';
+  let sessionRowKey = selectedSid ? 'recent:' + selectedSid : ['term', 'console'].includes(curKind) && state.sel.id != null ? curKind + ':' + state.sel.id : '';
   const isSys = ['appearance', 'usage', 'gpu', 'vault', 'operator'].includes(curKind);
-
   const calItems = ((typeof CAL !== 'undefined' && CAL?.data?.items) || []).filter((x) => !(x.kind === 'task' && x.done));
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const overN = calItems.filter((x) => x.kind === 'task' && !x.done && x.date < today).length;
-  const gpuWait = state.gpu?.waiting?.length || 0;
-
-  const fTerms = termsOf(state.sideFilter);
-  const matchSide = (...parts) => !fTerms.length || fTerms.every((q) => parts.join(' ').toLowerCase().includes(q));
-
-  const isPlan = curKind === 'calendar' || curKind === 'schedules';
-  const appsFolded = localStorage.getItem('hub.side.appsFolded') === '1';
+  const now = new Date(), today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const overN = calItems.filter((x) => x.kind === 'task' && !x.done && x.date < today).length, gpuWait = state.gpu?.waiting?.length || 0;
+  const fTerms = termsOf(state.sideFilter), matchSide = (...parts) => !fTerms.length || fTerms.every((q) => parts.join(' ').toLowerCase().includes(q));
+  const isPlan = curKind === 'calendar' || curKind === 'schedules', appsFolded = localStorage.getItem('hub.side.appsFolded') === '1';
   const reminder = (title, n) => n ? `<span class="snav-count" title="${esc(title)}" aria-label="${esc(title)}">${n}</span>` : '';
   const navigation = `<nav class="snav" aria-label="주요 메뉴">
     <div class="snav-search-row">
@@ -1262,7 +1317,7 @@ function renderSideRows(side, refreshLists, fillNav) {
   const favs = state.favs || new Set();
   const favFolded = folded.has('favs');
   const sgData = getSessionGroupsData();
-  const policy = sessionVisibility(projectRuns,sgData,groupBranches || state.recentFilter === 'live');
+  const policy = sessionVisibility(projectRuns,sgData,groupBranches && state.recentFilter !== 'live');
   const resolvedFavList = resolvedFavs().filter(entry => entry.kind === 'term' ? policy.visibleTerm(entry.item)
     : entry.kind !== 'sid' || policy.visible(entry.item || {sessionId:entry.sid}));
   const showAllFavs = localStorage.getItem('hub.side.allFavs') === '1';
@@ -1319,7 +1374,7 @@ function renderSideRows(side, refreshLists, fillNav) {
         const dot = structuredSideState(sid) || (directBusy ? 'busy' : (live ? (live.status === 'busy' ? 'busy' : 'idle') : null));
         favRowsArr.push(`<div class="srow" data-key="recent:${esc(sid)}"${isBr ? ` title="${esc(branchTooltip(r.branch))}"` : ''}>
           ${agentIcon(displayAgent(r, sid), dot === 'approval' ? 'idle' : dot)}
-          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(lbl)}</span><span class="srow-s">${localModelLabel(r)}${dot ? sideLiveStateTag(dot) : `<span>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</span></button>
+          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(lbl)}</span><span class="srow-s">${localModelLabel(r)}${dot ? sideLiveStateTag(dot) : `<span data-session-age>${esc(r?.mtime ? ago(r.mtime) : '기록')}</span>`}</span></button>
           <span class="srow-end">${branchTagHTML(r?.branch, true)}<span class="fav on" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       }
@@ -1328,7 +1383,7 @@ function renderSideRows(side, refreshLists, fillNav) {
   let favorites = '';
   if (resolvedFavList.length) {
     const favCountLabel = fTerms.length && !favFolded ? `${favRowsArr.length}/${resolvedFavList.length}` : String(resolvedFavList.length);
-    favorites = `<div class="ssec" data-side-favs="1">
+    favorites = `<div class="ssec" data-side-favs="1" data-side-sec="favs">
       <div class="ssec-hd">
         ${foldBtnHTML('favs', favFolded, '즐겨찾기')}
         <span class="ssec-title" data-key="terms-favs"><span style="color:var(--star);display:inline-flex">${ICO.starFill}</span> 즐겨찾기 <span class="srow-meta">${favCountLabel}</span></span>
@@ -1376,7 +1431,7 @@ function renderSideRows(side, refreshLists, fillNav) {
   }).join('') || (fTerms.length ? '<div class="srow-empty">필터 일치 항목 없음</div>' : ''));
   const { replies, attention } = attentionItems();
   syncAttentionShortcut(replies, attention);
-  let h = `${navigation}<div class="ssec">
+  let h = `${navigation}<div class="ssec" data-side-sec="proj">
     <div class="ssec-hd${curKind === 'projects' ? ' is-current' : ''}">
       ${foldBtnHTML('projects', pjFolded, '프로젝트')}
       <button type="button" class="ghost ssec-title" data-key="projects"${curKind === 'projects' ? ' aria-current="page"' : ''}>프로젝트 <span class="srow-meta">${projects.length}</span>${pjFolded && pjBusyN ? `<span class="srow-tag busy">실행 ${pjBusyN}</span>` : ''}</button>
@@ -1386,36 +1441,19 @@ function renderSideRows(side, refreshLists, fillNav) {
   </div>${favorites}`;
 
   // Unified Recent Conversations & Active Terminals
-  const rf = state.recentFilter || '';
-  const sf = state.sideStatusFilter || '';
-  const agent = state.recentAgent;
-  const matchesAgent = item => !agent || (item?.agent || 'claude') === agent;
-  const filtering = fTerms.length || agent || rf || sf;
-  const showBranchFolders = groupBranches && rf !== 'live';
-  const showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
+  const rf = state.recentFilter || '', sf = state.sideStatusFilter || '', agent = state.recentAgent;
+  const matchesAgent = item => !agent || (item?.agent || 'claude') === agent, filtering = fTerms.length || agent || rf || sf;
+  const showBranchFolders = groupBranches && rf !== 'live', showProjTerms = rf === 'live' || !!state.showProjectTerms || !!state.termGroupByProject || !!fTerms.length;
   const allCons = sortConsolesForSide(visibleConsoles()).filter((c) => !policy.assigned({kind:'console',item:c})?.hidden && sessionOfConsole(c)?.agent && (!fTerms.length || matchSide(consoleLabel(c), '콘솔')));
-  const allTerms = sortTermsForSide(state.terms || [])
-    .filter(t => t.agent && policy.visibleTerm(t))
-    .filter((t) => !fTerms.length || matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '',
-      showBranchFolders ? t.branch?.rootTitle || t.branch?.parentTitle || '' : ''));
+  const allTerms = sortTermsForSide(state.terms || []).filter(t => t.agent && policy.visibleTerm(t)).filter((t) => !fTerms.length || matchSide(termLabel(t), t.cwd || '', projectOfTerm(t)?.name || '', t.agent || '', showBranchFolders ? t.branch?.rootTitle || t.branch?.parentTitle || '' : ''));
   const hiddenProjTerms = showProjTerms ? 0 : allTerms.filter((t) => matchesAgent(t) && isProjectSubSession(t)).length;
   const cons = allCons.filter(c => matchesAgent(sessionOfConsole(c)));
   const terms = allTerms.filter(t => matchesAgent(t) && (showProjTerms || !isProjectSubSession(t) || (showBranchFolders && t.branch?.parentSessionId)));
   const fbtn = (val, label, cnt = 0) => `<button type="button" data-rfilt="${val}" title="${val ? '실행·입력 대기·유휴 전 터미널과 최근 2시간 이내 API 대화' : '전체'}" aria-pressed="${rf === val}" class="${rf === val ? 'on' : ''}">${label}${cnt ? ` <span class="seg-cnt">${cnt}</span>` : ''}</button>`;
-
   const busyCount = terms.filter((t) => termStateOf(t) === 'busy').length + cons.filter((c) => consoleStateOf(c) === 'busy').length;
-  const activeTerms = terms.filter((t) => {
-    const meta = termStatusMeta(t, now);
-    return meta.state !== 'exited' && !meta.dormant;
-  });
-  const activeTermCount = activeTerms.length + cons.length;
-
+  const activeTerms = terms.filter((t) => { const meta = termStatusMeta(t, now); return meta.state !== 'exited' && !meta.dormant; }), activeTermCount = activeTerms.length + cons.length;
   const favShownAbove = !sideFavsInList() && resolvedFavList.length > 0 && !favFolded;
-  const favEntryKeys = new Set(favShownAbove ? visibleFavList.flatMap((e) => [
-    ...(e.allKeys || [e.key]),
-    e.kind === 'term' ? `term:${e.item.id}` : '',
-    e.kind === 'term' && e.item.sessionId ? `sid:${e.item.sessionId}` : '',
-  ]).filter(Boolean) : []);
+  const favEntryKeys = new Set(favShownAbove ? visibleFavList.flatMap((e) => [...(e.allKeys || [e.key]), e.kind === 'term' ? `term:${e.item.id}` : '', e.kind === 'term' && e.item.sessionId ? `sid:${e.item.sessionId}` : '']).filter(Boolean) : []);
   const notFavAbove = (entry) => !favShownAbove || !sessionKeysForEntry(entry).some((k) => favEntryKeys.has(k));
 
   const attentionKeySet = new Set([...replies, ...attention].map((item) => item.key).filter(Boolean));
@@ -1428,32 +1466,22 @@ function renderSideRows(side, refreshLists, fillNav) {
     if (meta.state !== 'exited' && (meta.outcome === 'failed' || meta.outcome === 'interrupted')) return true;
     return attentionKeySet.has(`term:${t.id}`) || (!!t.sessionId && attentionKeySet.has(`recent:${t.sessionId}`));
   };
-  const attentionTerms = new Set(baseTerms.filter(needsAttention));
-  const termNeedsAttention = t => attentionTerms.has(t);
-  const statuses=new Map(baseTerms.map(t=>{
-    if(termNeedsAttention(t))return [t,'attention'];
-    const meta=termStatusMeta(t,now);
-    if(meta.state==='busy')return [t,'busy'];
-    if(state.unreadTerms.has(String(t.id)))return [t,'done'];
-    if(meta.state!=='idle'||meta.dormant)return [t,''];
-    return [t,meta.completed?'done':'waiting'];
+  const attentionTerms = new Set(baseTerms.filter(needsAttention)), termNeedsAttention = t => attentionTerms.has(t);
+  const statuses = new Map(baseTerms.map(t => {
+    if (termNeedsAttention(t)) return [t,'attention'];
+    const meta = termStatusMeta(t, now);
+    if (meta.state === 'busy') return [t,'busy'];
+    if (state.unreadTerms.has(String(t.id))) return [t,'done'];
+    return [t, meta.state !== 'idle' || meta.dormant ? '' : meta.completed ? 'done' : 'waiting'];
   }));
-  const termIsBusy=t=>statuses.get(t)==='busy';
-  const termIsDone=t=>statuses.get(t)==='done';
-  const termIsWaiting=t=>statuses.get(t)==='waiting';
-  const visibleBaseTerms = baseTerms.filter((t) => notFavAbove({ kind: 'term', item: t }));
-  const visibleCons = cons.filter((c) => notFavAbove({ kind: 'console', item: c }));
+  const termIsBusy = t => statuses.get(t) === 'busy', termIsDone = t => statuses.get(t) === 'done', termIsWaiting = t => statuses.get(t) === 'waiting';
+  const visibleBaseTerms = baseTerms.filter((t) => notFavAbove({ kind: 'term', item: t })), visibleCons = cons.filter((c) => notFavAbove({ kind: 'console', item: c }));
   const statusAttentionCnt = visibleBaseTerms.filter(termNeedsAttention).length;
   const statusBusyCnt = visibleBaseTerms.filter(termIsBusy).length + visibleCons.filter((c) => consoleStateOf(c) === 'busy').length;
-  const statusWaitCnt = visibleBaseTerms.filter(termIsWaiting).length + visibleCons.filter(c => consoleStateOf(c)==='idle').length;
+  const statusWaitCnt = visibleBaseTerms.filter(termIsWaiting).length + visibleCons.filter(c => consoleStateOf(c) === 'idle').length;
   const statusDoneCnt = visibleBaseTerms.filter(termIsDone).length;
-  const shownTerms = sf === 'attention' ? baseTerms.filter(termNeedsAttention)
-    : sf === 'busy' ? baseTerms.filter(termIsBusy)
-    : sf === 'waiting' ? baseTerms.filter(termIsWaiting)
-    : sf === 'done' ? baseTerms.filter(termIsDone)
-    : baseTerms;
-  const shownCons = sf === 'busy' ? cons.filter((c) => consoleStateOf(c) === 'busy')
-    : sf === 'waiting' ? cons.filter(c => consoleStateOf(c)==='idle') : sf ? [] : cons;
+  const shownTerms = sf === 'attention' ? baseTerms.filter(termNeedsAttention) : sf === 'busy' ? baseTerms.filter(termIsBusy) : sf === 'waiting' ? baseTerms.filter(termIsWaiting) : sf === 'done' ? baseTerms.filter(termIsDone) : baseTerms;
+  const shownCons = sf === 'busy' ? cons.filter((c) => consoleStateOf(c) === 'busy') : sf === 'waiting' ? cons.filter(c => consoleStateOf(c) === 'idle') : sf ? [] : cons;
   const unreadDone = visibleBaseTerms.filter(t => state.unreadTerms.has(String(t.id)) && termIsDone(t)).length;
   const statusButton = (val, label, count = 0) => {
     const pending = val === 'done' ? unreadDone : val === 'attention' ? count : 0;
@@ -1508,23 +1536,11 @@ function renderSideRows(side, refreshLists, fillNav) {
     const pkey = sessionKeysForEntry(entry)[0] || '';
     const dragAttrs = pkey && bucketKey ? ` data-srow-drag="1" data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : '';
     if (entry.kind === 'term') {
-      const t = entry.item;
-      const meta = termStatusMeta(t);
-      const st = meta.state;
-      const dot = meta.dot;
-      const kind = t.operator ? 'operator' : t.agent || 'shell';
-      const pj = projectOfTerm(t);
-      const idStr = String(t.id);
-      const unread = !meta.outcome && state.unreadTerms.has(idStr);
-      const fk = favKeyOf(`term:${idStr}`);
-      const allFavKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${idStr}`].filter(Boolean))];
-      const isStar = allFavKeys.some((k) => favs.has(k));
-      const subKindTag = t.operator
-        ? '<span class="srow-tag">관제</span>'
-        : (!t.agent ? '<span class="srow-tag">셸</span>' : '');
-      const brTip = branchTooltip(t.branch);
-      const lastActivity = termActivityTs(t, recentMap);
-      const activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
+      const t = entry.item, meta = termStatusMeta(t), st = meta.state, dot = meta.dot, kind = t.operator ? 'operator' : t.agent || 'shell', pj = projectOfTerm(t), idStr = String(t.id);
+      const unread = !meta.outcome && state.unreadTerms.has(idStr), fk = favKeyOf(`term:${idStr}`);
+      const allFavKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${idStr}`].filter(Boolean))], isStar = allFavKeys.some((k) => favs.has(k));
+      const subKindTag = t.operator ? '<span class="srow-tag">관제</span>' : (!t.agent ? '<span class="srow-tag">셸</span>' : '');
+      const brTip = branchTooltip(t.branch), lastActivity = termActivityTs(t, recentMap), activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const tags = [
         t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : termIsDone(t) ? (unread ? '' : '<span class="srow-tag done">완료</span>') : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
         !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
@@ -1552,19 +1568,11 @@ function renderSideRows(side, refreshLists, fillNav) {
         <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(consoleLabel(c))}</span><span class="srow-s">${sideLiveStateTag(st)}<span class="srow-tag con">콘솔</span></span></button>
       </div>`;
     }
-    const r = entry.item;
-    const ag = displayAgent(r);
-    const fk = `sid:${r.sessionId}`, on = favs.has(fk);
-    const brTip = branchTooltip(r.branch);
-    const liveProc = liveBySid.get(r.sessionId);
-    const directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(r.sessionId);
+    const r = entry.item, ag = displayAgent(r), fk = `sid:${r.sessionId}`, on = favs.has(fk), brTip = branchTooltip(r.branch);
+    const liveProc = liveBySid.get(r.sessionId), directBusy = typeof isDirectCallRunning === 'function' && isDirectCallRunning(r.sessionId);
     const liveDot = structuredSideState(r.sessionId) || (directBusy ? 'busy' : (liveProc ? (liveProc.status === 'busy' ? 'busy' : 'idle') : null));
-    const delRecTitle = '기록 삭제';
-    const delRecAria = `기록 삭제: ${sessionLabel(r)}`;
-    const apiChat = activeApiById.get(r.sessionId);
-    const completedStatus = apiChat?.status;
-    const completed = { done: '완료', failed: '실패', stopped: '중단' }[completedStatus];
-    const completedClass = completedStatus === 'done' ? ' done' : completedStatus === 'failed' ? ' failed' : '';
+    const delRecTitle = '기록 삭제', delRecAria = `기록 삭제: ${sessionLabel(r)}`, apiChat = activeApiById.get(r.sessionId), completedStatus = apiChat?.status;
+    const completed = { done: '완료', failed: '실패', stopped: '중단' }[completedStatus], completedClass = completedStatus === 'done' ? ' done' : completedStatus === 'failed' ? ' failed' : '';
     const age = liveDot && !completed ? '' : apiChat ? (completed ? ago(apiChat.mtime) : '') : ago(r.mtime);
     const subHTML = [
       localModelLabel(r),
@@ -1579,7 +1587,7 @@ function renderSideRows(side, refreshLists, fillNav) {
       <span class="srow-end">
         ${groupButton}
         <span class="fav${on ? ' on' : ''}" data-fav="${esc(fk)}" role="button" tabindex="0" aria-label="${on ? '즐겨찾기 해제' : '즐겨찾기'}">${on ? ICO.starFill : ICO.star}</span>
-        <button class="record-delete danger ghost icon-btn" data-hide-record="${esc(r.sessionId)}" title="${delRecTitle}" aria-label="${esc(delRecAria)}">${ICO.trash}</button>${rowMenu}
+        ${IS_REMOTE ? '' : `<button class="record-delete danger ghost icon-btn" data-hide-record="${esc(r.sessionId)}" title="${delRecTitle}" aria-label="${esc(delRecAria)}">${ICO.trash}</button>`}${rowMenu}
       </span>
     </div>`;
   };
@@ -1652,53 +1660,34 @@ function renderSideRows(side, refreshLists, fillNav) {
   };
   const renderBranchRows = (scope, items, bucket) => {
     if (!showBranchFolders) return items.map(entry => renderUnifiedRow(entry, bucket)).join('');
-    const families = new Map();
-    const bySession = new Map();
-    const groupFor = entry => assignedGroupForEntry(entry)?.id || '';
+    const families = new Map(), bySession = new Map(), groupFor = entry => assignedGroupForEntry(entry)?.id || '';
     for (const entry of items) {
-      const sid = sessionForEntry(entry)?.sessionId;
-      if (!sid) continue;
+      if (entry.kind === 'term' || entry.kind === 'console') continue;
+      const sid = sessionForEntry(entry)?.sessionId; if (!sid) continue;
       if (!bySession.has(sid)) bySession.set(sid, new Map());
-      const entries = bySession.get(sid);
-      const group = groupFor(entry);
+      const entries = bySession.get(sid), group = groupFor(entry);
       if (!entries.has(group)) entries.set(group, []);
       entries.get(group).push(entry);
     }
-    const roots = new Map();
-    const familyKey = (group, sid) => JSON.stringify([group, sid]);
+    const roots = new Map(), familyKey = (group, sid) => JSON.stringify([group, sid]);
     for (const entry of items) {
-      const group = groupFor(entry);
-      const path = sideBranchPath(branchForEntry(entry), branchRecords);
-      // A different group is a boundary, even if a higher ancestor is in this group.
-      const boundary = path.findLastIndex(part => {
-        const known = bySession.get(part.id);
-        return known ? !known.has(group) : (groupOfSessionKeys([`sid:${part.id}`], sgData)?.id || '') !== group;
-      });
+      if (entry.kind === 'term' || entry.kind === 'console') continue;
+      const group = groupFor(entry), path = sideBranchPath(branchForEntry(entry), branchRecords);
+      const boundary = path.findLastIndex(part => { const known = bySession.get(part.id); return known ? !known.has(group) : (groupOfSessionKeys([`sid:${part.id}`], sgData)?.id || '') !== group; });
       path.splice(0, boundary + 1);
-      const root = path[0];
-      if (!root) continue;
-      const family = familyKey(group, root.id);
-      roots.set(entry, family);
-      if (!families.has(family)) families.set(family, {
-        ...root, entries: bySession.get(root.id)?.get(group) || [], children: new Map(),
-      });
+      const root = path[0]; if (!root) continue;
+      const family = familyKey(group, root.id); roots.set(entry, family);
+      if (!families.has(family)) families.set(family, { ...root, entries: bySession.get(root.id)?.get(group) || [], children: new Map() });
       let parent = families.get(family);
-      const session = sessionForEntry(entry);
-      const leafId = session?.sessionId || `term:${entry.item.id}`;
-      const visited = new Set([root.id, leafId]);
-      for (const part of path.slice(1)) {
-        if (visited.has(part.id)) continue;
-        visited.add(part.id);
-        if (!parent.children.has(part.id)) parent.children.set(part.id, { ...part, children: new Map() });
-        parent = parent.children.get(part.id);
-      }
+      const session = sessionForEntry(entry), leafId = session?.sessionId || `term:${entry.item.id}`, visited = new Set([root.id, leafId]);
+      for (const part of path.slice(1)) { if (visited.has(part.id)) continue; visited.add(part.id); if (!parent.children.has(part.id)) parent.children.set(part.id, { ...part, children: new Map() }); parent = parent.children.get(part.id); }
       if (!parent.children.has(leafId)) parent.children.set(leafId, { id: leafId, children: new Map() });
-      const leaf = parent.children.get(leafId);
-      (leaf.entries ||= []).push(entry);
+      (parent.children.get(leafId).entries ||= []).push(entry);
     }
 
     const shown = new Set();
     return items.map(entry => {
+      if (entry.kind === 'term' || entry.kind === 'console') return renderUnifiedRow(entry, bucket);
       const group = groupFor(entry);
       const familyId = roots.get(entry) || familyKey(group, sessionForEntry(entry)?.sessionId);
       const family = families.get(familyId);
@@ -1916,10 +1905,14 @@ function renderSideRows(side, refreshLists, fillNav) {
     recentRows += `<button type="button" class="srow-empty" data-open-archive="1" style="width:100%;text-align:center;border:0;background:transparent;cursor:pointer;padding:6px 8px">보관된 대화 보기 · 정리</button>`;
   }
 
-  h += `<div class="ssec">
+  const sp = state.sidePerf || {};
+  const slowOn = (sp.apiMs || 0) >= 500 || (sp.renderMs || 0) >= 50 || !!state.recentError;
+  const slowTip = [state.recentError ? `오류: ${state.recentError}` : '', sp.reason, sp.apiMs ? `API ${sp.apiMs}ms` : '', sp.renderMs ? `렌더 ${sp.renderMs}ms` : '', sp.detail].filter(Boolean).join(' · ');
+  const slowBadge = slowOn ? `<span class="srow-tag warn" data-side-slow title="${esc(slowTip)}">${esc(state.recentError ? '조회 오류' : '지연')}</span>` : '';
+  h += `<div class="ssec" data-side-sec="sess">
     <div class="ssec-hd">
       ${foldBtnHTML('recent', recFolded, isEnUI() ? 'Sessions' : '목록')}
-      <span class="ssec-title" data-key="terms-recent" title="전체 목록 보기">작업 세션 ${liveCount ? `<span class="srow-meta">${liveCount}</span>` : ''}${recFolded && busyCount ? `<span class="srow-tag busy">실행 ${busyCount}</span>` : ''}</span>
+      <span class="ssec-title" data-key="terms-recent" title="전체 목록 보기">작업 세션 ${liveCount ? `<span class="srow-meta">${liveCount}</span>` : ''}${recFolded && busyCount ? `<span class="srow-tag busy">실행 ${busyCount}</span>` : ''}${slowBadge}</span>
       <span class="ssec-acts">
         <button type="button" class="ghost icon-btn ssec-act" data-hopen-new="1" title="새 대화 · 터미널 열기" aria-label="새 대화 · 터미널 열기">${ICO.plus}</button>
         <button type="button" class="ghost icon-btn ssec-act" data-session-menu aria-label="작업 세션 더보기" title="작업 세션 더보기" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
@@ -1941,10 +1934,8 @@ function renderSideRows(side, refreshLists, fillNav) {
         <div class="srow-main"><div class="srow-t">${esc(p.name)}</div><div class="srow-s">${esc(PHASE_KO[p.phase] || p.phase)}</div></div>
       </div>`;
     }).join('');
-    h += `<div class="ssec"><div class="ssec-hd">${foldBtnHTML('research', resFolded, '자율 연구')}<span class="ssec-title">자율 연구 <span class="srow-meta">${state.research.length}</span></span></div>${rRows}</div>`;
+    h += `<div class="ssec" data-side-sec="res"><div class="ssec-hd">${foldBtnHTML('research', resFolded, '자율 연구')}<span class="ssec-title">자율 연구 <span class="srow-meta">${state.research.length}</span></span></div>${rRows}</div>`;
   }
-
-  // Keep selection separate from row content so a switch can reuse the whole list.
   const sameRows = side._sidebarHTML === h;
   if (!sameRows || side._sessionRowKey !== sessionRowKey || termDoneMotion.size) {
     const oldHTML = side._sidebarHTML;
@@ -1954,72 +1945,45 @@ function renderSideRows(side, refreshLists, fillNav) {
     const previous = side.querySelector('.srow.sel');
     const motion = previous && previous.dataset.key !== sessionRowKey && hubSidebarVisible() && !window.hubMotion?.reduced();
     const ages = [];
-    const stableRows = (html, collect) => html
-      .replace(/<span data-session-age>([^<&]*)<\/span>/g, (_, age) => {
-        if (collect) ages.push(age);
-        return '<span data-session-age></span>';
-      });
-    const reuse = sessionRowKey && oldHTML && !termDoneMotion.size &&
-      (sameRows || stableRows(oldHTML) === stableRows(h,true));
-    const selector = sessionRowKey ? '.srow[data-key="' + CSS.escape(sessionRowKey) + '"]' : '.srow.sel';
+    const stableRows = (html, collect) => html.replace(/<span data-session-age>([^<&]*)<\/span>/g, (_, age) => { if (collect) ages.push(age); return '<span data-session-age></span>'; });
+    const reuse = oldHTML && !termDoneMotion.size && (sameRows || stableRows(oldHTML) === stableRows(h, true));
+    const selector = sessionRowKey ? '.srow[data-key="' + CSS.escape(sessionRowKey) + '"]' : '';
     const prevTop = !reuse && side.scrollTop;
     const prevHistoryTop = !reuse && $('.side-history', side)?.scrollTop;
-    if (!reuse) {
-      side.innerHTML = h;
-      syncSideDrafts();
-      fillNav?.();
-    }
-    const rows = side.querySelectorAll(selector);
+    if (!reuse) patchSideDOM(side, h, sessionRowKey, fillNav);
+    const rows = selector ? side.querySelectorAll(selector) : [];
     const selected = motion && rows[0];
-    if (reuse) {
-      if (ages.length) side.querySelectorAll('[data-session-age]').forEach((el,i) => {
-        const node = el.firstChild || el;
-        if (ages[i] != null && node.textContent !== ages[i]) node.textContent = ages[i];
-      });
-      for (const row of side.querySelectorAll('.srow.sel')) {
-        if (row.dataset.key === sessionRowKey) continue;
-        row.classList.remove('sel', 'session-slide');
-        row.querySelector('.srow-open')?.removeAttribute('aria-current');
-      }
-    }
-    for (const row of rows) {
-      row.classList.add('sel');
-      row.querySelector('.srow-open')?.setAttribute('aria-current', 'true');
-    }
+    if (reuse && ages.length) side.querySelectorAll('[data-session-age]').forEach((el,i) => { const node = el.firstChild || el; if (ages[i] != null && node.textContent !== ages[i]) node.textContent = ages[i]; });
+    for (const row of side.querySelectorAll('.srow.sel')) { if (row.dataset.key === sessionRowKey) continue; row.classList.remove('sel', 'session-slide'); row.querySelector('.srow-open')?.removeAttribute('aria-current'); }
+    for (const row of rows) { row.classList.add('sel'); row.querySelector('.srow-open')?.setAttribute('aria-current', 'true'); }
     if (first) side.classList.add('session-reveal');
     if (selected && previous.dataset.key !== selected.dataset.key) {
-      // The slide is capped at 38% of a row. DOM order supplies its direction without a layout read.
       const from = reuse ? previous : side.querySelector('.srow[data-key="' + CSS.escape(previous.dataset.key) + '"]');
       const forward = from?.compareDocumentPosition(selected) & Node.DOCUMENT_POSITION_FOLLOWING;
       selected.style.setProperty('--selection-offset', !from ? '0px' : forward ? '-38%' : '38%');
       selected.classList.add('session-slide');
     }
-    // The existing session list retains its focus and scroll position.
-    if (reuse) return paintHubStatusBanner();
-    if (termDoneMotion.size) {
-      for (const row of side.querySelectorAll('.srow.just-done')) {
-        if (termDoneMotion.has(row.dataset.key)) {
-          row.classList.add('srow-done-arrived');
-          window.hubStyleFx?.feedback?.(row.querySelector('.srow-unread') || row, 'unread');
-        }
+    if (!reuse) {
+      if (termDoneMotion.size) {
+        for (const row of side.querySelectorAll('.srow.just-done')) if (termDoneMotion.has(row.dataset.key)) { row.classList.add('srow-done-arrived'); window.hubStyleFx?.feedback?.(row.querySelector('.srow-unread') || row, 'unread'); }
+        termDoneMotion.clear();
       }
-      termDoneMotion.clear();
+      const historyList = $('.side-history', side);
+      if (historyList && prevHistoryTop) historyList.scrollTop = prevHistoryTop;
+      if (prevTop) side.scrollTop = prevTop;
+      if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
+      if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
+      if (filterFocus) {
+        const fs = filterFocus.matches('select') ? '[data-session-agent]' : filterFocus.hasAttribute('data-sfilt') ? `[data-sfilt="${filterFocus.dataset.sfilt}"]` : filterFocus.hasAttribute('data-session-menu') ? '[data-session-menu]' : `[data-rfilt="${filterFocus.dataset.rfilt}"]`;
+        ($(fs, side) || $('[data-session-menu]', side))?.focus({ preventScroll: true });
+      }
+      if (focusedBranchFold) $(`button[data-sec-fold="${CSS.escape(focusedBranchFold)}"]`, side)?.focus({ preventScroll: true });
     }
-    const historyList = $('.side-history', side);
-    if (historyList && prevHistoryTop) historyList.scrollTop = prevHistoryTop;
-    if (prevTop) side.scrollTop = prevTop;
-    if (focusedNav) [...side.querySelectorAll('.snav-item')].find((nav) => nav.dataset.key === focusedNav)?.focus({ preventScroll: true });
-    if (focusedSession) [...side.querySelectorAll('.side-history [data-key]')].find((row) => row.dataset.key === focusedSession)
-      ?.querySelector(focusedControl.matches('.folder-badge') ? '.folder-badge' : '.srow-open')?.focus({ preventScroll: true });
-    if (filterFocus) {
-      const selector = filterFocus.matches('select') ? '[data-session-agent]' :
-        filterFocus.hasAttribute('data-sfilt') ? `[data-sfilt="${filterFocus.dataset.sfilt}"]` :
-        filterFocus.hasAttribute('data-session-menu') ? '[data-session-menu]' : `[data-rfilt="${filterFocus.dataset.rfilt}"]`;
-      ($(selector, side) || $('[data-session-menu]', side))?.focus({ preventScroll: true });
-    }
-    if (focusedBranchFold) $(`button[data-sec-fold="${CSS.escape(focusedBranchFold)}"]`, side)?.focus({ preventScroll: true });
   }
-
+  const renderMs = Math.round(performance.now() - renderStart);
+  state.sidePerf = { ...(state.sidePerf || {}), renderMs };
+  const shd = side.querySelector('[data-side-sec="sess"] .ssec-hd');
+  if (shd && renderMs >= 50 && !shd.querySelector('[data-side-slow]')) { shd.querySelector('.ssec-title')?.insertAdjacentHTML('beforeend', `<span class="srow-tag warn" data-side-slow title="렌더 ${renderMs}ms">지연</span>`); shd._blkHTML = null; }
   paintHubStatusBanner();
   if (booted && state.sel.kind === 'terms' && state.termsTab !== 'active') paintTermsBody();
   if (refreshLists && booted && state.sel.kind === 'home') updateHomeWidget('homeLists',homeListsHTML());
@@ -2311,7 +2275,7 @@ $('#side')?.addEventListener('click', async (e) => {
   const rename = e.target.closest('[data-side-rename]');
   if (rename) return renameSidebarItem(rename.closest('[data-key]'));
   const fold = e.target.closest('[data-sec-fold]');
-  if (fold) { e.stopPropagation(); return toggleSideFold(fold.dataset.secFold); }
+  if (fold) { e.stopPropagation(); const s = $('#side'); if (s) s._lastSig = null; return toggleSideFold(fold.dataset.secFold); }
   const original = e.target.closest('[data-branch-original]');
   if (original) {
     e.stopPropagation();

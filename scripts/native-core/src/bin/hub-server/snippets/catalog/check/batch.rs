@@ -34,6 +34,23 @@ fn update(f:impl FnOnce(&mut V))->R<()>{
     Ok(())
 }
 fn execute(root:&Path)->R<()>{
+    let probe=env::probe(root);
+    let configured=s(&probe,"runner");
+    let ready=probe["skillevaluatorReady"]==true;
+    if configured=="skillevaluator"&&!ready{
+        return Err((Code::SERVICE_UNAVAILABLE,
+            "SkillEvaluator(uvx)가 준비되지 않았습니다. `npm --prefix hub run skill:setup`을 실행하거나 검사기를 '자동'/'로컬 정적 규칙'으로 전환하세요."));
+    }
+    if matches!(configured,"cli"|"api"){
+        return Err((Code::NOT_IMPLEMENTED,
+            "선택한 CLI/API 스킬 검사기는 아직 연결되지 않았습니다. '자동' 또는 '로컬 정적 규칙'을 선택하세요."));
+    }
+    let effective=if configured=="skillevaluator"||configured=="auto"&&ready{"skillevaluator"}else{"local"};
+    let fallback_reason=if configured=="auto"&&!ready{s(&probe,"reason")}else{""};
+    update(|v|{
+        v["runner"]=json!(effective);
+        if !fallback_reason.is_empty(){v["fallbackReason"]=json!(fallback_reason)}
+    })?;
     let path=root.join("skills");
     let mut left=4096;
     let mut items=vec![];
@@ -49,9 +66,10 @@ fn execute(root:&Path)->R<()>{
         if !enabled(root,group)?{continue}
         let n=id.file_name().and_then(|s|s.to_str()).filter(|s|valid(s)).ok_or(BAD)?;
         update(|v|v["current"]=json!(n))?;
-        let mut row=one(root,&id,None,false,true).unwrap_or_else(|(_,msg)|json!({"error":msg}));
+        let mut row=one(root,&id,None,false,true,effective).unwrap_or_else(|(_,msg)|json!({"error":msg}));
         if !enabled(root,group)?{continue}
         row["group"]=json!(group);row["name"]=json!(n);
+        row["path"]=json!(id.to_string_lossy().replace('\\',"/"));
         update(|v|if let Some(list)=v["rows"].as_array_mut(){list.push(row)})?
     }
     Ok(())

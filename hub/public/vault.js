@@ -6,18 +6,77 @@
   const sharedDrafts=new Map();
   let sourceFilter = 'all'; // 'all' | 'claude' | 'codex' | 'agy' | 'vault'
   let vaultState = null;
+  let skillCheckEnv = null;
+  let skillCheckEnvLoading = false;
   const descFixCache = new Map();
   let hydratingDescs = false;
 
-  const isScalarMarkerOnly = (txt) => /^[>|][+-]?$/.test(String(txt || '').trim());
+  const isScalarMarkerOnly = (txt) => /^[>|](?:[1-9]?[+-]?|[+-]?[1-9]?)(?:\s*#.*)?$/.test(String(txt || '').trim());
+  const SKILL_CHECK_REASONS = {
+    uvx_missing: 'uvx 미설치',
+    skillevaluator_not_cached: '오프라인 캐시 없음',
+    timeout: '확인 시간 초과',
+  };
+  function extractSkillMdMeta(mdText) {
+    const src = String(mdText || '').replace(/^\uFEFF/, '');
+    const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(src);
+    return m ? m[1] : '';
+  }
   function parseSkillMdDesc(mdText) {
-    const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(mdText || ''));
-    if (!m) return '';
-    const body = m[1];
-    const multiM = /^description:[ \t]*[>|][+-]?[ \t]*\r?\n((?:(?:[ \t]+.+|[ \t]*)\r?\n?)+)/m.exec(body);
-    if (multiM) return multiM[1].split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(' ').slice(0, 260);
-    const singleM = /^description:[ \t]*(?![>|])(\S.*)$/m.exec(body);
-    return singleM ? singleM[1].replace(/^['"]|['"]$/g, '').trim().slice(0, 260) : '';
+    const body = extractSkillMdMeta(mdText);
+    if (!body) return '';
+    const lines = body.split(/\r?\n/);
+    let inDesc = false;
+    const parts = [];
+    for (const line of lines) {
+      if (inDesc) {
+        if (!line.trim() || /^[ \t]/.test(line)) {
+          if (line.trim()) parts.push(line.trim());
+          continue;
+        }
+        break;
+      }
+      const m = /^[ \t]*description[ \t]*:[ \t]*(.*)$/.exec(line);
+      if (!m) continue;
+      inDesc = true;
+      const raw = m[1].trim();
+      if (raw && !isScalarMarkerOnly(raw)) parts.push(raw.replace(/^['"]|['"]$/g, '').trim());
+    }
+    return parts.join(' ').slice(0, 260);
+  }
+  function hasSkillMdDesc(meta) {
+    const lines = String(meta || '').split(/\r?\n/);
+    let inDesc = false;
+    for (const line of lines) {
+      if (inDesc) {
+        if (!line.trim()) continue;
+        if (/^[ \t]/.test(line)) return true;
+        return false;
+      }
+      const m = /^[ \t]*description[ \t]*:[ \t]*(.*)$/.exec(line);
+      if (!m) continue;
+      const raw = m[1].trim();
+      if (raw && !isScalarMarkerOnly(raw)) return true;
+      inDesc = true;
+    }
+    return false;
+  }
+  async function loadSkillCheckEnv(force = false) {
+    if (skillCheckEnvLoading || (skillCheckEnv && !force)) return skillCheckEnv;
+    skillCheckEnvLoading = true;
+    try {
+      const r = await api('/api/vault/skill-check/env');
+      if (r && typeof r === 'object') {
+        skillCheckEnv = r;
+        const bar = $('#vCheckEnvBar');
+        if (bar) paintVault();
+      }
+    } catch {
+      skillCheckEnv = { ok: false, skillevaluatorReady: false, runner: 'auto', reason: '', setupCmd: 'npm --prefix hub run skill:setup' };
+    } finally {
+      skillCheckEnvLoading = false;
+    }
+    return skillCheckEnv;
   }
   function resolvedSkillDesc(sk) {
     if (!sk) return '';
@@ -220,10 +279,10 @@
       else if(n && !data.content.trim())problem='본문을 입력하세요.';
       if(skill){
         $('.v-required span',d).textContent=data.requiredMcps.join(', ')||'없음';
-        const meta=/^---\r?\n([\s\S]*?)\r?\n---(?:\s|$)/.exec(data.content)?.[1]||'';
-        const heading=/^name:[ \t]*(.+)$/m.exec(meta)?.[1]?.trim().replace(/^['"]|['"]$/g,'');
+        const meta=extractSkillMdMeta(data.content);
+        const heading=/^[ \t]*name[ \t]*:[ \t]*(.+)$/m.exec(meta)?.[1]?.trim().replace(/^['"]|['"]$/g,'');
         const missing=data.requiredMcps.filter(k=>!registered.includes(k));
-        if(!problem && n && (!heading || !/^description:[ \t]*\S/m.test(meta)))problem='SKILL.md 머리말에 name과 description을 입력하세요.';
+        if(!problem && n && (!heading || !hasSkillMdDesc(meta)))problem='SKILL.md 머리말에 name과 description을 입력하세요.';
         else if(!problem && heading && n && heading!==n)problem='SKILL.md의 name과 폴더 이름을 맞추세요.';
         if(!problem && missing.length){problem=`필수 MCP 미등록 · ${missing.join(', ')}`;$('.v-required',d).open=true;}
       }
@@ -824,7 +883,7 @@
         const descTxt = resolvedSkillDesc(sk);
         const targets = (sk.targets || []).map(cli => CLI_LABELS[cli]).filter(Boolean).join(' · ');
         return `<details class="v-row v-skill" name="vault-skill" data-v-skill="${esc(sk.name)}"${openSkill === sk.name ? ' open' : ''}>
-        <summary><b>${esc(sk.name)}</b><span class="v-skill-meta">${sk.enabled ? esc(targets || '미적용') : 'OFF'}</span></summary>
+        <summary><b>${esc(sk.name)}</b><span class="v-skill-meta">${sk.enabled ? esc(targets || '미적용') : 'OFF'}${!sk.hasSkillMd && sk.nestedCount > 0 ? ` · 하위 스킬 ${sk.nestedCount}개` : ''}</span></summary>
         ${descTxt ? `<p class="ums">${esc(descTxt)}</p>` : ''}
         <div class="ums">출처 · ${esc(sk.sources?.join(' · ')||'직접 추가')}</div>
         <div class="ums mono">${esc(sk.path||'')}</div>
@@ -832,7 +891,7 @@
         <div class="v-row-right">
           <div class="v-tgts">${targetPillsHTML('skill',sk)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
-          ${sk.enabled&&sk.hasSkillMd?'<button type="button" class="btn-sm" data-v-evaluate>스킬 검사</button>':''}
+          ${sk.enabled&&(sk.hasSkillMd||sk.nestedCount>0)?'<button type="button" class="btn-sm" data-v-evaluate>스킬 검사</button>':''}
           <button type="button" class="btn-sm" data-v-apply="${esc(sk.name)}">CLI에 적용</button>
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(`${sk.name} ${'삭제'}`)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
@@ -841,8 +900,38 @@
         ${sk.enabled?'<div data-batch-detail></div>':''}
       </details>`;
       };
+      const env = skillCheckEnv;
+      const curRunner = env?.runner || 'auto';
+      const curCli = env?.cli || 'claude';
+      const readyBadge = !env
+        ? '<span class="badge">환경 확인 중…</span>'
+        : env.skillevaluatorReady
+          ? '<span class="badge ok">✓ uvx · SkillEvaluator 준비됨</span>'
+          : `<span class="badge lim">! ${esc(SKILL_CHECK_REASONS[env.reason] || '로컬 정적 규칙 모드')}</span>`;
+      const setupNote = env && !env.skillevaluatorReady
+        ? `<span class="ums">설치: <code>${esc(env.setupCmd || 'npm --prefix hub run skill:setup')}</code> (자동 선택 시 로컬 정적 규칙 사용)</span>`
+        : '';
+      const envBar = `<div id="vCheckEnvBar" class="rcard row" style="flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;padding:8px 10px">
+        ${readyBadge}
+        <label class="row" style="gap:6px;margin:0"><span class="ums" style="margin:0">검사기</span>
+          <select id="vCheckRunner" aria-label="스킬 검사 실행기">
+            <option value="auto"${curRunner==='auto'?' selected':''}>자동</option>
+            <option value="local"${curRunner==='local'?' selected':''}>로컬 정적 규칙</option>
+            <option value="skillevaluator"${curRunner==='skillevaluator'?' selected':''}>SkillEvaluator (uvx)</option>
+            <option value="cli"${curRunner==='cli'?' selected':''}>CLI</option>
+            <option value="api"${curRunner==='api'?' selected':''}>API</option>
+          </select></label>
+        ${curRunner==='cli'?`<label class="row" style="gap:6px;margin:0"><span class="ums" style="margin:0">CLI</span>
+          <select id="vCheckCli" aria-label="스킬 검사 CLI">
+            <option value="claude"${curCli==='claude'?' selected':''}>Claude</option>
+            <option value="codex"${curCli==='codex'?' selected':''}>Codex</option>
+            <option value="agy"${curCli==='agy'?' selected':''}>AGY</option>
+          </select></label>`:''}
+        ${setupNote}
+      </div>`;
       tabBody = `<div class="v-search">${search}
         <button type="button" class="primary btn-sm" id="vNewSkill">${UI_ICO.plus} 새 공통 스킬</button></div>
+        ${envBar}
         <div class="row" style="flex-wrap:wrap">
           <button type="button" class="btn-sm" data-batch-start disabled>활성 스킬 일괄 검사</button>
           <span class="ums" role="status" data-batch-status>마지막 검사 이후 변경된 활성 스킬만 검사합니다.</span>
@@ -1046,6 +1135,28 @@
       };
     }
     if ($('#vNewSkill', body)) $('#vNewSkill', body).onclick = () => openSkillModal(null);
+    if (vaultTab === 'skills' && !skillCheckEnv) void loadSkillCheckEnv();
+    const runnerSel = $('#vCheckRunner', body);
+    if (runnerSel) {
+      const saveEnvCfg = async () => {
+        const runner = runnerSel.value;
+        const cli = $('#vCheckCli', body)?.value || (runner === 'cli' ? 'claude' : '');
+        runnerSel.disabled = true;
+        try {
+          const r = await api('/api/vault/skill-check/config', { method: 'POST', requireOk: true, body: { runner, ...(cli ? { cli } : {}) } });
+          if (r?.env) skillCheckEnv = r.env;
+          else skillCheckEnv = { ...(skillCheckEnv || {}), runner, cli };
+          paintVault();
+          vaultFeedback('스킬 검사 실행기 설정을 저장했습니다.');
+        } catch (err) {
+          toast(err.message || '검사기 설정을 저장하지 못했습니다.', 4000, 'danger');
+          paintVault();
+        }
+      };
+      runnerSel.onchange = saveEnvCfg;
+      const cliSel = $('#vCheckCli', body);
+      if (cliSel) cliSel.onchange = saveEnvCfg;
+    }
     if ($('[data-batch-start]',body)) bindSkillBatch(body,skills);
     if ($('#vNewMcp', body)) $('#vNewMcp', body).onclick = () => openMcpModal(null);
     if ($('#vNewRule', body)) $('#vNewRule', body).onclick = () => openRuleModal(null);
@@ -1275,9 +1386,11 @@
         display(rows);
         const reused=rows.filter(r=>r.skipped).length,failed=rows.filter(r=>r.error).length;
         const issues=rows.filter(r=>r.check && r.check.status!=='passed').length;
+        const engLabel=job.runner==='local'?'로컬 정적 규칙':job.runner==='skillevaluator'?'SkillEvaluator':'';
+        const fbNote=job.fallbackReason?` (${SKILL_CHECK_REASONS[job.fallbackReason]||job.fallbackReason} → 자동 전환)`:'';
         const phase=job.running?'검사 중 '+rows.length+'/'+(job.total||'…')+' '+(job.current||''):
           '마지막 검사 '+new Date(job.finished).toLocaleString();
-        status.textContent=job.error||phase+' · 새 검사 '+(rows.length-reused-failed)+' · 동일 해시 '+reused+' · 확인 필요 '+issues+' · 실행 오류 '+failed;
+        status.textContent=job.error||(engLabel?`[${engLabel}${fbNote}] `:'')+phase+' · 새 검사 '+(rows.length-reused-failed)+' · 동일 해시 '+reused+' · 확인 필요 '+issues+' · 실행 오류 '+failed;
         for(const el of body.querySelectorAll('[data-batch-detail]')){
           const row=el.closest('[data-v-skill]');
           const found=rows.filter(r=>r.group===row.dataset.vSkill);
@@ -1349,7 +1462,9 @@
 
   function skillReport(c,hideSecurity){
     const status=({passed:'통과',failed:'실패',incomplete:'미완료'})[c.status]||c.status;
-    return `<p><b>NVIDIA SkillEvaluator · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 ${Number.isFinite(c.score)?`<sakuga-rating hub inert aria-hidden="true" value="${Math.round(c.score/20)}"></sakuga-rating>`:''} · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
+    const engine=c.engine==='local'?'로컬 정적 규칙':'NVIDIA SkillEvaluator';
+    const fb=c.fallbackReason?` (${SKILL_CHECK_REASONS[c.fallbackReason]||c.fallbackReason} → 자동 전환)`:'';
+    return `<p><b>${esc(engine)}${esc(fb)} · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 ${Number.isFinite(c.score)?`<sakuga-rating hub inert aria-hidden="true" value="${Math.round(c.score/20)}"></sakuga-rating>`:''} · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
       <p class="ums">${esc(c.profiles.map(p=>p.name+' · '+(p.notes.join(', ')||'특이사항 없음')).join(' / '))}</p>
       ${c.missing.length?'<p>검사 누락 · '+esc(c.missing.join(', '))+'</p>':''}
       ${c.issues.length?'<b>수정 권장 사항</b><ul>'+c.issues.map(i=>{

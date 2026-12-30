@@ -87,7 +87,8 @@ function updateHomeStats(host, html) {
       dial.setAttribute('value', fresh.getAttribute('value'));
     const value = card.querySelector('.h-stat-val');
     const text = next.querySelector('.h-stat-val').textContent;
-    if ((value._statTarget ?? value.textContent) !== text) window.animateStatNum(value, text);
+    if (value._statTarget == null) { value._statTarget = text; window.animateStatNum(value, text); }
+    else if (value.textContent !== text) { value._statTarget = text; value.textContent = text; }
   }
 }
 
@@ -107,22 +108,28 @@ function homeStatsHTML() {
   const okAccs = (u?.accounts || []).filter((a) => a.ok && a.meters?.length);
   const swapAccs = state.agySwapAccounts || [];
   const agyGroups = state.agyQuota?.groups || [];
-  const rems = [];
+  const fiveRems = [], weeklyRems = [];
   for (const a of okAccs) {
-    const ms = keyMeters(a);
-    const used = ms.map((m) => m.usedPercent).filter((v) => v != null && Number.isFinite(Number(v)));
-    if (used.length) rems.push(Math.max(0, Math.round(100 - Math.max(...used))));
-  }
-  if (swapAccs.length) {
-    for (const sa of swapAccs) {
-      const pcts = (sa.groups || []).flatMap((g) => [g.fiveH, g.weekly]).filter((v) => v != null);
-      if (pcts.length) rems.push(Math.max(0, Math.round(100 - Math.max(...pcts))));
+    for (const m of keyMeters(a)) {
+      const v = Number(m.usedPercent);
+      if (m.usedPercent == null || !Number.isFinite(v)) continue;
+      const rem = Math.max(0, Math.round(100 - v));
+      if (/5|five|hour|시간/i.test(String(m.name || ''))) fiveRems.push(rem);
+      else weeklyRems.push(rem);
     }
-  } else if (agyGroups.length) {
-    const pcts = agyGroups.flatMap((g) => [g.fiveH, g.weekly]).filter((v) => v != null);
-    if (pcts.length) rems.push(Math.max(0, Math.round(100 - Math.max(...pcts))));
   }
-  const minRemaining = rems.length ? Math.min(...rems) : null;
+  const addAgyGroup = (g) => {
+    if (g.fiveH != null && Number.isFinite(Number(g.fiveH))) fiveRems.push(Math.max(0, Math.round(100 - Number(g.fiveH))));
+    if (g.weekly != null && Number.isFinite(Number(g.weekly))) weeklyRems.push(Math.max(0, Math.round(100 - Number(g.weekly))));
+  };
+  if (swapAccs.length) { for (const sa of swapAccs) (sa.groups || []).forEach(addAgyGroup); }
+  else if (agyGroups.length) agyGroups.forEach(addAgyGroup);
+  const rems = [...fiveRems, ...weeklyRems];
+  const minFive = fiveRems.length ? Math.min(...fiveRems) : null;
+  const minWeekly = weeklyRems.length ? Math.min(...weeklyRems) : null;
+  const minRemaining = minWeekly != null ? minWeekly : minFive;
+  const fiveLow = minFive != null && minFive <= 30;
+  const weeklyLow = minWeekly != null && minWeekly <= 30;
 
   const calendar = typeof CAL !== 'undefined' ? CAL.data : null;
   const calItems = (calendar?.items || []).filter((x) => !(x.kind === 'task' && x.done));
@@ -135,7 +142,11 @@ function homeStatsHTML() {
   const g = state.gpu;
   const g0 = (g?.gpus || []).find((x) => x.index >= 0 && x.enabled !== false);
 
-  const remTone = minRemaining == null ? 'lo' : minRemaining <= 10 ? 'hi' : minRemaining <= 30 ? 'mid' : 'lo';
+  const displayRem = weeklyLow ? minWeekly : fiveLow ? minFive : minRemaining;
+  const remTone = displayRem == null ? 'lo' : displayRem <= 10 ? 'hi' : displayRem <= 30 ? 'mid' : 'lo';
+  const usageTitle = weeklyLow ? 'AI 주간 한도 임박' : fiveLow ? '5시간 한도 임박' : 'AI 남은 한도';
+  const usageSub = displayRem == null ? (!u ? '불러오는 중…' : '한도 정보 없음')
+    : [minFive != null ? `5h 최저 ${minFive}%` : '', minWeekly != null ? `주간 최저 ${minWeekly}%` : ''].filter(Boolean).join(' · ') || '남은 한도';
   const gpuWait = g?.waiting?.length || 0;
   const gpuUtil = g0?.util != null && Number.isFinite(Number(g0.util)) ? Number(g0.util) : null;
   if (minRemaining == null && !g0 && !gpuWait && !nextEv && !overN && !calendar?.error
@@ -156,9 +167,9 @@ function homeStatsHTML() {
   const dateMark = `<time class="h-dots" datetime="${today}" aria-label="${'오늘'} ${now.getDate()}일">${now.getDate()}</time>`;
   return `
     <button type="button" class="h-stat h-stat-usage" data-hnav="usage">
-      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>${remTone === 'lo' ? 'AI 남은 한도' : 'AI 한도 임박'}</span></div>
-      <div class="h-reading"><div class="h-stat-val">${minRemaining != null ? `${minRemaining}%` : '—'}</div>${meter(minRemaining, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
-      <div class="h-stat-sub">${minRemaining != null ? (rems.length === 1 ? '1개 계정 기준' : `${rems.length}개 계정 중 최저`) : !u ? '불러오는 중…' : '한도 정보 없음'}</div>
+      <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico ${remTone === 'hi' ? 'err' : remTone === 'mid' ? 'warn' : 'ok'}">${ICO.chart}</span>${usageTitle}</span></div>
+      <div class="h-reading"><div class="h-stat-val">${displayRem != null ? `${displayRem}%` : '—'}</div>${meter(displayRem, ['   #    # ','  ###     ',' #####    ','  ###   # ','   #      '])}</div>
+      <div class="h-stat-sub">${usageSub}</div>
     </button>
     <button type="button" class="h-stat h-stat-cal" data-hnav="calendar">
       <div class="h-stat-lbl"><span class="h-stat-title"><span class="h-stat-ico cal">${ICO.calendar}</span>오늘 일정</span>${overN ? `<span class="badge lim">지연 ${overN}건</span>` : ''}</div>
@@ -189,7 +200,7 @@ function homeListsHTML() {
     return `<div class="m-row" data-hrecent="${esc(r.sessionId)}">
       ${agentIcon(ag)}
       <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(sessionLabel(r))}</button><div class="m-row-s">${esc(ago(r.lastUserAt || r.mtime))}</div></div>
-      <div class="m-row-end"><button class="btn-sm" data-hresume="${esc(r.sessionId)}">${linked ? '열린 세션으로' : '이어하기'}</button></div>
+      <div class="m-row-end"><button class="btn-sm" data-hresume="${esc(r.sessionId)}">${linked ? '열린 세션으로' : '이어하기'}</button>${!linked && !IS_REMOTE ? `<button type="button" class="record-delete danger ghost icon-btn btn-sm" data-hide-record="${esc(r.sessionId)}" title="기록 삭제" aria-label="${esc(`기록 삭제: ${sessionLabel(r)}`)}">${ICO.trash}</button>` : ''}</div>
     </div>`;
   }).join('') || '<div class="empty" style="padding:24px 16px;text-align:center">최근 대화 기록이 없습니다.</div>';
 
@@ -929,6 +940,8 @@ function viewHome() {
       $('[data-home-attention-more]')?.focus();
       return;
     }
+    const remove = e.target.closest('[data-hide-record]');
+    if (remove) { e.stopPropagation(); return hideRecentRecord(remove.dataset.hideRecord, remove); }
     const resBtn = e.target.closest('[data-hresume]');
     if (resBtn) { e.stopPropagation(); return resumeRecentSession(resBtn.dataset.hresume, resBtn); }
     const plugin = e.target.closest('[data-home-plugin]');
@@ -991,6 +1004,7 @@ function recentRowHTML({sessionId, label, branch, ag, on, sub, opened}) {
     <div class="m-row-main"><button type="button" class="ghost m-row-t" aria-label="${esc(label)} · 기록 열기">${esc(label)}</button><div class="m-row-s">${branch}${on ? '<span class="recent-favorite" role="img" aria-label="즐겨찾기">★</span> ' : ''}${esc(sub)}</div></div>
     <div class="m-row-end">
       <button type="button" class="btn-sm" data-hresume="${esc(sessionId)}">${opened ? '열린 세션' : '이어하기'}</button>
+      ${!opened && !IS_REMOTE ? `<button type="button" class="record-delete danger ghost icon-btn btn-sm" data-hide-record="${esc(sessionId)}" title="기록 삭제" aria-label="${esc(`기록 삭제: ${label}`)}">${ICO.trash}</button>` : ''}
       <button type="button" class="ghost icon-btn btn-sm" data-recent-actions="${esc(sessionId)}" aria-label="${esc(`대화 메뉴: ${label}`)}" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>
     </div>
   </div>`;
@@ -1038,11 +1052,14 @@ function syncTerminalRows(host, header, entries, listRows) {
         continue;
       }
       if (listRows) {
-        if (card.contains(focused)) {
-          const selector = focused.matches('[data-fav]') ? '[data-fav]' : focused.matches('[data-term-close]') ? '[data-term-close]' : '.m-row-t';
-          keep = $(selector, fresh) || $('.m-row-t', fresh);
+        if (typeof patchWidgetReadings === 'function' && patchWidgetReadings(card, row.html, html)) { row.html = html; }
+        else {
+          if (card.contains(focused)) {
+            const selector = focused.matches('[data-fav]') ? '[data-fav]' : focused.matches('[data-term-close]') ? '[data-term-close]' : '.m-row-t';
+            keep = $(selector, fresh) || $('.m-row-t', fresh);
+          }
+          card.replaceChildren(...fresh.childNodes);
         }
-        card.replaceChildren(...fresh.childNodes);
       } else {
         if (card.firstElementChild.contains(focused)) keep = $('.t', fresh);
         card.firstElementChild.replaceWith(fresh.firstElementChild);
@@ -1306,9 +1323,11 @@ function paintTermsBody() {
   }).filter(Boolean).join('');
   if (host._favRows === favRows) return;
   host._favRows = favRows;
-  host.innerHTML = favRows
+  const favHTML = favRows
     ? `<div class="sheet">${favRows}</div>`
     : '<div class="h-empty-card"><b>즐겨찾기한 항목이 없습니다</b><div class="empty">프로젝트·터미널·최근 대화에서 ★로 고정하세요.</div><button type="button" data-pick-favorite>★ 최근 대화에서 선택</button></div>';
+  if (typeof patchWidgetReadings !== 'function' || !patchWidgetReadings(host, host._favHTML, favHTML)) host.innerHTML = favHTML;
+  host._favHTML = favHTML;
 }
 
 function viewTerms() {

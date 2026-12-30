@@ -18,7 +18,7 @@
       sprite.addEventListener('change', e => e.stopPropagation());
       track.append(sprite);
     }
-    if (sprite.checked !== checked) sprite.flip();
+    if (sprite.checked !== checked) { if (play) sprite.flip(); else sprite.checked = checked; }
   }
 
   function status(host, state) {

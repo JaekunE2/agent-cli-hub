@@ -103,3 +103,72 @@ function chatAnswerFeed(container, host, current) {
   }
   return {sync,close,paint};
 }
+
+window.HUB_BULLET_PROMPT = function(lines) {
+  if (!Array.isArray(lines) || !lines.length) return null;
+  const cleaned = lines
+    .slice(-48)
+    .map(l => String(l ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd()
+      .replace(/^\s*[│┃]/, '').replace(/[│┃]$/, '').trimEnd());
+  while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
+  if (cleaned.length < 3) return null;
+
+  const tailText = cleaned.slice(-4).join('\n');
+  const footerRe = /^(?:navigate[^\n]*(?:select|enter)|enter\s+(?:to\s+)?(?:confirm|select|submit)|arrow keys to select|esc\s+(?:to\s+)?(?:back|skip|cancel|deny|reject)|(?:enter|엔터)(?:키)?(?:로|를 눌러|\s*[:·])\s*(?:확인|선택)|[↑↓▲▼].*(?:이동|선택|select)|[─━═·╰╯└┘]+$)/i;
+  let end = cleaned.length;
+  while (end > 0) {
+    const line = cleaned[end - 1].trim();
+    if (line && !footerRe.test(line)) break;
+    end--;
+  }
+  const body = cleaned.slice(0, end);
+  if (body.length < 3) return null;
+
+  const questionRe = /^\s*[?？]\s+\S/;
+  let qIdx = -1;
+  for (let i = body.length - 1; i >= 0; i--) {
+    if (questionRe.test(body[i])) { qIdx = i; break; }
+  }
+  if (qIdx < 0) return null;
+
+  const bulletRe = /^\s*(?:([›❯>▶])\s+)?([•◦○●◉])\s+(.+)$/;
+  const qLines = [body[qIdx].trim()];
+  const choices = [];
+  for (let i = qIdx + 1; i < body.length; i++) {
+    const raw = body[i];
+    const m = bulletRe.exec(raw);
+    if (m) {
+      const label = m[3].trim();
+      const selected = !!m[1] || m[2] === '●' || m[2] === '◉';
+      choices.push({
+        num: choices.length + 1,
+        label,
+        selected,
+        isWriteIn: /write-in|type (?:your|something|custom)|직접\s*입력|기타\s*(?:입력)?|\bother\b/i.test(label),
+      });
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (choices.length === 0) {
+      if (/^[─━═·╰╯└┘]+$/.test(trimmed)) break;
+      qLines.push(trimmed);
+    } else if (/^\s{2,}\S/.test(raw) && !questionRe.test(raw)) {
+      const prev = choices[choices.length - 1];
+      prev.label = (prev.label + ' ' + trimmed).trim();
+      prev.isWriteIn = /write-in|type (?:your|something|custom)|직접\s*입력|기타\s*(?:입력)?|\bother\b/i.test(prev.label);
+    } else {
+      break;
+    }
+  }
+  if (choices.length < 2) return null;
+
+  let selectedIndex = choices.findIndex(c => c.selected);
+  if (selectedIndex < 0) selectedIndex = 0;
+  choices.forEach((c, i) => { c.num = i + 1; c.selected = i === selectedIndex; });
+
+  const question = qLines.join('\n') || '선택이 필요합니다';
+  const multi = /space\s+toggle.*enter\s+submit/i.test(tailText);
+  const key = JSON.stringify([question, selectedIndex, choices.map(c => c.label), multi]);
+  return { question, choices, selectedIndex, key, multi };
+};

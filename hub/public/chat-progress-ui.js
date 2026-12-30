@@ -2,6 +2,12 @@
 
 window.ChatProgress = (() => {
   let active, preview, current;
+  const switchStateCache = new Map();
+  const saveSwitchState = (keys, snapshot) => {
+    if (snapshot.available === undefined) return;
+    const entry = { available: !!snapshot.available, enabled: !!snapshot.enabled };
+    for (const k of keys) if (k) switchStateCache.set(k, entry);
+  };
   const url='/api/chat-progress';
   const matches=(target,key,event)=>!event ||
     (event.sessionId && (event.sessionId===key || event.sessionId===target.sessionId)) ||
@@ -147,7 +153,16 @@ window.ChatProgress = (() => {
     place();
     narrow.addEventListener('change',place);
     const lifetime=new AbortController();
-    let seq=0, offline=false, saving, refreshPending, resumeRefresh, data={available:!!target.draft,enabled:false};
+    const cacheKey=target.sessionId||(target.termId?'term:'+target.termId:'');
+    const cached=cacheKey?switchStateCache.get(cacheKey):undefined;
+    let seq=0, offline=false, saving, refreshPending, resumeRefresh, userToggle=false, hydrated=!!target.draft, readyScheduled=false;
+    let data=cached?{available:cached.available,enabled:cached.enabled}:{available:!!target.draft,enabled:false};
+    const rememberSwitch=s=>saveSwitchState([cacheKey,s.key,target.termId&&'term:'+target.termId],s);
+    const scheduleReady=()=>{
+      if(!hydrated||readyScheduled||toggle.hasAttribute('data-ready'))return;
+      readyScheduled=true;
+      requestAnimationFrame(()=>{if(anchor.isConnected)toggle.setAttribute('data-ready','');});
+    };
     const adjust=()=>{
       if (!data.enabled) return;
       // Absolute chat overlays don't consume any of the flex column's height.
@@ -163,9 +178,10 @@ window.ChatProgress = (() => {
       setUsable(!!data.available);
       if(toggle.getAttribute('aria-checked')!==String(data.enabled)) {
         toggle.setAttribute('aria-checked',String(data.enabled));
-        window.hubSakuga?.toggle(toggle);
+        window.hubSakuga?.toggle(toggle,userToggle);
         if (!readOnly) toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
       }
+      scheduleReady();
       // A hidden SMART panel cannot shift the transcript. Keep the sidebar hint current.
       if (!data.enabled && host.hidden) {
         hint?.(data,offline);
@@ -255,6 +271,8 @@ window.ChatProgress = (() => {
           throw new Error('세션 연결 확인 중');
         }
         applied=Math.max(applied,at);
+        hydrated=true;
+        rememberSwitch(next);
         fillToolActivity(next);
         // Usage and tool activity can change independently of the saved progress log.
         const before=data.recent?.find(r=>r.requestId===data.currentId);
@@ -300,6 +318,7 @@ window.ChatProgress = (() => {
             }
             if (!current.endedAt) view?.tick();
           }
+          scheduleReady();
           return;
         }
         data=next;
@@ -321,6 +340,8 @@ window.ChatProgress = (() => {
       paint();
       try {
         data=await api(url,{method:'POST',body:{...target,enabled},requireOk:true,signal:AbortSignal.timeout(8000)});
+        hydrated=true;
+        rememberSwitch(data);
         if(enabled)toast(data.replaced?'SMART 최대 3개 · 가장 오래 사용하지 않은 대기 세션의 SMART를 껐습니다.':'다음 요청부터 AI가 진행률을 보고하며 추가 토큰이 사용됩니다.').classList?.add('smart-notice');
         offline=false;
       } catch (error) {
@@ -331,11 +352,13 @@ window.ChatProgress = (() => {
     toggle.onclick=async()=>{
       if (readOnly) return;
       const enabled=!data.enabled;
-
-      if (target.draft) { data.enabled=enabled; paint(); return; }
-      try { await (saving=persist(enabled)); }
-      catch (e) { toast(e.message,5000,'danger'); }
+      userToggle=true;
+      try {
+        if (target.draft) { data.enabled=enabled; paint(); return; }
+        await (saving=persist(enabled));
+      } catch (e) { toast(e.message,5000,'danger'); }
       finally {
+        userToggle=false;
         saving=null;
         flushRefresh();
       }

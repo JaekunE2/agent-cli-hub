@@ -16,30 +16,58 @@ pub(crate) fn observed(name:&str){
 fn build(prefs:&V)->V{
     let mut out=json!({"gflowEnabled":false});
     for key in ["codex","claude","agy","cursor"]{
-        let cfg=match key{"codex"=>config::codex(),"agy"=>config::agy(),_=>config::Config::default()};
+        let cfg=match key{"codex"=>config::codex(),"claude"=>config::claude(),"agy"=>config::agy(),_=>config::Config::default()};
         let mut models=vec![];
         if !cfg.model.is_empty(){entry::push(&mut models,&cfg.model,"현재 기본")}
-        let mut levels=cfg.enabled;
+        let mut levels=cfg.enabled.clone();
         let mut cached=false;
         if key=="codex"{
-            let explicit=!levels.is_empty();
-            let first=list(&DEFAULTS[key]).last().unwrap();
-            entry::push(&mut models,s(&first[0]),s(&first[1]));
-            for v in list(&cfg.cache["models"]){
+            let explicit=!cfg.enabled.is_empty();
+            let mut entries:Vec<&V>=list(&cfg.cache["models"]).iter()
+                .filter(|v|v["visibility"]=="list"&&entry::model(s(&v["slug"])))
+                .collect();
+            entries.sort_by_key(|v|v["priority"].as_i64().unwrap_or(i64::MAX));
+            for v in entries{
                 let id=s(&v["slug"]);
-                if v["visibility"]!="list"||!entry::model(id){continue}
                 cached=true;
-                entry::push(&mut models,id,s(&v["display_name"]));
-                if !explicit{
-                    for t in list(&v["supported_reasoning_levels"]){levels.push(s(&t["effort"]).to_owned());}
+                let mut m_efforts=vec![];
+                for t in list(&v["supported_reasoning_levels"]){
+                    let ef=s(&t["effort"]);
+                    if entry::label(ef).is_none(){continue}
+                    if (!explicit||cfg.enabled.iter().any(|e|e==ef))&&!m_efforts.iter().any(|x|x==ef){
+                        m_efforts.push(ef.to_owned());
+                    }
+                    if !explicit&&!levels.iter().any(|x|x==ef){levels.push(ef.to_owned());}
                 }
+                let supports_fast=list(&v["additional_speed_tiers"]).iter().any(|t|s(t)=="fast")
+                    ||list(&v["service_tiers"]).iter().any(|t|matches!(s(&t["id"]),"fast"|"priority"));
+                let mut meta=json!({"supportsFast":supports_fast});
+                if !m_efforts.is_empty(){meta["efforts"]=json!(m_efforts)}
+                let def_ef=s(&v["default_reasoning_level"]);
+                if !def_ef.is_empty()&&entry::label(def_ef).is_some(){meta["defaultEffort"]=json!(def_ef)}
+                if let Some(cw)=v["context_window"].as_u64(){meta["contextWindow"]=json!(cw)}
+                if let Some(mcw)=v["max_context_window"].as_u64(){meta["maxContextWindow"]=json!(mcw)}
+                entry::push_meta(&mut models,id,s(&v["display_name"]),Some(meta));
             }
+        }
+        if key=="agy"{
+            for (id,label) in config::agy_quota_models(){entry::push(&mut models,&id,&label)}
         }
         if !cached{
             for v in list(&DEFAULTS[key]){entry::push(&mut models,s(&v[0]),s(&v[1]))}
         }
         if key=="claude"{
             if let Ok(ids)=SEEN.lock(){for id in ids.iter(){entry::push(&mut models,id,id)}}
+        }
+        if matches!(key,"claude"|"agy"|"codex"){
+            if let Some(rows)=prefs["byAccount"].as_object(){
+                for row in rows.values(){
+                    if s(&row["agent"])==key{
+                        let m=s(&row["model"]);
+                        if !m.is_empty(){entry::push(&mut models,m,m)}
+                    }
+                }
+            }
         }
         let last=s(&prefs["byCli"][key]["model"]);
         if !last.is_empty(){entry::push(&mut models,last,last)}

@@ -1,0 +1,143 @@
+use super::*;
+use std::{process::{Command,Stdio},time::{Duration,Instant}};
+
+pub(super) const SETUP_CMD:&str="npm --prefix hub run skill:setup";
+static PROBE_CACHE:Mutex<Option<(Instant,Option<PathBuf>,bool,String)>>=Mutex::new(None);
+
+fn extra_bin_dirs()->Vec<PathBuf>{
+    let mut dirs=vec![];
+    if let Some(home)=std::env::var_os("USERPROFILE").or_else(||std::env::var_os("HOME")).map(PathBuf::from){
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".cargo").join("bin"));
+    }
+    dirs
+}
+
+pub(super) fn find_exe(name:&str)->Option<PathBuf>{
+    let mut dirs:Vec<PathBuf>=std::env::var_os("PATH")
+        .map(|p|std::env::split_paths(&p).filter(|d|d.is_absolute()).collect())
+        .unwrap_or_default();
+    for d in extra_bin_dirs(){if d.is_absolute()&&!dirs.contains(&d){dirs.push(d)}}
+    let candidates:[String;4]=if cfg!(windows){
+        [format!("{name}.exe"),format!("{name}.cmd"),format!("{name}.bat"),name.to_owned()]
+    }else{
+        [name.to_owned(),name.to_owned(),name.to_owned(),name.to_owned()]
+    };
+    for d in dirs{
+        if !files::directory(&d).unwrap_or(false){continue}
+        for c in &candidates{
+            let p=d.join(c);
+            if crate::history::files::plain(&p).is_some_and(|m|m.is_file()){return Some(p)}
+        }
+    }
+    None
+}
+
+pub(super) fn find_uv()->Option<PathBuf>{find_exe("uv")}
+pub(super) fn find_uvx()->Option<PathBuf>{find_exe("uvx")}
+
+fn check_skillevaluator(uvx:Option<&Path>)->(bool,String){
+    let Some(exe)=uvx else{return (false,"uvx_missing".into())};
+    if let Ok(guard)=PROBE_CACHE.lock(){
+        if let Some((at,ref cached_exe,ok,ref reason))=*guard{
+            if cached_exe.as_deref()==Some(exe)&&at.elapsed()<Duration::from_secs(15){
+                return (ok,reason.clone())
+            }
+        }
+    }
+    let mut cmd=Command::new(exe);
+    cmd.env_clear().env("UV_OFFLINE","1").env("PYTHONUTF8","1")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .args(["--offline","--python","3.13","--from","skillevaluator==1.5.0","skillevaluator","--version"]);
+    for key in ["PATH","HOME","USERPROFILE","TEMP","TMP","SystemRoot","LOCALAPPDATA","APPDATA","UV_CACHE_DIR","WINDIR","PATHEXT","COMSPEC"]{
+        if let Some(v)=std::env::var_os(key){cmd.env(key,v);}
+    }
+    #[cfg(windows)]{
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let (ok,reason)=match cmd.spawn(){
+        Err(_)=>(false,"uvx_missing".to_owned()),
+        Ok(mut child)=>{
+            let deadline=Instant::now()+Duration::from_secs(8);
+            loop{
+                match child.try_wait(){
+                    Ok(Some(st)) if st.success()=>break (true,String::new()),
+                    Ok(Some(_))=>break (false,"skillevaluator_not_cached".to_owned()),
+                    Err(_)=>break (false,"skillevaluator_not_cached".to_owned()),
+                    Ok(None)=>{
+                        if Instant::now()>deadline{
+                            let _=child.kill();
+                            let _=child.wait();
+                            break (false,"timeout".to_owned())
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        }
+    };
+    if let Ok(mut guard)=PROBE_CACHE.lock(){
+        *guard=Some((Instant::now(),Some(exe.to_owned()),ok,reason.clone()));
+    }
+    (ok,reason)
+}
+
+pub(super) fn load_config(root:&Path)->(String,String){
+    let Ok((_,m))=object(root.join("manifest.json")) else{return ("auto".into(),String::new())};
+    let sc=&m["skillCheck"];
+    let runner=match s(sc,"runner"){
+        r@("auto"|"skillevaluator"|"local"|"cli"|"api")=>r,
+        _=>"auto"
+    };
+    let cli=match s(sc,"cli"){
+        c@("claude"|"codex"|"agy")=>c,
+        _=>""
+    };
+    (runner.to_owned(),cli.to_owned())
+}
+
+pub(super) fn save_config(root:&Path,b:&V)->R<V>{
+    let runner=s(b,"runner");
+    if !matches!(runner,"auto"|"skillevaluator"|"local"|"cli"|"api"){return Err(BAD)}
+    let cli=match b.get("cli"){
+        None|Some(V::Null)=>"",
+        Some(v)=>{
+            let c=v.as_str().ok_or(BAD)?;
+            if !matches!(c,""|"claude"|"codex"|"agy"){return Err(BAD)}
+            c
+        }
+    };
+    let (f,mut m)=object(root.join("manifest.json"))?;
+    let mut cfg=json!({"runner":runner});
+    if !cli.is_empty(){cfg["cli"]=json!(cli)}
+    m["skillCheck"]=cfg.clone();
+    f.save(&m)?;
+    Ok(json!({"ok":true,"skillCheck":cfg,"env":probe(root)}))
+}
+
+pub(super) fn probe(root:&Path)->V{
+    let uv=find_uv();
+    let uvx=find_uvx();
+    let (ready,reason)=check_skillevaluator(uvx.as_deref());
+    let (runner,cli)=load_config(root);
+    let claude=find_exe("claude").is_some();
+    let codex=find_exe("codex").is_some();
+    let agy=find_exe("agy").is_some();
+    let mut available=vec!["auto","local"];
+    if ready{available.push("skillevaluator")}
+    if claude||codex||agy{available.push("cli")}
+    available.push("api");
+    json!({
+        "ok":true,
+        "uv":uv.as_ref().map(|p|p.to_string_lossy().into_owned()),
+        "uvx":uvx.as_ref().map(|p|p.to_string_lossy().into_owned()),
+        "skillevaluatorReady":ready,
+        "reason":reason,
+        "setupCmd":SETUP_CMD,
+        "runner":runner,
+        "cli":cli,
+        "availableRunners":available,
+        "clis":{"claude":claude,"codex":codex,"agy":agy}
+    })
+}

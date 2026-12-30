@@ -611,7 +611,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     const normPath = (p) => String(p || '').replaceAll('\\','/').replace(/[\\/]+$/, '').toLowerCase();
 
     const selection = !projectId && state.sel;
-    const owner = selection?.kind === 'term' ? state.terms.find(t=>String(t.id)===String(selection.id)) : null;
+    const owner = selection?.kind === 'term' ? state.terms.find(t=>String(t.id)===String(selection.id) && !t.operator) : null;
     const scope = sessionScope(owner,selection?.kind === 'recent' ? selection.id : '');
     let lastKey;
     let info={cwd:owner?.cwd || cwd,revision:0}, expectedRoot='', reviewed={};
@@ -1060,7 +1060,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       if (!window.HUB_RELAY_NATIVE) showTarget(r.root);
       if (r.readOnly || r.nativeGit) {
         if (!r.pushKey || r.readOnly) host.querySelector('.pg-push')?.remove();
-        host.querySelector('.pg-more')?.remove();
+        if (r.readOnly || !(compact && activeTab==='changes')) host.querySelector('.pg-more')?.remove();
         if (!r.canCreatePr || reference || r.readOnly || window.HUB_RELAY_NATIVE || (totalChanges && !r.review?.all))
           host.querySelector('[data-gr-pr-create]')?.remove();
         if (!r.canCheckCi) host.querySelector('[data-gr-ci]')?.remove();
@@ -1077,20 +1077,26 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         const revert=host.querySelector('.pg-revert');
         if (revert) revert.hidden=true;
       }
-      if (!r.nativeGit && !r.readOnly && compact && activeTab==='changes') {
+      if (!r.readOnly && compact && activeTab==='changes') {
         const more = host.querySelector('.pg-more');
         const links = host.querySelector('.pg-links');
         const branch = host.querySelector('.pg-branch');
-        const extra = branch.querySelectorAll('[data-gr-copy=commit], .pg-upstream');
-        more.append(links, ...extra);
+        const extra = branch ? branch.querySelectorAll('[data-gr-copy=commit], .pg-upstream') : [];
+        if (more) {
+          if (links) more.append(links);
+          more.append(...extra);
+        }
         const tools = host.querySelector('[data-session-git]');
-        if (tools) {
+        if (tools && branch) {
           const summary=tools.querySelector('summary');
-          summary.title=summary.textContent;
-          summary.textContent='';
-          summary.append(branch.querySelector('.pg-ref b'));
-          summary.setAttribute('aria-label',r.branch+' · 브랜치 및 동기화');
-          branch.prepend(tools);
+          const refB=branch.querySelector('.pg-ref b');
+          if (summary && refB) {
+            summary.title=summary.textContent;
+            summary.textContent='';
+            summary.append(refB);
+            summary.setAttribute('aria-label',r.branch+' · 브랜치 및 동기화');
+            branch.prepend(tools);
+          }
         }
       }
       if (activeTab==='changes') {
@@ -1109,8 +1115,9 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         }
         if (r.nativeGit) host.querySelector('.pg-actions')?.remove();
         if (more) {
-          more.append(host.querySelector('.pg-actions'));
-          host.querySelector('.pg-review').append(more);
+          const acts = host.querySelector('.pg-actions');
+          if (acts) more.append(acts);
+          host.querySelector('.pg-review')?.append(more);
         }
       }
       if (owner && (r.branchOps || !r.nativeGit) && !r.readOnly) mountSessionGit(host, owner, r.root, render, scope, r.origin,info.revision,r.branchOps?bodyBase():null);
@@ -1467,7 +1474,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
 
     const effectiveSessionKey = sessionKey || (typeof state !== 'undefined' && state?.sel && ['term', 'recent', 'console'].includes(state.sel.kind) ? `${state.sel.kind}:${state.sel.id}` : '');
     host.innerHTML = '<div class="empty" role="status">Git 상태를 불러오는 중…</div>';
-    if (!repoChoices.length && effectiveSessionKey && !projectId && !window.HUB_RELAY_NATIVE && state.services?.hub?.runtime!=='rust') {
+    if (!repoChoices.length && effectiveSessionKey && !projectId && !window.HUB_RELAY_NATIVE) {
       api(`/api/sessions/${encodeURIComponent(effectiveSessionKey)}/folders`).then((info) => {
         const refs = Array.isArray(info?.referenceDirs) ? info.referenceDirs : [];
         if (!refs.length || !host.isConnected) return;

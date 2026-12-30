@@ -130,6 +130,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)">추론 성능
       <select name="effort"></select>
     </label>
+    <label data-sw-fast-wrap hidden style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);grid-column:1/-1"><input type="checkbox" name="serviceTier"><span>Codex Fast 모드</span></label>
   </div><small data-cli-opt-hint class="ums" style="margin:0 0 4px"></small>`;
   body.innerHTML = `
     <div class="account-current">
@@ -163,6 +164,8 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
       modelPick: d.querySelector('[name=modelPick]'),
       modelIn: d.querySelector('[name=model]'),
       effortSel: d.querySelector('[name=effort]'),
+      fastChk: d.querySelector('[name=serviceTier]'),
+      fastWrap: d.querySelector('[data-sw-fast-wrap]'),
       hintEl: d.querySelector('[data-cli-opt-hint]'),
       initialKind: initSelAgent,
       getAccount: () => $('input[name=acc]:checked', d)?.value || '',
@@ -205,9 +208,9 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     const acc = $('input[name=acc]:checked', d)?.value;
     if (!acc) return;
     const openMode = $('input[name=swMode]:checked', d)?.value || 'dashboard';
-    const meVals = swMeCtl ? swMeCtl.getValues() : { model: '', effort: '' };
+    const meVals = swMeCtl ? swMeCtl.getValues() : { model: '', effort: '', serviceTier: '' };
     const targetAg = $('input[name=acc]:checked', d)?.dataset.agent || srcAgent;
-    if (typeof saveAccountPref === 'function') saveAccountPref({ account: acc, cli: targetAg, model: meVals.model, effort: meVals.effort });
+    if (typeof saveAccountPref === 'function') saveAccountPref({ account: acc, cli: targetAg, model: meVals.model, effort: meVals.effort, serviceTier: meVals.serviceTier || '' });
     else if (typeof saveCliDefaults === 'function') saveCliDefaults(targetAg, { account: acc, model: meVals.model, effort: meVals.effort });
     const go = $('#swGo', d); go.disabled = true; go.textContent = '전환 중…';
     const payload = {
@@ -216,6 +219,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
       account: acc,
       model: meVals.model,
       effort: meVals.effort,
+      ...(targetAg === 'codex' && meVals.serviceTier ? { serviceTier: meVals.serviceTier } : {}),
       cont: workHandoff || $('#swCont', d).checked,
       skip: workHandoff ? false : ($('#swSkip', d)?.checked ?? true),
       ...(workHandoff && { workHandoff, artifactPath, ...($('[data-include-brief]',d)?.checked && {followUp:$('[data-work-brief]',d).value.trim()}) }),
@@ -263,10 +267,17 @@ function patchWidgetReadings(root, previous, html) {
     if (old.childNodes.length !== next.childNodes.length ||
         live.childNodes.length !== next.childNodes.length ||
         old.attributes?.length !== next.attributes?.length) return false;
+    const safeAttrs = new Set(['class','style','value','vram','title','aria-label','aria-pressed','aria-expanded','data-label','hidden']);
     for (const attr of next.attributes || []) {
       if (old.getAttribute(attr.name) === attr.value) continue;
-      if (!old.hasAttribute(attr.name) || !['class','style','value','vram'].includes(attr.name)) return false;
+      if (!safeAttrs.has(attr.name)) return false;
       live.setAttribute(attr.name, attr.value);
+    }
+    for (const attr of old.attributes || []) {
+      if (!next.hasAttribute(attr.name)) {
+        if (!safeAttrs.has(attr.name)) return false;
+        live.removeAttribute(attr.name);
+      }
     }
     return Array.from(next.childNodes).every((node,i) => patch(live.childNodes[i],old.childNodes[i],node));
   }

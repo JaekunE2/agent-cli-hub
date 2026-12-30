@@ -125,9 +125,11 @@ function usageWindowHTML(label, meter) {
   const available = Number.isFinite(used);
   const remaining = available ? usageLeft(used) : null;
   const resets = Number.isFinite(Date.parse(meter?.resetsAt)) ? shortResetAt(meter.resetsAt) : meter?.detail;
+  const winLowTag = /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(String(label || '')) ? '5시간 부족'
+    : /주간|weekly/i.test(String(label || '')) ? '주간 부족' : '부족';
   return `<div class="usage-window${limitLow(used)?' tight':''}">
     <div class="umt"><span>${esc(label)}</span>${available
-      ? `<b class="up ${level(used)}">${remaining}% 남음${limitLow(used)?' · 부족':''}</b>`
+      ? `<b class="up ${level(used)}">${remaining}% 남음${limitLow(used)?` · ${winLowTag}`:''}</b>`
       : `<span class="ums">${meter?'수치 미제공':'한도 정보 없음 · 응답에 항목 없음'}</span>`}</div>
     ${available ? remainingBar(used, remaining) : ''}
     ${resets ? `<div class="ums">${esc(resets)}</div>` : ''}
@@ -436,8 +438,9 @@ function agyCardHTML(swapAcc) {
     </div>`;
   }
   const soon = q.groups.some((g) => isResetTodayIso(g.weeklyResetAt) || isResetTodayText(g.weeklyReset));
+  const lowInfo = agyLowInfo(q.groups);
   return `<div class="ucard click${activeCls}${soon ? ' reset-soon' : ''}" data-usage-card="${esc(cardKey)}" title="${esc(swapAcc?.email || '')}">
-    <div class="uh">${agentIcon('agy', refreshing ? 'busy' : (swapAcc?.active ? 'idle' : ''))}${name}${activeBadge}${switchBtn}${soon ? `<span class="badge soon">${ICO.clock} 금일 리셋</span>` : ''}</div>
+    <div class="uh">${agentIcon('agy', refreshing ? 'busy' : (swapAcc?.active ? 'idle' : ''))}${name}${activeBadge}${lowInfo ? `<span class="badge lim">${esc(lowInfo.label)}</span>` : ''}${switchBtn}${soon ? `<span class="badge soon">${ICO.clock} 금일 리셋</span>` : ''}</div>
     <div class="usage-windows">${q.groups.map(g => `<div class="ugrp"><div class="ugrp-title">${esc(g.name)}</div>
       ${usageWindowHTML('5시간', { usedPercent: g.fiveH, resetsAt: g.fiveHResetAt, detail: g.fiveHReset })}
       ${usageWindowHTML('주간', { usedPercent: g.weekly, resetsAt: g.weeklyResetAt, detail: g.weeklyReset })}
@@ -781,6 +784,8 @@ async function loadCodexResetCredits(host, account) {
 
 function openUsageDetailDrawer(a) {
   if (!a) return;
+  window.HUB_OPS?.ackQuotaAlert?.(a);
+  window.HUB_OPS?.syncInboxBadge?.();
   const codex = isCodexTokenAccount(a);
   const claude = usageKindOf(a) === 'claude';
   const meterRow = (m) => {
@@ -841,6 +846,23 @@ function usageWorstOf(a) {
 }
 const usageLeft = value => Math.max(0, Math.min(100,(1000-Math.round(value*10))/10));
 const limitLow = value => Number.isFinite(value) && usageLeft(value)<=10;
+const isFiveHourMeter = m => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(String(m?.name || ''));
+function usageLowInfo(a) {
+  const meters = a?.ok ? (a.meters || []).filter((m) => limitLow(m.usedPercent)) : [];
+  if (!meters.length) return null;
+  const hasFive = meters.some(isFiveHourMeter);
+  const hasOther = meters.some((m) => !isFiveHourMeter(m));
+  const label = hasFive && hasOther ? '5시간·주간 부족' : hasFive ? '5시간 부족' : '주간 부족';
+  return { hasFive, hasOther, label, meters };
+}
+function agyLowInfo(groups) {
+  const list = Array.isArray(groups) ? groups : [];
+  const hasFive = list.some((g) => limitLow(g.fiveH));
+  const hasWeekly = list.some((g) => limitLow(g.weekly));
+  if (!hasFive && !hasWeekly) return null;
+  const label = hasFive && hasWeekly ? '5시간·주간 부족' : hasFive ? '5시간 부족' : '주간 부족';
+  return { hasFive, hasOther: hasWeekly, label };
+}
 function viewUsage() {
   setBar('');
   $('#view').onclick = async (e) => {
@@ -964,10 +986,10 @@ function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, e
   const ringTone = used => limitLow(used) ? 'bad' : used >= 75 ? 'warn' : (tone || 'ok');
   const mainLabel = outerRem == null ? '5시간 남음' : hasInner ? '주간 남음' : '남음';
   const outerLine = statusText || (outerRem != null
-    ? `${tone === 'cursor' ? '잔여' : '주간'} ${outerRem}%${outerReset ? ` · ${outerReset}` : ''}`
+    ? `${tone === 'cursor' ? '잔여' : '주간'} ${outerRem}%${outerRem === 0 ? ' · 소진' : limitLow(outerUsed) ? ' · 부족' : ''}${outerReset ? ` · ${outerReset}` : ''}`
     : hasInner ? '주간 정보 없음' : '한도 수치 없음');
   const innerLine = hasInner && (outerRem != null || limitLow(innerUsed))
-    ? `5시간 ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 주의' : ''}`
+    ? `5시간 ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 부족' : ''}`
     : (extraLabel || '');
   const action = cardId == null ? '' : `data-usage-card="${esc(cardId)}" role="button" tabindex="0" aria-pressed="${!!selected}" title="${esc(title)} 상세 보기"`;
   return `<div class="uring-item${low ? ' tight' : ''}${selected ? ' selected' : ''}" ${action}>
@@ -1127,16 +1149,36 @@ function paintUsage() {
   const agyWorst = agyAllUsed.length ? Math.max(...agyAllUsed) : null;
   const agyCount = state.features?.agy===false ? 0 : swapAccs.length || Number(hasAgy || !!state.usageLegacyGrid);
 
-  const counts = { all: allAccs.length + agyCount, tight: 0, claude: 0, codex: 0, agy: agyCount, cursor: 0, other: 0 };
+  const counts = { all: allAccs.length + agyCount, tight: 0, tightFive: 0, tightWeekly: 0, claude: 0, codex: 0, agy: agyCount, cursor: 0, other: 0 };
   for (const a of allAccs) {
     const k = usageKindOf(a);
     counts[k] = (counts[k] || 0) + 1;
-    const w = usageWorstOf(a);
-    if (limitLow(w)) counts.tight++;
+    const lowInfo = usageLowInfo(a);
+    if (lowInfo) {
+      counts.tight++;
+      if (lowInfo.hasFive) counts.tightFive++;
+      if (lowInfo.hasOther) counts.tightWeekly++;
+    }
   }
   if (swapAccs.length) {
-    for (const sa of swapAccs) { const w = swapWorstOf(sa); if (limitLow(w)) counts.tight++; }
-  } else if (agyCount && limitLow(agyWorst)) counts.tight++;
+    for (const sa of swapAccs) {
+      const lowInfo = agyLowInfo(sa?.groups);
+      if (lowInfo) {
+        counts.tight++;
+        if (lowInfo.hasFive) counts.tightFive++;
+        if (lowInfo.hasOther) counts.tightWeekly++;
+      }
+    }
+  } else if (agyCount) {
+    const lowInfo = agyLowInfo(state.agyQuota?.groups);
+    if (lowInfo) {
+      counts.tight++;
+      if (lowInfo.hasFive) counts.tightFive++;
+      if (lowInfo.hasOther) counts.tightWeekly++;
+    }
+  }
+  const tightLabel = counts.tightFive && !counts.tightWeekly ? '5시간 부족'
+    : counts.tightWeekly && !counts.tightFive ? '주간 부족' : '10% 이하 남음';
 
   const uf = counts[state.usageFilter] || state.usageFilter === 'cursor' ? state.usageFilter : 'all';
   const us = state.usageSort || 'headroom-desc';
@@ -1153,7 +1195,7 @@ function paintUsage() {
     <select id="uFilter" aria-label="AI 사용량 필터"></select>
     <div class="seg" role="group" aria-label="AI 사용량 필터">
       ${seg('all', '전체', counts.all)}
-      ${counts.tight ? seg('tight', '10% 이하 남음', counts.tight) : ''}
+      ${counts.tight ? seg('tight', tightLabel, counts.tight) : ''}
       ${counts.claude ? seg('claude', 'Claude', counts.claude) : ''}
       ${counts.codex ? seg('codex', 'Codex', counts.codex) : ''}
       ${counts.agy ? seg('agy', 'AGY', counts.agy) : ''}
@@ -1191,8 +1233,9 @@ function paintUsage() {
       : tightMeter?.resetsAt
         ? `${tightMeter.name} · ${untilText(tightMeter.resetsAt)}`
         : tightMeter?.detail || a.plan || '상세 보기';
+    const lowInfo = usageLowInfo(a);
     return { attention: !a.ok || limitLow(worst), worst, label: String(a.label || ''), html: `<div class="ucard click${soon ? ' reset-soon' : ''}" data-usage-card="${esc(a.id || a.label)}">
-      <div class="uh">${agentIcon(kind, a.live ? 'idle' : '')}<button type="button" class="usage-open" data-usage-open="${esc(a.id||a.label)}" title="${esc(a.label)}">${esc(shortLabel(a))}</button>${!a.ok ? '<span class="badge lim">조회 실패</span>' : ''}${soon ? `<span class="badge soon">${ICO.clock} 금일 리셋</span>` : ''}</div>
+      <div class="uh">${agentIcon(kind, a.live ? 'idle' : '')}<button type="button" class="usage-open" data-usage-open="${esc(a.id||a.label)}" title="${esc(a.label)}">${esc(shortLabel(a))}</button>${!a.ok ? '<span class="badge lim">조회 실패</span>' : ''}${lowInfo ? `<span class="badge lim">${esc(lowInfo.label)}</span>` : ''}${soon ? `<span class="badge soon">${ICO.clock} 금일 리셋</span>` : ''}</div>
       ${!a.ok ? `<button class="ghost btn-sm" data-usage-retry="${esc(a.id)}" ${state.usageLoading?'disabled':''}>대시보드 다시 조회</button>`:''}
       ${showWindows ? usageAccountWindows(a, kind) : `<div>
         <div class="ucard-hero"><span class="ucard-big ${worst != null ? level(worst) : ''}"${rem == null ? ' style="font-size:18px;font-weight:650;color:var(--muted)"' : ''}>${rem != null ? `${rem}%` : a.ok ? '유효' : '—'}</span><span class="ums" style="margin:0">${rem != null ? '남음' : a.ok ? '인증 상태' : '조회 실패'}</span></div>

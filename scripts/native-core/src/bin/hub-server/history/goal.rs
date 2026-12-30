@@ -27,6 +27,19 @@ pub struct Goal{
     turns:VecDeque<String>,calls:VecDeque<String>,
 }
 fn time(e:&V)->Option<i64>{Some(chrono::DateTime::parse_from_rfc3339(e["timestamp"].as_str()?).ok()?.timestamp_millis())}
+pub(super) fn summary_line(raw:&str)->Option<String>{
+    let cleaned=super::clean::message("assistant",raw)?;
+    let line=cleaned.lines().map(str::trim).find(|s|{
+        !s.is_empty()&&!s.starts_with("```")&&!s.starts_with("~~~")
+            &&!(s.starts_with('<')&&s.contains('>'))
+    })?;
+    let redacted=crate::redaction::clean(line,"")
+        .replace(['\u{202a}','\u{202b}','\u{202c}','\u{202d}','\u{202e}',
+            '\u{2066}','\u{2067}','\u{2068}','\u{2069}']," ");
+    let text:String=redacted.chars().filter(|c|!c.is_control()).collect::<String>()
+        .trim().chars().take(180).collect();
+    (!text.is_empty()).then_some(text)
+}
 impl Goal{
     pub(in crate::history) fn acknowledged(&self)->Option<&str>{
         if !self.tagged.acknowledged{return None}
@@ -55,7 +68,16 @@ impl Goal{
             if matches!(kind,"thread_goal_updated"|"thread_goal_cleared"){
                 let Some(at)=time(e).filter(|t|*t>=self.changed)else{return};
                 let state=if kind=="thread_goal_cleared"{"cleared"}else{p["goal"]["status"].as_str().unwrap_or("")};
-                if self.objective.update(at,state,p["goal"]["objective"].as_str()){self.state(state,at)}
+                let previous=self.objective("")["objective"].as_str().unwrap_or("").to_owned();
+                if self.objective.update(at,state,p["goal"]["objective"].as_str()){
+                    if state=="active"&&!previous.is_empty()&&previous!=self.objective("")["objective"].as_str().unwrap_or(""){
+                        self.active=false;
+                        self.row=V::Null;
+                        self.round.clear();
+                        self.revision+=1;
+                    }
+                    self.state(state,at)
+                }
                 return
             }
         }else if e["type"]!="response_item"{return}
@@ -78,6 +100,23 @@ impl Goal{
         }
         if self.round!=self.turn||!self.row["endedAt"].is_null(){return}
         match kind{
+            "message" if p["role"]=="assistant"=>{
+                if let (Some(raw),Some(at))=(message,time(e).filter(|t|*t>=self.changed)){
+                    if let Some(line)=summary_line(raw){
+                        if self.row["message"].as_str()!=Some(line.as_str()){
+                            self.revision+=1;
+                            self.changed=at;
+                            self.row["message"]=json!(line);
+                            if let Some(history)=self.row["history"].as_array_mut(){
+                                if history.last().and_then(|v|v["message"].as_str())!=Some(line.as_str()){
+                                    if history.len()>=32{history.remove(0);}
+                                    history.push(json!({"at":at,"percent":null,"message":line}));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             "function_call"|"custom_tool_call"|"local_shell_call"=>{
                 if let Some(at)=time(e).filter(|t|*t>=self.changed){
                     if let Some(id)=p["call_id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256){

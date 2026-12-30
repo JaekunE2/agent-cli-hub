@@ -683,7 +683,7 @@ function structuredMessageActions(index, message) {
 function structuredAssistant(agent, name, body, live = false, metaHtml = '', index) {
   return `<div class="msg assistant${live ? ' msg-live' : ''}"${index === undefined ? '' : ` data-structured-row="${index}" data-feed-reply`}><div class="msg-av">${agentIcon(agent)}</div>
     <div class="msg-col"><div class="msg-hd"><span class="w-role" title="${esc(name)}">${esc(name)}</span>
-      ${live ? '<span class="chat-working-pill"><span data-structured-live role="status"></span><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}</div>
+      ${live ? '<span class="chat-working-pill"><span class="chat-working-text" data-structured-live role="status">응답 중</span><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>' : ''}</div>
       <div class="msg-bubble"${live ? ' hidden' : ''}>${body}</div>${metaHtml}</div></div>`;
 }
 

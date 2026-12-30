@@ -32,11 +32,15 @@ pub(super) fn start(h:Hub,src:Source,pos:u64,b:V,root:Option<PathBuf>,query:&str
                         let input=json!({"action":"save","sessionId":src.id,"source":format!("Auto {}",src.agent),"text":body});
                         let saved=notes::run(&store,&input,&h.auth.token,Some(turn.at));
                         drop(_guard);
-                        if saved.is_ok_and(|v|v["id"].is_string())&&
-                            matches!(turns::kind(&turn.request,&turn.answer),"결정"|"문제 해결"|"작업 결과"){
-                            if library::jobs::collect(&h,&store.cwd,&store.key,src.agent,&body,&turn.answer).is_err(){
-                                eprintln!("프로젝트 위키 원문을 대기열에 등록하지 못했습니다.");
+                        match saved{
+                            Ok(v) if v["id"].is_string()&&
+                                matches!(turns::kind(&turn.request,&turn.answer),"사용자 선호"|"결정"|"문제 해결"|"작업 결과")=>{
+                                if let Err(err)=library::jobs::collect(&h,&store.cwd,&store.key,src.agent,&body,&turn.answer){
+                                    eprintln!("프로젝트 위키 원문을 대기열에 등록하지 못했습니다: {err}");
+                                }
                             }
+                            Err(err)=>eprintln!("프로젝트 기억을 자동 저장하지 못했습니다: {err}"),
+                            _=>{}
                         }
                         false
                     })?;

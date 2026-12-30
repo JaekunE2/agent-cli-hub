@@ -167,7 +167,7 @@
 .chat-progress-host [aria-expanded=true] .ico { transform:rotate(180deg); }
 @media(prefers-reduced-motion:no-preference) {
   .smart-meter i { transition:width var(--dur-base) var(--ease-out); }
-  .smart-switch i::after { transition:transform var(--dur-fast) var(--ease-out); }
+  .smart-switch[data-ready] i::after { transition:transform var(--dur-fast) var(--ease-out); }
 }
 @media(max-width:540px) {
   :is(#bar,.pv-rail) .smart-switch { padding-inline:var(--sp-1); }

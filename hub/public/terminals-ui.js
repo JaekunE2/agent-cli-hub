@@ -1184,7 +1184,21 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     writeSocket(data);
     return true;
   };
-  let lastCols = 0, lastRows = 0, resizeTimer = 0, awaitingSnapshot = false;
+  let lastCols = 0, lastRows = 0, resizeTimer = 0, awaitingSnapshot = false, resyncRaf = 0;
+  const resyncTerminal = () => {
+    if (resyncRaf) return;
+    resyncRaf = requestAnimationFrame(() => {
+      resyncRaf = 0;
+      if (!current() || !visible() || !screen || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
+      try {
+        const local = fit.proposeDimensions?.();
+        if (local && (local.cols !== screen.cols || local.rows !== screen.rows)) fit.fit();
+        screen.refresh(0, Math.max(0, screen.rows - 1));
+        const buf = screen.buffer?.active;
+        if (buf && buf.baseY === buf.viewportY) screen.scrollToBottom();
+      } catch {}
+    });
+  };
   const resize = () => {
     if (!current()) return;
     const show = visible();
@@ -1196,13 +1210,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         clearTimeout(pollTimer);
         clearTimeout(retryWsTimer);
         screenReads.abort();
-      } else if (resume) wakeTerminal();
+      } else if (resume) { wakeTerminal(); resyncTerminal(); }
     }
     if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
     try {
       const local = fit.proposeDimensions?.();
-      if (local && local.cols === lastCols && local.rows === lastRows) return;
+      if (local && local.cols === lastCols && local.rows === lastRows && screen.cols === local.cols && screen.rows === local.rows) return;
       fit.fit();
+      screen.refresh(0, Math.max(0, screen.rows - 1));
     } catch {}
     if (!screen || (screen.cols === lastCols && screen.rows === lastRows) ||
         (ws?.readyState !== WebSocket.OPEN && !httpReady)) return;
@@ -1358,9 +1373,9 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         probe();
       }
       if (msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) {
-        // Follow another viewer's PTY geometry without echoing the resize back.
         if (writeRaf) { cancelAnimationFrame(writeRaf); flushScreenWrite(); }
         screen.resize(msg.cols, msg.rows);
+        if (visible()) { const local = fit.proposeDimensions?.(); if (local && (local.rows !== msg.rows || local.cols !== msg.cols)) { lastCols = lastRows = 0; scheduleResize(); } resyncTerminal(); }
       }
       if (msg.type === 'data' && !receivedSnapshot) {
         if (connected) screen?.write('\x1bc');
@@ -1372,6 +1387,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
           if (!current() || socket !== ws) return;
           awaitingSnapshot = false;
           resize();
+          resyncTerminal();
           chatHost?._notifyOutput?.();
         });
       } else if (msg.type === 'data') queueScreenWrite(msg.data, msg.replay || msg.recovered);
@@ -1672,6 +1688,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     clearTimeout(resizeTimer);
     if (bottomRaf) { cancelAnimationFrame(bottomRaf); bottomRaf = 0; }
     if (writeRaf) { cancelAnimationFrame(writeRaf); writeRaf = 0; }
+    if (resyncRaf) { cancelAnimationFrame(resyncRaf); resyncRaf = 0; }
     layoutObserver.disconnect();
     window.removeEventListener('resize', onResizeEv);
     window.removeEventListener('focus', onResizeEv);
@@ -1867,6 +1884,9 @@ function viewTerm() {
     const termCwd = t?.cwd || pj?.cwd || '';
     return renderStandaloneFloorplan(termCwd, gen, {
       sessionId: artSid || sid || '',
+      termId: t?.id || '',
+      startedAt: t?.startedAt || 0,
+      project: pj || null,
       onInsertPrompt: async (txt, submit) => {
         if (submit) {
           await sendTerminalAction('/api/term/send', { id: t.id, expectedStartedAt: t.startedAt, expectedSessionId: t.sessionId || undefined, text: txt, submit: true });

@@ -88,7 +88,9 @@ function openProjectMemory(cwd, draft='', source='Hub') {
     if(result.wiki?.binding&&!result.wiki.readOnly){
       policy.hidden=false;
       const picker=$('select',policy);
-      picker.value=(result.wiki.includeRequest?'turn-':'')+result.wiki.agent;
+      const effAgent=result.wiki.effectiveAgent??result.wiki.agent??'';
+      picker.value=(result.wiki.includeRequest?'turn-':'')+effAgent;
+      if(result.wiki.inheritedDefault)status.textContent=`전역 기본값(${effAgent||'꺼짐'}) 적용 중`;
       picker.onchange=()=>run(async()=>{
         const includeRequest=picker.value.startsWith('turn-');
         const agent=picker.value.replace(/^turn-/,'');
@@ -673,7 +675,7 @@ function parseInteractivePrompt(lines) {
   const goalTitle = /^(?:(?:replace|clear|delete|remove|resume)(?: (?:the|current|paused|this))? goal|(?:현재 )?목표.{0,24}(?:삭제|지우|교체|재개).{0,15})[?？]$/i;
   const last = cleaned.at(-1).trim();
   const numberedEnd = /^(?:[›❯>●]\s*)?\d+[.)]\s+\S/.test(last);
-  if (!nav.test(tailText) && !numberedEnd) return null;
+  if (!nav.test(tailText) && !numberedEnd) return window.HUB_BULLET_PROMPT?.(cleaned) || null;
 
   // Strip footer hint lines from bottom
   let end = cleaned.length;
@@ -723,7 +725,7 @@ function parseInteractivePrompt(lines) {
     if (choicesReversed.length > 0) break;
   }
   const choices = choicesReversed.reverse();
-  if (choices.length < 2 || choices.filter(c => c.selected).length !== 1 || !choices.every((c, i) => c.num === i + 1)) return null;
+  if (choices.length < 2 || choices.filter(c => c.selected).length !== 1 || !choices.every((c, i) => c.num === i + 1)) return window.HUB_BULLET_PROMPT?.(body) || null;
   const selectedIndex = choices.findIndex((c) => c.selected);
   const qStart = (() => {
     for (let i = firstChoiceIdx - 1; i >= Math.max(0, firstChoiceIdx - 8); i--) {
@@ -1187,15 +1189,16 @@ globalThis.ChatFeed = (() => {
     }
   }
   function focusReply(scroll,row) {
-    // A deferred page can add this row in the same click, before its entrance observer runs.
     row._feedUpdate = true;
     row.getAnimations().find(a => ['hub-msg-ai-in','hub-msg-mobile-in','sakuga-message'].includes(a.animationName))?.finish();
-    scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
-    row.tabIndex = -1;
-    row.focus({ preventScroll: true });
+    const align = () => { scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12; };
+    align(); let left = 5, stop = false;
+    for (const ev of ['wheel','pointerdown','keydown']) scroll.addEventListener(ev, () => { stop = true; }, { once: true, passive: true });
+    const step = () => { if (!stop && row.isConnected && scroll.isConnected && --left >= 0) { align(); requestAnimationFrame(step); } };
+    requestAnimationFrame(step); row.tabIndex = -1; row.focus({ preventScroll: true });
   }
   return { patch, finishDirect, locked, defer, remember, anchor, restore, clearSent, openSession, focusReply, position: key => positions.get(key),
-    atEnd: el => el.scrollHeight - el.clientHeight - el.scrollTop <= 2 };
+    atEnd: el => el.scrollHeight - el.clientHeight - el.scrollTop <= 8 };
 })();
 
 // Capture the reader's position before a batch, then restore it once after layout.
@@ -2387,6 +2390,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     if (!activeWorking && !hint) {
       if (liveHost.firstChild) {
         liveHost.replaceChildren();
+        if (stickyBottom) box.style.minHeight = '';
         snapToBottom();
       }
       lastLiveMode = '';
@@ -2501,7 +2505,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       <div class="msg-col">
         <div class="msg-hd">
           <span class="w-role">${esc(who)}</span>
-          <span class="chat-working-pill">${interactive ? '선택 대기 중' : awaitingReply ? '<span data-answer-wait>응답 대기 중</span>' : '응답 중 <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>'}</span>
+          <span class="chat-working-pill">${interactive ? '선택 대기 중' : awaitingReply ? '<span data-answer-wait>응답 대기 중</span>' : '<span class="chat-working-text">응답 중</span> <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>'}</span>
           <span class="chat-live-action" data-live-action title="${esc(liveAction)}">${esc(liveAction)}</span>
           <span class="chat-live-elapsed" data-live-elapsed>${esc(elapsedTxt)}</span>
           ${toggleBtn || stopBtn ? `<span class="chat-live-controls">${toggleBtn}${stopBtn}</span>` : ''}
@@ -3047,7 +3051,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       container._chatScrollFn?.();
     } else if (sig !== lastSig) {
       const expanding = olderLimit && pageLimit>=olderLimit;
-      const hold = !expanding && pendingJumpGi == null && !editingFinished && (!stickyBottom || editing());
+      const hold = !expanding && pendingJumpGi == null && !editingFinished && !stickyBottom;
       // The screen may still show an older page after the latest one has already been processed.
       const received = deferredRender?.sig === sig;
       if (received && hold) return false;
@@ -3787,32 +3791,25 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       } else syncRail();
       window.HUB_UX?.bindMessageSwipe?.(msgsHost);
 
-      // Even a snapshot that reaches the last row needs an exit back to live updates.
+      let lastScrollHeight = 0;
       const syncChatBottom = () => {
         if (!v.isConnected || !floatWrap.isConnected) return;
         const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
-        const movingUp = v.scrollTop < lastScrollTop;
-        if (dist <= 2 && !detached()) {
+        const sh = v.scrollHeight, shrunk = lastScrollHeight > 0 && sh < lastScrollHeight;
+        const movingUp = !shrunk && v.scrollTop < lastScrollTop;
+        lastScrollHeight = sh;
+        if (dist <= 8 && !detached()) {
           stickyBottom = true;
-          if (!deferredRender) {
-            renderedThrough = pageEnd;
-            newReplies = [];
-          }
+          if (!deferredRender) { renderedThrough = pageEnd; newReplies = []; }
         }
-        else if (movingUp || (v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
+        else if (movingUp || (!shrunk && v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
         lastScrollTop = v.scrollTop;
         v.toggleAttribute('data-reading-history', !stickyBottom && !!msgsHost._answerWindow);
-        const showChip = dist > 2 || jump || deferredRender;
+        const showChip = dist > 8 || jump || deferredRender;
         floatWrap.toggleAttribute('hidden', !showChip);
         if (showChip) window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: wasWorking, deferred: deferredRender, newReplies: newReplies.length, hasMore: jump, actionText: lastLiveAction });
-        if (!detached() && deferredRender && dist <= 2 && !editing() && !ChatFeed.locked(msgsHost)) {
-          deferredRender();
-          return;
-        }
-        // Infinite upward auto-load when user scrolls near top of a truncated history
-        if (movingUp && !jump && !detached() && !olderLimit && !loadingOlder && b > 0 && msgLimit < 2000 && box.dataset.painted === '1' && dist > 160 && v.scrollTop < 140 && !ChatFeed.locked(msgsHost)) {
-          void loadOlder();
-        }
+        if (!detached() && deferredRender && dist <= 8 && !ChatFeed.locked(msgsHost)) { deferredRender(); return; }
+        if (movingUp && !jump && !detached() && !olderLimit && !loadingOlder && b > 0 && msgLimit < 2000 && box.dataset.painted === '1' && dist > 160 && v.scrollTop < 140 && !ChatFeed.locked(msgsHost)) void loadOlder();
       };
       if (v._chatScrollFn) v.removeEventListener('scroll', v._chatScrollFn);
       v._chatScrollFn = syncChatBottom;
