@@ -27,8 +27,9 @@ module.exports=async function fixture({id,api},key,cwd){
   const read=(api,revision)=>api('overview?rows='+revision).then(r=>r.json());
   const initial=await read(api,'new');
   const fields=['terms','consoles','live','activeApiChats'];
-  const legacy=require('../hub/remote-rows')();
-  assert.equal(legacy(initial,'overview',fields,'new').rowRevision,initial.rowRevision);
+  const fingerprint=v=>require('node:crypto').createHash('sha256').update(JSON.stringify(v)).digest('base64url').slice(0,22);
+  const keys=Object.fromEntries(fields.map(k=>[k,initial[k].map(fingerprint)]));
+  assert.equal(fingerprint(['overview',keys]),initial.rowRevision);
   const same=await read(api,initial.rowRevision);
   assert.deepEqual(same.terms,[0]);
   assert.equal(same.rowBase,initial.rowRevision);

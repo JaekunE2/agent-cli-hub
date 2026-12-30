@@ -47,10 +47,17 @@ pub fn token(dir: &Path, base: &Url) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
+pub(crate) fn runtime_dir(dir: &Path) -> Result<PathBuf, String> {
+    #[cfg(hub_packaged)]
+    { Ok(dir.parent().ok_or("Missing installation root")?.join("runtime")) }
+    #[cfg(not(hub_packaged))]
+    { source::runtime_dir(dir) }
+}
+
 #[cfg(any(hub_packaged,test))]
 fn native_command(dir: &Path) -> Result<Command, String> {
     let root = dir.parent().ok_or("Missing installation root")?;
-    let mut command = Command::new(root.join("runtime/hub-server.exe"));
+    let mut command = Command::new(root.join("runtime").join("hub-server.exe"));
     command.env("CCD_NATIVE_RELAY","1").env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
     Ok(command)
 }
@@ -85,7 +92,7 @@ pub(super) fn launch(dir: &Path, port: u16, pty: Option<(u16,u32)>, recovery: Op
         .stderr(stderr);
     if let Some(source) = recovery { command.env("CCD_RECOVERY_FROM", source); }
     if let Some((port,pid)) = pty {
-        if cfg!(hub_packaged) { command.env("CCD_PTY_PID",pid.to_string()); }
+        command.env("CCD_PTY_PID",pid.to_string());
         command.env("CCD_PTY_PORT", port.to_string());
     }
     #[cfg(windows)]

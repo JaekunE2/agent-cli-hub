@@ -37,7 +37,10 @@ module.exports=async test=>{
       await wait(100);
     }
     await server.stop(true);
-    fs.unlinkSync(path.join(cwd,'.token'));
-    fs.rmdirSync(cwd);
+    const actual=fs.realpathSync.native(cwd);
+    assert.equal(actual,path.resolve(cwd));
+    assert.equal(path.dirname(actual),fs.realpathSync.native(os.tmpdir()));
+    assert.match(path.basename(actual),/^viewer-test-[\w-]+$/);
+    fs.rmSync(actual,{recursive:true,force:true,maxRetries:3});
   }
 };

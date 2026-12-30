@@ -3,7 +3,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const create = require('../plugins/mobile-web/push-service');
 function subscription(id='device') {
   const receiver=crypto.createECDH('prime256v1');
   const pub=receiver.generateKeys();
@@ -29,7 +28,7 @@ function fixture(fetcher,hub={}) {
   const routeBase='/api/plugins/mobile-web';
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'hub-push-'));
   const config={hub,routeBase,dataDir,log(){}};
-  const start=()=>create(config,fetcher);
+  const start=()=>require('../plugins/mobile-web/push-service')(config,fetcher);
   const push=start();
   async function call(action,subscription,publicKey,service=push) {
     let result;

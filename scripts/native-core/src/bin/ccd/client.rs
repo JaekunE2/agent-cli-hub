@@ -1,5 +1,19 @@
 use super::*;
 mod location;
+pub(super) fn hub_root()->Result<PathBuf>{
+    if let Some(root)=env::var_os("HUB_DIR").map(PathBuf::from){
+        return root.is_absolute().then_some(root).ok_or("HUB_DIR must be absolute".into())
+    }
+    let exe=env::current_exe().map_err(|e|e.to_string())?;
+    let folder=exe.parent().ok_or("Missing executable directory")?;
+    if folder.file_name().is_some_and(|n|n.eq_ignore_ascii_case("runtime")){
+        return Ok(folder.with_file_name("hub"))
+    }
+    if let Some(target)=folder.parent().filter(|p|p.ends_with("dist/native-target")){
+        return Ok(target.parent().unwrap().with_file_name("hub"))
+    }
+    Ok(folder.to_owned())
+}
 #[path="../hub-server/redaction.rs"]
 mod redact;
 #[derive(Clone)]

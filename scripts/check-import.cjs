@@ -1,8 +1,6 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
 const {hub,transfer}=require('./native-import-fixture.cjs');
-// Check the native import with the independent source reader, never an installed script.
-const load=require('node:module').createRequire(path.resolve(__dirname,'../hub/server.js'));
 const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-import-'));
 const src=path.join(dir,'기존'),dest=path.join(dir,'새 설치본');
 const write=(f,v)=>fs.writeFileSync(path.join(src,f),JSON.stringify(v));
@@ -36,7 +34,7 @@ try{
   assert.deepEqual([ui.theme,ui.style,ui.neuralMode,ui.motion,ui.vfx,ui.matrixRain,ui.secret],
     ['neural','sakuga','particle','soft','subtle','still',undefined]);
   assert.ok(ui.layoutSavedAt>0);
-  const p=load('./projects')(path.join(dest,'data/projects.json')).getProject('p1');
+  const p=read('data/projects.json').projects.find(p=>p.id==='p1');
   assert.equal(p.name,'한글');
   assert.ok(p.pausedAt&&!p.autopilot&&!p.account);
   assert.deepEqual(p.tasks.map(t=>t.stage),['done','planned']);

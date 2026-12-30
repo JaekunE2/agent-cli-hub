@@ -12,7 +12,6 @@ pub(crate) async fn run(c: &Client, a: &Args) -> Result<()> {
         "close" => close(c, a).await,
         "harness" => harness(a),
         "notebook" | "nb" => notebook(c, a).await,
-        "up" => up(c, a).await,
         "restart" => restart(c, a).await,
         _ => Err("지원하지 않는 lifecycle 명령입니다.".into()),
     }
@@ -169,10 +168,10 @@ fn hub_server_paths() -> Result<(PathBuf, PathBuf)> {
         "hub-server"
     };
     let server_exe = exe.with_file_name(server_name);
-    let hub_root = exe
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let hub_root = client::hub_root()?;
+    if !hub_root.join("public/index.html").is_file() {
+        return Err("Missing hub/public/index.html. Set HUB_DIR to the Hub folder.".into());
+    }
     Ok((server_exe, hub_root))
 }
 
@@ -184,7 +183,7 @@ fn spawn_hub_server_detached(server_exe: &Path, hub_root: &Path) -> Result<u32> 
         ));
     }
     let mut cmd = Command::new(server_exe);
-    cmd.current_dir(hub_root)
+    cmd.current_dir(hub_root).env("HUB_DIR",hub_root).env("CCD_NATIVE_RELAY","1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -199,14 +198,34 @@ fn spawn_hub_server_detached(server_exe: &Path, hub_root: &Path) -> Result<u32> 
     Ok(child.id())
 }
 
-async fn up(c: &Client, a: &Args) -> Result<()> {
-    if c.get("/api/overview").await.is_ok() {
+pub(crate) async fn up(a: &Args) -> Result<()> {
+    if env::var("CCD_BASE").is_ok_and(|s|!s.is_empty()){
+        return Err("Use ccd up only with a local Hub.".into())
+    }
+    let port=env::var("CCD_PORT").unwrap_or_else(|_|"7777".into()).parse::<u16>()
+        .ok().filter(|n|*n>0).ok_or("Invalid CCD_PORT")?;
+    if env::var_os("CCD_PORT").is_none() && env::var("ACH_HOOK_PORT").is_ok_and(|v|v!="7777"){
+        return Err("Set CCD_PORT explicitly for a custom Hub port.".into())
+    }
+    if tokio::net::TcpStream::connect(("127.0.0.1",port)).await.is_ok(){
+        tokio::time::timeout(Duration::from_secs(5),Client::open()?.get("/api/overview")).await
+            .map_err(|_|"Hub check timed out")??;
         let v = json!({ "ok": true, "alreadyRunning": true });
         output(a, &v, "dashboard already running");
         return Ok(());
     }
     let (server_exe, hub_root) = hub_server_paths()?;
     let pid = spawn_hub_server_detached(&server_exe, &hub_root)?;
+    let ready=async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if let Ok(client)=Client::open(){
+                if client.get("/api/overview").await.is_ok(){break}
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20),ready).await
+        .map_err(|_|"Hub did not become ready. Check the Hub directory and ports.")?;
     let v = json!({
         "ok": true,
         "alreadyRunning": false,

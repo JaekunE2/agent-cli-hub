@@ -28,14 +28,13 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
     '-Clink-arg=/PDBALTPATH:%_PDB%',
     '-Cstrip=symbols'
 ) -join [char]31
-Run-Checked node --test hub/tests/ui-release.test.js
+Run-Checked node --test scripts/check-rust-entrypoints.test.cjs
 $runtime = New-Item -ItemType Directory -Path "$base/payload/runtime"
 # Node runs local build checks only. Neither it nor the compatibility addon belongs in the payload.
 $bridge = Join-Path $base.FullName 'hub-native.node'
-Run-Checked node --test scripts/check-usage-launch.cjs
 Run-Checked node scripts/check-service-retirement.cjs
 Run-Checked node --test scripts/browser-vendor.test.cjs scripts/check-native-payload.test.cjs scripts/check-native-delivery.test.cjs
-Run-Checked cargo test --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked --bin ai-usage
+Run-Checked cargo test --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked --bins --lib
 Run-Checked cargo build --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked
 Copy-Item dist/native-target/release/ai-usage.exe -Destination "$runtime/ai-usage.exe"
 & ./scripts/sign-desktop.ps1 "$runtime/ai-usage.exe"
@@ -72,20 +71,21 @@ Run-Checked node scripts/check-native-schedule-context.cjs
 Run-Checked node scripts/check-native-schedule-agent.cjs
 Run-Checked node scripts/check-native-schedule-feeds.cjs
 Run-Checked node scripts/check-native-schedule-archive.cjs
-Run-Checked node scripts/check-native-schedules.cjs $bridge
+Run-Checked node scripts/check-native-ui.cjs
 Run-Checked node scripts/check-native-rows.cjs $bridge
-Run-Checked node scripts/check-native-terminal-bridge.cjs $bridge
+Run-Checked node scripts/check-native-launch.cjs --schedule-only
 Run-Checked node scripts/check-native-stream.cjs
 Run-Checked node scripts/check-native-http-stream.cjs
-Run-Checked node scripts/check-native-input-receipts.cjs $bridge
+Run-Checked node scripts/check-native-receipts.cjs
 Run-Checked node scripts/check-native-viewer.cjs
 Run-Checked node scripts/check-native-server.cjs
-Run-Checked node scripts/check-alert-bindings.cjs $bridge
-Run-Checked node scripts/check-settings-bridge.cjs $bridge
+Run-Checked node scripts/check-native-alerts.cjs
+Run-Checked node scripts/check-native-settings.cjs
 Run-Checked node scripts/check-native-layout.cjs $bridge
 Run-Checked node scripts/check-usage-client.cjs $bridge
 Run-Checked node scripts/check-migration.cjs $bridge
 Run-Checked node scripts/pack-hub.cjs $base.FullName
+Run-Checked node scripts/check-native-cold-start.cjs $base.FullName
 Run-Checked node scripts/release-manifest.cjs $base.FullName
 $env:HUB_PAYLOAD_MANIFEST = "$base/integrity.json"
 try {

@@ -2,8 +2,8 @@
 const {spawn,execFileSync}=require('node:child_process');
 const {once}=require('node:events'),fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
-const bin=require('./native-dev-executables.cjs')(require('./native-check-assets.cjs')().bin);
-const verify=(id,port)=>{
+let bin;
+const verify=(id,port,launcher=process.pid,folder=bin)=>{
   const command=`$ErrorActionPreference='Stop'
     $verify={
 ${fs.readFileSync('desktop/src/verify-process.ps1','utf8')}
@@ -16,12 +16,13 @@ ${fs.readFileSync('desktop/src/verify-process.ps1','utf8')}
     & $verify`;
   const actual=execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],{
     windowsHide:true,encoding:'utf8',env:{...process.env,CCD_VERIFY_PID:String(id.pid),
-      CCD_VERIFY_SCRIPT:path.join(bin,'hub-server.exe'),CCD_VERIFY_PORT:String(port),
-      CCD_VERIFY_LAUNCHER:String(process.pid),TEST_PTY_PID:String(id.ptyPid),
-      TEST_PTY_EXE:path.join(bin,'ptyhost.exe'),TEST_PTY_PORT:String(id.ptyPort)}});
+      CCD_VERIFY_SCRIPT:path.join(folder,'hub-server.exe'),CCD_VERIFY_PORT:String(port),
+      CCD_VERIFY_LAUNCHER:String(launcher),TEST_PTY_PID:String(id.ptyPid),
+      TEST_PTY_EXE:path.join(folder,'ptyhost.exe'),TEST_PTY_PORT:String(id.ptyPort)}});
   assert.deepEqual(actual.trim().split(/\s+/).map(Number),[id.pid,id.ptyPid]);
 };
 module.exports=async function start(cwd,key,existing,usageUrl,isolatedHome=false,installedKit=false){
+  bin??=require('./native-dev-executables.cjs')(require('./native-check-assets.cjs')().bin);
   const env={...process.env,...(isolatedHome?{USERPROFILE:cwd,HOME:cwd,RH_PROJECTS_ROOT:path.join(cwd,'.research'),APPDATA:cwd,LOCALAPPDATA:installedKit?process.env.LOCALAPPDATA:cwd,CODEX_HOME:path.join(cwd,'.codex')}:{}),CCD_PORT:'0',CCD_USAGE_URL:usageUrl||'disabled',CCD_USAGE_RESTART:'0',CCD_PTY_PORT:'0'};
   const active=isolatedHome==='side'?'0':'1';
   Object.assign(env,{CCD_AUTOPILOT:active,CCD_RECOVER:active,CCD_CALENDAR_WRITE:active,
@@ -67,3 +68,4 @@ module.exports=async function start(cwd,key,existing,usageUrl,isolatedHome=false
   };
   return {api,id,port,stop};
 };
+module.exports.verify=verify;

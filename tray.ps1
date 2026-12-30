@@ -9,7 +9,6 @@ $mutex = New-Object System.Threading.Mutex($true, 'Local\AgentCliHubTrayMonitor'
 if (-not $created) { exit 0 }
 
 $BaseDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$UrlFile = Join-Path $BaseDir 'hub\url.txt'
 $StopBat = Join-Path $BaseDir 'stop.bat'
 $LaunchVbs = Join-Path $BaseDir 'launch.vbs'
 
@@ -99,12 +98,7 @@ $menu.Items.AddRange(@($miHubStatus, $miUsageStatus, $sep1, $miOpenHub, $miOpenU
 $notify.ContextMenuStrip = $menu
 
 function Open-Hub {
-  $u = 'http://127.0.0.1:7777'
-  if (Test-Path $UrlFile) {
-    $raw = (Get-Content $UrlFile -Raw).Trim()
-    if ($raw) { $u = $raw }
-  }
-  Start-Process $u
+  Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File ""$BaseDir\scripts\start-native.ps1"" -NoTray"
 }
 
 $notify.add_DoubleClick({ Open-Hub })

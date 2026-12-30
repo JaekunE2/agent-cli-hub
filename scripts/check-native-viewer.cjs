@@ -3,7 +3,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict');
 require('./native-viewer-fixture.cjs')(async({cwd,api,until,open,wait})=>{
   const s=fs.statSync(cwd,{bigint:true});
   const primary={source:cwd,key:cwd.toLowerCase(),path:cwd,identity:s.dev+':'+s.ino};
-  const meta={workspaceFolders:{row:{primary,refs:[]}}};
+  const meta={cwd,workspaceFolders:{row:{primary,refs:[]}}};
   const code="process.stdin.setRawMode(true);process.stdin.on('data',b=>{console.log('got-'+b);if(b.toString().endsWith('end'))setTimeout(()=>process.exit(0),50)});console.log('ready');setTimeout(()=>process.exit(4),12000)";
   const term=await api('/spawn',{id:'view',cmd:process.execPath,args:['-e',code],cwd,meta,
     env:{Path:process.env.Path,SystemRoot:process.env.SystemRoot}});

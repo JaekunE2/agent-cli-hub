@@ -325,6 +325,7 @@ async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         .route("/api/desktop/identity",get(desktop::identity))
         .route("/api/restart-guard",get(desktop::guard))
         .route("/api/desktop/shutdown",post(desktop::shutdown))
+        .route("/api/auth/launch",post(auth::issue))
         .route("/api/auth/cookie",get(auth::cookie))
         .fallback(get(web::serve))
         .layer(middleware::from_fn_with_state(hub.clone(),auth::check))

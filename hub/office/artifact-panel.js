@@ -1,5 +1,5 @@
 const tr=(ko,en)=>document.documentElement.lang==='en'?en:ko;
-import {available,run} from './artifact-tools';
+import {available,run} from './browser-tools.mjs';
 
 export function panel(file,port,drop){
   document.body.innerHTML=`<main><h1>${tr('문서·데이터 정리 및 ZIP','Documents, data & ZIP')}</h1>

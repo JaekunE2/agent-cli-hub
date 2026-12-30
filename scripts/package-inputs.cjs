@@ -159,7 +159,7 @@ exports.nativeExtensions=[
   'hub/memory-history.js','hub/memory-rebuild.js','hub/memory-turn.js'];
 exports.nativeImport=['hub/import-existing.js','hub/import-commit.js','hub/import-portable.js'];
 exports.nativePolicies=['session-policy','dispatch-policy','terminal-recovery','recovery-args'].map(n=>'hub/'+n+'.js');
-const buildOnly=new Set(['hub/convert-kit/embed.mjs','hub/office/build.cjs']);
+const buildOnly=new Set(['hub/office/browser-tools.mjs','hub/office/browser-data.mjs','hub/office/browser-pdf.mjs','hub/convert-kit/embed.mjs','hub/office/build.cjs']);
 const retired=new Set(require('./retired-scripts.json'));
 exports.scriptStatus=()=>{
   const files=git('--',...scope).filter(f=>script.test(f));

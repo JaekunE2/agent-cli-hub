@@ -38,7 +38,11 @@ async fn main()->std::result::Result<(),Box<dyn std::error::Error>>{
     let readonly=env::var("READONLY").as_deref()==Ok("1");
     let port=env::var("PORT").map_or(Ok(if share{4778}else{4777}),|p|p.parse::<u16>())?;
     let host=env::var("HOST").unwrap_or_else(|_|if share{"0.0.0.0"}else{"127.0.0.1"}.into());
-    let dir = env::current_exe()?.parent().unwrap().with_file_name("ai-usage");
+    let exe=env::current_exe()?;
+    let bin=exe.parent().unwrap();
+    let dir=if bin.parent().is_some_and(|p|p.ends_with("dist/native-target")){
+        bin.ancestors().nth(3).unwrap().join("ai-usage")
+    }else{bin.with_file_name("ai-usage")};
     let en=web::english(&dir);
     let socket=tokio::net::TcpListener::bind((host.as_str(),port)).await?;
     let port=socket.local_addr()?.port();

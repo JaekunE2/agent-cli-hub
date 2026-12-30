@@ -3,8 +3,9 @@ use regex::Regex;
 
 pub fn vars(h:&Path,c:&V,node:&str)->io::Result<V>{
     let parent=h.parent().ok_or_else(||err("invalid harness path"))?;
-    let ccd=["hub","cc-dashboard","dashboard"].iter().map(|d|parent.join(d).join("ccd.js"))
-        .find(|p|p.is_file()).unwrap_or_else(||PathBuf::from("ccd.js"));
+    let ccd=["runtime","dist/native-target/release","dist/native-target/debug"].iter()
+        .map(|d|parent.join(d).join("ccd.exe")).find(|p|p.is_file())
+        .unwrap_or_else(||parent.join("runtime/ccd.exe"));
     let skills=match val(&c["skills_dir"]){
         ""=>PathBuf::from(env::var_os("USERPROFILE").or_else(||env::var_os("HOME")).unwrap_or_default()).join(".claude/skills"),
         dir=>std::path::absolute(dir)?
@@ -27,6 +28,7 @@ pub fn render(text:&str,v:&V)->String{
         let flags=if old=="verify-bib"{"--use-system-ca "}else{""};
         s=s.replace(&format!("node {flags}{{{{HARNESS}}}}\\tools\\{old}.js"),&format!("\"{{{{HARNESS_FWD}}}}/../runtime/{new}"));
     }
+    s=s.replace("node {{CCD}}",r#""{{CCD}}""#).replace("ccd.js new",r#""{{CCD}}" new"#);
     s=s.replace("{{LOCAL_ENV}}",val(&v["LOCAL_ENV"]));
     let node=val(&v["NODE"]);
     let cmd=if node.contains(' '){format!("\"{node}\"")}else{node.into()};

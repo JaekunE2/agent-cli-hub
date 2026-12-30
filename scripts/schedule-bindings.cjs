@@ -1,7 +1,6 @@
 'use strict';
 const glue=require('./schedule-bridge.cjs'),runs=require('./schedule-runs-bridge.cjs'),events=require('./schedule-events-bridge.cjs');
-const removed=['chat-runner','app-outputs','app-archive','app-storage','result','app-failure','sources','account','delivery','agent-event','context','timing','links','retry','events','runs','store','api-view','api-input'];
-exports.removed=removed.map(name=>'schedule-'+name+'.js');
+exports.removed=require('./retired-schedules.json');
 exports.bind=(file,src)=>{
   const fields=file==='hub/schedule-fields.js';
   function swap(start,stop,next){
@@ -40,7 +39,7 @@ exports.bind=(file,src)=>{
     return src+'\nObject.assign(module.exports,bridge);';
   }
   if(file!=='hub/schedules.js')return src;
-  for(const id of removed)src=src.replace("require('./schedule-"+id+"')","require('./schedule-fields')");
+  for(const file of exports.removed)src=src.replace("require('./"+file.slice(0,-3)+"')","require('./schedule-fields')");
   swap('    const due = [];','    for (const { item, slot, missedFrom }',`
     const items=data.schedules.map(({id,state,trigger,misfire,nextRunAt})=>({id,state,trigger,misfire,nextRunAt}));
     const changes=require('./schedule-fields').call('due',{items,now});

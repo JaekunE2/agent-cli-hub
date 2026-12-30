@@ -1,6 +1,5 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {historyPage}=require('../hub/schedule-api-view');
 module.exports=async function check(cwd,server,key){
   const dir=path.join(cwd,'data'),file=path.join(dir,'schedules.json');
   fs.mkdirSync(dir);
@@ -28,7 +27,10 @@ module.exports=async function check(cwd,server,key){
     const query=new URLSearchParams('limit=100');
     for(let i=0;i<2;i++){
       const page=await (await read('/job/runs?'+query)).json();
-      assert.deepEqual(page,JSON.parse(JSON.stringify({...historyPage(query,runs,true),seq:9})));
+      const items=runs.slice().reverse().slice(i*100,(i+1)*100)
+        .map(row=>({...row,targetSnapshot:{canVerify:true,primaryCwd:'private'}}));
+      const nextCursor=i?null:Buffer.from(JSON.stringify([at,items.at(-1).id])).toString('base64url');
+      assert.deepEqual(page,{items,nextCursor,seq:9});
       query.set('before',page.nextCursor);
     }
     assert.equal((await read('/other')).status,404);

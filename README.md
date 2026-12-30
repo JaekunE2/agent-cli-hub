@@ -6,7 +6,7 @@
 
 ## dev_rust architecture
 
-This branch is in development. The `start.bat`, Node server and `ccd.js` instructions below describe the legacy branch. Some release checks still reference retired JS sources. Installer validation is pending.
+This branch is in development. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1`, and desktop development launches now run the native Rust binaries (`ccd`, `hub-server`, `ptyhost`). Some legacy sections below still describe Node commands. Full release installer build and validation (`scripts/package-desktop.ps1`) are still pending.
 
 - **Rust** runs the server (`hub-server`), terminal host (`ptyhost`) and CLI (`ccd`).
 - **Browser JavaScript** handles chat, terminal rendering, Office editing and mobile UI. Node is used for builds and checks. Packaging includes allowlisted UI files, seven third-party browser assets and Office bundles.

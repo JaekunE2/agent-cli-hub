@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {randomUUID}=require('node:crypto'),legacy=require('../hub/schedule-app-archive');
+const {randomUUID}=require('node:crypto');
 async function check(){
   const cwd=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'archive-server-'));
   const key=randomUUID(),dir=path.join(cwd,'data'),results=path.join(dir,'schedule-results');
@@ -15,8 +15,14 @@ async function check(){
   const target={appId:app.id,actionId:'report'},id=randomUUID(),at=app.createdAt;
   const s={id:'job',state:'paused',revision:1,target,trigger:{kind:'interval',everyMinutes:5}};
   const row={id,scheduleId:s.id,trigger:'manual',createdAt:at,finishedAt:at,slotAt:at,status:'succeeded',targetSnapshot:target};
-  row.appOutput=legacy.capture(results,app,{runId:id,...target},{path:source,size,mtimeMs},'view',source);
-  const file=legacy.lookup(results,app,row).file;
+  const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+  const digest=hash(fs.readFileSync(source)),stamp=Date.now();
+  row.appOutput={path:source,size,mtimeMs,kind:'view',archive:{at:stamp,digest}};
+  const prefix=hash(JSON.stringify([app.id,at])).slice(0,32);
+  const name=hash(JSON.stringify([id,target.actionId,fs.realpathSync(cwd),'view',source,size,mtimeMs,digest]));
+  const file=path.join(results,prefix+'-'+stamp+'-'+name+'.html');
+  fs.mkdirSync(results);
+  fs.copyFileSync(source,file);
   fs.unlinkSync(source);
   const store=()=>fs.writeFileSync(path.join(dir,'schedules.json'),JSON.stringify({
     schemaVersion:1,seq:1,schedules:[s],runs:[row],manualRequests:{}}));

@@ -6,7 +6,7 @@
 
 ## dev_rust 실행 구조
 
-이 브랜치는 개발 중입니다. 아래의 `start.bat`, Node 서버, `ccd.js` 설치·실행 안내는 기존 브랜치용입니다. 일부 릴리스 검사도 아직 삭제된 JS 원본을 참조하므로 설치본 검증은 남아 있습니다.
+이 브랜치는 개발 중입니다. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1` 및 데스크톱 개발 실행은 이제 Rust 네이티브 바이너리(`ccd`, `hub-server`, `ptyhost`)를 사용합니다. 아래 일부 기존 섹션에는 Node 기반 안내가 남아 있으며, 전체 릴리스 설치본 빌드 및 검증(`scripts/package-desktop.ps1`)은 아직 남아 있습니다.
 
 - **Rust**가 서버(`hub-server`), 터미널 프로세스(`ptyhost`), CLI(`ccd`)를 담당합니다.
 - **브라우저 JS**가 채팅, 터미널 표시, 오피스 편집, 모바일 UI를 담당합니다. Node는 빌드·검사에 사용합니다. 패키지에는 허용 목록의 UI 파일, 터미널 등 외부 라이브러리 7개와 오피스 번들을 넣습니다.

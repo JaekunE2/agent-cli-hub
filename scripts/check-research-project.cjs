@@ -1,20 +1,9 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 module.exports=(core,root,harness,settings)=>{
-  const file='hub/harness.js',source=require('./pack-rules.cjs')(file,fs.readFileSync(file,'utf8'));
-  const mod={exports:{}},load=name=>name==='../runtime/hub-native.node'?core:
-    name==='./plugins'?{provided:()=>null}:require(name);
   delete process.env.CCD_HARNESS;
   delete process.env.RH_PROJECTS_ROOT;
-  new Function('module','require','__dirname',source)(mod,load,path.join(root,'hub'));
-  const p=mod.exports.lib('project');
-  const external=path.join(root,'external');
-  fs.mkdirSync(path.join(external,'lib'),{recursive:true});
-  fs.writeFileSync(path.join(external,'lib/project.js'),'module.exports={external:true}');
-  process.env.CCD_HARNESS=external;
-  assert.equal(mod.exports.lib('project').external,true);
-  delete process.env.CCD_HARNESS;
-  assert.equal(mod.exports.lib('project'),p);
+  const p=require('./research-bindings.cjs')(core,harness);
   assert.equal(p.config().projects_root,path.join(root,'research'));
   process.env.RH_PROJECTS_ROOT=path.join(root,'projects');
   assert.equal(p.config().projects_root,process.env.RH_PROJECTS_ROOT);
@@ -25,6 +14,8 @@ module.exports=(core,root,harness,settings)=>{
   write('.claude/settings.json',settings);
   const add=(name,extra)=>p.createProject({name,direction:'실험',...extra});
   const a=add('한글 / Test',{goal:'P10_submission'});
+  const instructions=fs.readFileSync(path.join(a.dir,'CLAUDE.md'),'utf8');
+  assert(instructions.includes('ccd.exe" usage')&&!instructions.includes('ccd.js'));
   assert.equal(a.slug,'한글-test');
   assert.equal(a.state.config.goal,'P9_review');
   assert.equal(p.PHASES.length,10);

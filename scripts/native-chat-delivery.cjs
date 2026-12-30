@@ -22,7 +22,7 @@ module.exports=async({dir,h,api,hash,wait,log,scope,id,sid})=>{
   a.equal(log().split('TEST-한글').length,2);
   const marker=log().match(/\[Hub SMART ([a-f0-9]{24})\]/);
   a.ok(marker);
-  a.ok(log().includes(require('../hub/chat-progress-prompt.js').progressInstruction(marker[1],'setup')));
+  a.ok(log().includes("[Hub SMART abcd00000000000000000000] For this and later requests ONLY when tagged, use the current Hub SMART tag's 24 hex digits as ID. At milestones (~10% or stage change) emit a standalone line [[HUB_PROGRESS|ID|N|brief status in user's language]]. N=integer 0-100 for the whole request or ?. Keep progress across retries. No repeats, private reasoning, secrets or extra calls. 100 only after verified completion. Start each status with one actual phase: [Analysis], [Design], [Build], [Test], [Summary], [Follow-up] or [Task], then a space and the report. Emit intermediate progress only alongside a tool call, never alone. Give a separate normal final reply.".replaceAll('abcd00000000000000000000',marker[1])));
   a.equal((await api('delivery',b)).replayed,true);
   const digest=hash(JSON.stringify(b,Object.keys(b).sort()));
   const compact={deliveryId,receiptDigest:hash('receipt-v1:'+digest)};

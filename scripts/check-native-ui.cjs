@@ -5,7 +5,7 @@ async function run(){
   const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-ui-'));
   const key=require('node:crypto').randomUUID();
   fs.writeFileSync(path.join(dir,'.token'),key,{flag:'wx',mode:0o600});
-  const {revision,routes}=require('./native-ui-fixture.cjs')(dir);
+  const {routes}=require('./native-ui-fixture.cjs')(dir);
   const {port,stop,api}=await start(dir,key);
   try{
     const base='http://127.0.0.1:'+port;
@@ -14,6 +14,13 @@ async function run(){
     fs.renameSync(css,css+'.bak');
     assert.equal((await fetch(base+'/?t='+key)).status,503);
     fs.renameSync(css+'.bak',css);
+    const ticket=await api('auth/launch',{method:'POST'});
+    assert.equal(ticket.status,200);
+    const link=base+'/?launch='+(await ticket.json()).launch;
+    const landing=await fetch(link,{redirect:'manual'});
+    assert.equal(landing.status,303);
+    assert.equal(landing.headers.get('location'),'/');
+    assert.equal((await fetch(link,{redirect:'manual'})).status,401);
     const started=performance.now();
     const r=await fetch(base+'/?t='+key);
     const first=performance.now()-started;
@@ -25,6 +32,8 @@ async function run(){
     assert(!html.includes(key));
     assert(html.includes('window.HUB_LAYOUT={"at":11,"values":{"ach-side-width":"300"}}'));
     const retry=await (await get('/?hubRetry=1')).text();
+    const revision=retry.match(/\/app\.js\?v=([0-9a-f]{16})"/)?.[1];
+    assert(revision);
     assert(retry.includes('/app.js?v='+revision));
     const tags=[...html.matchAll(/(?:src|href)="(\/hub-bundle-[^"]+)"/g)].map(m=>m[1]);
     assert(tags.length>1&&tags.length<16&&tags.every(tag=>tag.endsWith(revision)));
@@ -48,12 +57,13 @@ async function run(){
       const original=fs.readFileSync('hub/'+routes[url]);
       const received=Buffer.from(await asset.arrayBuffer());
       if(url==='/sakuga-core.js'){
-        const toggle=require('../hub/ui-toggle-sheet').split(original.toString());
-        assert.equal(received.toString(),toggle);
+        const toggle=received.toString();
+        const encoded=original.toString().match(/const SHEET = 'data:image\/webp;base64,([^']+)'/)[1];
         const id=toggle.match(/hub-toggle\.webp\?h=([a-f0-9]+)/)[1];
         const image=await get('/hub-toggle.webp?h='+id);
         assert.equal(image.headers.get('content-type'),'image/webp');
         const data=Buffer.from(await image.arrayBuffer());
+        assert(Buffer.from(encoded,'base64').equals(data));
         assert.equal(require('node:crypto').createHash('sha256').update(data).digest('hex').slice(0,24),id);
         assert.equal((await get('/hub-toggle.webp?h=stale')).status,404);
       }else assert(original.equals(received),url);

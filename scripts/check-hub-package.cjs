@@ -19,7 +19,7 @@ assert.ok(fs.statSync(path.join(base,'runtime/hub-import.exe')).size);
 assert.ok(fs.statSync(path.join(base,'runtime/hub-server.exe')).size);
 const {nativeImport,nativePolicies,nativeServer}=require('./package-inputs.cjs');
 for(const file of [...nativeImport,...nativePolicies,...nativeServer])assert(!fs.existsSync(path.join(base,file)),file);
-for(const file of ['terminal-stream-receipts.js','terminal-answer.js','terminal-preview.js','remote-rows.js','ptyhost.js','pty-gateway.js','usage-health.js','ui-layout.js','attention-seen.js','project-attention.js','schedule-attention.js',...require('./schedule-bindings.cjs').removed])assert(!fs.existsSync(path.join(cwd,file)),file);
+for(const file of ['terminal-stream-receipts.js','terminal-answer.js','terminal-preview.js','remote-rows.js','ptyhost.js','pty-gateway.js','usage-health.js','ui-layout.js','attention-seen.js','project-attention.js','schedule-attention.js',...require('./retired-schedules.json')])assert(!fs.existsSync(path.join(cwd,file)),file);
 assert.ok(fs.statSync(path.join(base,'runtime/research-hook.exe')).size);
 assert.ok(fs.statSync(path.join(base,'runtime/verify-bib.exe')).size);
 assert.ok(fs.statSync(path.join(base,'runtime/paper-review.exe')).size);

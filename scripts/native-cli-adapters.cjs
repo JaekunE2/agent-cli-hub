@@ -11,10 +11,7 @@ module.exports = async ({h,dir,key})=>{
     a.equal(r.status,200);
     return r.json();
   };
-  const builtins = ['claude','codex','agy','cursor'].map(id=>{
-    const {label,shortLabel,commandNames,capabilities}=require('../hub/adapters/'+id+'.js');
-    return {id,label,shortLabel,commandNames,capabilities,builtin:true};
-  });
+  const builtins=[{"id":"claude","label":"Claude Code","shortLabel":"Claude","commandNames":["claude","claude.exe","claude.cmd"],"capabilities":{"resume":true,"fork":true,"modelFlag":true,"effortFlag":true,"skipPermissions":true,"bracketedPaste":true,"usageQuota":true},"builtin":true},{"id":"codex","label":"Codex CLI","shortLabel":"Codex","commandNames":["codex","codex.exe","codex.cmd"],"capabilities":{"resume":true,"fork":false,"modelFlag":true,"effortFlag":true,"skipPermissions":true,"bracketedPaste":true,"usageQuota":true},"builtin":true},{"id":"agy","label":"Antigravity CLI","shortLabel":"AGY","commandNames":["agy","agy.exe","agy.cmd"],"capabilities":{"resume":true,"fork":false,"modelFlag":true,"effortFlag":true,"skipPermissions":true,"bracketedPaste":true,"usageQuota":true},"builtin":true},{"id":"cursor","label":"Cursor Agent","shortLabel":"Cursor","commandNames":["cursor-agent","cursor-agent.exe","cursor-agent.cmd"],"capabilities":{"resume":false,"fork":false,"modelFlag":false,"effortFlag":false,"skipPermissions":false,"bracketedPaste":true,"usageQuota":false},"builtin":true}];
   const initial=await get('?command=C%3A%5CBin%5CCODEX.exe');
   a.deepEqual(initial.adapters,builtins);
   a.equal(initial.matched,'codex');

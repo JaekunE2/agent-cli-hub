@@ -55,26 +55,20 @@ server.listen(0,'127.0.0.1',async()=>{
       p.child.stdin.end(input);
       return (await p).stdout.trim();
     };
-    const js=path.resolve('hub/ccd.js');
-    const legacy=await exec(process.execPath,[js,'new','codex','--parent','t:7','--same-model','--fast','--json'],
-        {cwd:root,env,windowsHide:true,timeout:9000});
-    const t=JSON.parse(legacy.stdout);
+    const t=JSON.parse(await run(['new','codex','--parent','t:7','--same-model','--fast','--json']));
     a.equal(t.cwd,root);a.equal(t.parentStartedAt,20);a.equal(t.model,'mock-model');a.equal(t.effort,'high');
     a.equal(t.serviceTier,'fast');a.equal(t.skipPermissions,false);a.equal(t.rememberPreferences,false);
     await require('./native-ccd-cases.cjs')({root,run,calls});
     await require('./native-ccd-terminals.cjs').test({run,calls});
     const rustBrief=JSON.parse(await run(['hud-brief']));
-    const getApi=async p=>{
-      const r=await fetch('http://127.0.0.1:'+server.address().port+p,{headers:{'x-token':token}});
-      return r.json();
-    };
-    const jsBrief=await require('../hub/hud-brief').readLocal(getApi);
     a.equal(rustBrief.version,1);
-    a.deepEqual(rustBrief.counts,jsBrief.counts);
-    a.deepEqual(rustBrief.items.review,jsBrief.items.review);
-    a.deepEqual(rustBrief.items.wait.map(r=>r.label),jsBrief.items.wait.map(r=>r.label));
-    a.deepEqual(rustBrief.days.today,jsBrief.days.today);
-    a.deepEqual(rustBrief.days.yesterday,jsBrief.days.yesterday);
+    a.deepEqual(rustBrief.counts,{wait:2,reply:0,review:1,busy:3});
+    a.deepEqual(rustBrief.items.review,[{label:'프로젝트 검토'}]);
+    a.deepEqual(rustBrief.items.wait.map(r=>r.label),['답변 필요','답변할 질문']);
+    const {today,yesterday}=rustBrief.days;
+    a.equal(today.total+yesterday.total,3);
+    a.equal(today.ok+yesterday.ok,2);
+    a.equal(today.issue+yesterday.issue,1);
     a.equal(rustBrief.waitTimes.question.known,1);
     a.equal(rustBrief.waitTimes.answer.known,1);
     a.equal(rustBrief.waitStats.all.known,2);
@@ -82,7 +76,7 @@ server.listen(0,'127.0.0.1',async()=>{
     a.ok(Number.isSafeInteger(rustBrief.items.busy.find(r=>r.term==='9').startedAt));
     const raw=JSON.stringify(rustBrief);
     a.ok(!raw.includes('secret-project')&&!raw.includes(root)&&!raw.includes('mock-model'));
-    console.log('PASS ccd hud-brief matches JS output and hides private fields');
+    console.log('PASS ccd hud-brief matches fixture and hides private fields');
     const marker='GPU_LOCAL_OK';
     const probe=`console.log(${JSON.stringify(marker)}+' '+JSON.stringify({hasToken:'CCD_TOKEN' in process.env,hasNoDefault:Object.keys(process.env).some(k=>k.toLowerCase()==='nodefaultcurrentdirectoryinexepath'),cuda:process.env.CUDA_VISIBLE_DEVICES,ticket:process.env.CCD_GPU_TICKET}))`;
     const gpuOut=await run(['gpu','run','--mem','1G','--est','1m','--label','test-job','--',process.execPath,'-e',probe],'',{LOCALAPPDATA:root,NoDefaultCurrentDirectoryInExePath:'1'});

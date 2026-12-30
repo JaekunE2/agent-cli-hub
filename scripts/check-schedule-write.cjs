@@ -8,7 +8,6 @@ module.exports=async function check(cwd,server,key){
   const create=(fields={},headers)=>send('POST','',{...spec,...fields},headers);
   try{
     assert.equal((await create({},{forwarded:'for=192.0.2.1'})).status,403);
-    assert.equal((await create({activate:true})).status,503);
     assert.equal((await create({target:{cwd:path.join(cwd,'missing')}})).status,404);
     assert(!fs.existsSync(file));
     const res=await create();
@@ -28,9 +27,14 @@ module.exports=async function check(cwd,server,key){
     const target={projectId:'p',version:'v',taskId};
     assert.equal((await create({target:{...target,version:'bad'}})).status,404);
     assert.equal((await create({target})).status,201);
-    require('../hub/schedule-store').openStore(file);
+    const active=await create({activate:true});
+    assert.equal(active.status,201);
+    assert.equal((await active.json()).item.state,'active');
+    const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.equal(saved.schemaVersion,1);
+    assert(saved.schedules.some(item=>item.target.taskId===taskId));
     assert(!fs.existsSync(file+'.lock'));
-    console.log('Native drafts, projects, conflicts, pause, archive and legacy reload passed');
+    console.log('Native drafts, projects, conflicts, pause, archive and persisted state passed');
   }finally{
     for(const f of [file,projects])fs.rmSync(f,{force:true});
     if(fs.existsSync(path.dirname(file)))fs.rmdirSync(path.dirname(file));

@@ -3,7 +3,9 @@ use axum::{extract::{Query,State,Request},middleware::Next,response::{IntoRespon
 use serde_json::json;
 use std::{fs,io::{self,Write},collections::HashMap};
 use subtle::ConstantTimeEq;
-pub struct Keys{pub token:String,cookie:String}
+mod launch;
+pub use launch::issue;
+pub struct Keys{pub token:String,cookie:String,launch:launch::Ticket}
 pub(super) fn random()->io::Result<String>{
     let mut bytes=[0u8;32];
     getrandom::fill(&mut bytes).map_err(|_|io::Error::other("Random source unavailable"))?;
@@ -11,7 +13,7 @@ pub(super) fn random()->io::Result<String>{
 }
 impl Keys{
     #[cfg(test)]
-    pub(crate) fn synthetic()->Self{Self{token:random().unwrap(),cookie:random().unwrap()}}
+    pub(crate) fn synthetic()->Self{Self{token:random().unwrap(),cookie:random().unwrap(),launch:Default::default()}}
     pub fn load()->io::Result<Self>{
         if !std::path::Path::new(".token").try_exists()?{
             let token=random()?;
@@ -25,7 +27,7 @@ impl Keys{
         if token.is_empty()||token.len()>1024||!token.bytes().all(|b|b.is_ascii_graphic()){
             return Err(io::ErrorKind::InvalidData.into())
         }
-        Ok(Self{token,cookie:random()?})
+        Ok(Self{token,cookie:random()?,launch:Default::default()})
     }
 }
 fn same(a:&str,b:&str)->bool{bool::from(a.as_bytes().ct_eq(b.as_bytes()))}
@@ -43,7 +45,13 @@ pub async fn check(State(h):State<Hub>, Query(q):Query<HashMap<String,String>>,
     let local=host==format!("127.0.0.1:{}",h.port)||host==format!("localhost:{}",h.port);
     if !local||headers.get_all("x-token").iter().count()>1||
         (headers.contains_key("origin")&&value(headers,"origin")!=format!("http://{host}"))||
-        value(headers,"sec-fetch-site")=="cross-site"||!(direct||session){
+        value(headers,"sec-fetch-site")=="cross-site"{
+        return StatusCode::UNAUTHORIZED.into_response()
+    }
+    if req.method()==axum::http::Method::GET && req.uri().path()=="/" {
+        if let Some(code)=q.get("launch"){return launch::redeem(&h,code)}
+    }
+    if !(direct||session){
         return (StatusCode::UNAUTHORIZED,Json(json!({"error":"bad token"}))).into_response()
     }
     let _writing=if !matches!(req.method().as_str(),"GET"|"HEAD"|"OPTIONS")&&req.uri().path()!="/api/desktop/shutdown"{

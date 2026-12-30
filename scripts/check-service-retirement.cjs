@@ -16,7 +16,7 @@ try{
   assert.deepEqual(files.sort(),['ai-usage/claude-limits.js','ai-usage/i18n.js','ai-usage/server.js',
     'hub/terminal-stream-receipts.js','hub/terminal-answer.js','hub/terminal-preview.js','hub/remote-rows.js','hub/attention-seen.js','hub/project-attention.js','hub/pty-gateway.js','hub/ptyhost.js','hub/schedule-attention.js','hub/ui-layout.js','hub/usage-health.js',
     ...nativeImport,...require('./package-inputs.cjs').nativePolicies,
-    ...require('./schedule-bindings.cjs').removed.map(f=>'hub/'+f)].sort());
+    ...require('./retired-schedules.json').map(f=>'hub/'+f)].sort());
   for(const f of ['research-hook.exe','paper-review.exe','verify-bib.exe'])fs.writeFileSync(path.join(target,f),'');
   const header=['retire.h','retire-research.h','retire-hub.h'].map(f=>fs.readFileSync('scripts/installer/'+f,'utf8')).join('\n');
   files.push(...plan().map(x=>x.split('|')[1].slice(0,-1)).filter(f=>f.startsWith('research-harness/')));

@@ -16,15 +16,7 @@ pub(super) fn resolve()->Result<(String,String,String)>{
     };
     let mut token=var("CCD_TOKEN");
     if token.is_empty()&&local{
-        let root=env::var_os("HUB_DIR").map(PathBuf::from).filter(|p|p.is_absolute())
-            .or_else(||{
-                let exe=env::current_exe().ok()?;
-                let folder=exe.parent()?;
-                if folder.file_name().is_some_and(|f|f.eq_ignore_ascii_case("runtime")){
-                    return Some(folder.parent()?.join("hub"))
-                }
-                Some(folder.to_owned())
-            }).ok_or("Hub 폴더를 확인하세요.")?;
+        let root=super::hub_root()?;
         let file=root.join(".token");
         if file.symlink_metadata().is_ok_and(|m|m.is_file()&&m.len()<4096){
             token=std::fs::read_to_string(file).unwrap_or_default().trim().into();

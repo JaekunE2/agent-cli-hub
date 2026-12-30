@@ -1,6 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const {entry,transfer}=require('./native-import-fixture.cjs');
+const {transfer}=require('./native-import-fixture.cjs');
 const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-restore-'));
 const [src,dst,other]=['old','new','other'].map(name=>path.join(dir,name));
 const fav=path.join(src,'favorites.json');
@@ -9,13 +9,21 @@ try{
   fs.mkdirSync(path.join(src,'data'));
   fs.writeFileSync(path.join(src,'data/ui-prefs.json'),'{"theme":"matrix","matrixRain":"soft"}');
   fs.writeFileSync(fav,'["sid:original"]');
-  // Interrupt the legacy writer to verify cross-version recovery without killing a process.
-  const child=require('node:child_process').spawnSync(process.execPath,['-e',`
-    const fs=require('node:fs'),link=fs.linkSync;
-    fs.linkSync=(...args)=>{link(...args);process.exit(64)};
-    require(process.argv[1])(process.argv[2],process.argv[3]);
-  `,entry,src,dst],{windowsHide:true,timeout:15000});
-  assert.equal(child.status,64);
+  // Model the legacy commit boundary after linking only config.json.
+  const pending=path.join(dst,'.import-pending');
+  fs.mkdirSync(pending);
+  const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+  const files={};
+  for(const [name,bytes] of Object.entries({
+    'config.json':'{"resumeFavorites":false}',
+    'ui-prefs.json':fs.readFileSync(path.join(src,'data/ui-prefs.json')),
+    'favorites.json':fs.readFileSync(fav)
+  })){
+    fs.writeFileSync(path.join(pending,name),bytes);
+    files[name]=hash(bytes);
+  }
+  fs.writeFileSync(path.join(pending,'manifest'),JSON.stringify({key:hash(src),files}));
+  fs.linkSync(path.join(pending,'config.json'),path.join(dst,'config.json'));
   const config=path.join(dst,'config.json');
   assert.ok(fs.existsSync(config));
   assert.throws(()=>transfer(other,dst),{code:'USED'});

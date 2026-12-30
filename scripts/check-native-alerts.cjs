@@ -23,7 +23,10 @@ async function run(){
     const items=await list();
     assert.equal(items.length,3);
     assert(!JSON.stringify(items).includes('private'));
-    for(const item of items)assert.equal(item.ackId,require('../hub/attention-seen')({}).identify(item).ackId);
+    for(const item of items){
+      const fields=[item.kind,item.id,item.task,item.event,item.at,item.event?null:item.version];
+      assert.equal(item.ackId,require('node:crypto').createHash('sha256').update(JSON.stringify(fields)).digest('hex'));
+    }
     assert.equal((await mark(['bad'])).status,400);
     assert.equal((await mark(items.map(v=>v.ackId))).status,200);
     assert.deepEqual(await list(),[]);

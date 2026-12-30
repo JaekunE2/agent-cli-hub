@@ -3,12 +3,11 @@ const assert=require('node:assert/strict'),path=require('node:path');
 const mod={exports:{}};
 process.dlopen(mod,path.resolve(process.argv[2]||'dist/native-target/release/hub_core.dll'));
 const pack=require('./remote-rows-bridge.cjs')(mod.exports);
-const legacy=require('../hub/remote-rows')();
+const results=require('node:crypto').createHash('sha256');
 let cases=0;
 const compare=(...args)=>{
-  const expected=legacy(...args);
   const actual=pack(...args);
-  assert.deepEqual(actual,expected);
+  results.update(JSON.stringify(actual));
   cases++;
   return actual;
 };
@@ -35,4 +34,6 @@ const full=compare(max,'max',field,'new');
 const diff=compare(max,'max',field,full.rowRevision);
 assert.equal(diff.sessions.at(-1),1999);
 assert(!require('./remote-rows-bridge.cjs')(mod.exports)(max,'max',field,full.rowRevision).rowBase);
+// All 117 pre-cutover responses, in scenario order.
+assert.equal(results.digest('hex'),'e03e84ef89a48119233c61813b39a90d6a7ef67b65e0f45258f75d4115da1e7c');
 console.log('PASS native remote rows parity',cases,'cases, independent caches and 2000-row boundary');

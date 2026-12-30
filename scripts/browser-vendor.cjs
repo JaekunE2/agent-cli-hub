@@ -14,9 +14,10 @@ function verify(file,name){
 async function stage(root){
   const dir=path.join(root,'hub','vendor');
   fs.mkdirSync(dir,{recursive:true});
+  const modules=fs.realpathSync.native('hub/node_modules');
   for(const [name,src] of Object.entries(sources)){
-    const file=path.resolve('hub/node_modules',src);
-    if(!/^[\w.-]+\.(js|css)$/.test(name)||!file.startsWith(path.resolve('hub/node_modules')+path.sep)
+    const file=path.resolve(modules,src);
+    if(!/^[\w.-]+\.(js|css)$/.test(name)||!file.startsWith(modules+path.sep)
       ||fs.realpathSync.native(file)!==file||!fs.lstatSync(file).isFile()||!fs.statSync(file).size)
       throw Error('Invalid vendor file '+name);
     fs.copyFileSync(file,path.join(dir,name),fs.constants.COPYFILE_EXCL);

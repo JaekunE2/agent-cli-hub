@@ -2,10 +2,14 @@
 const fs=require('node:fs'),a=require('node:assert/strict');
 module.exports=async({cwd,req,id})=>{
   const file=cwd+'/data/projects.json',data=JSON.parse(fs.readFileSync(file));
-  const db=require('../hub/project-chat-storage')(file);
   const content='이전 대화'.repeat(3500);
-  const chat=db.pack({id:'q1',agent:'codex',account:'fixture-owner',title:'저장 대화',
-    messages:[{role:'user',text:'자료 확인',ts:40},{role:'assistant',text:content,ts:45}]});
+  const chat={id:'q1',agent:'codex',account:'fixture-owner',title:'저장 대화',
+    messages:[{role:'user',text:'자료 확인',ts:40},{role:'assistant',text:content,ts:45}]};
+  const raw=JSON.stringify(chat.messages.map(m=>m.text));
+  chat.bodyRef=require('node:crypto').createHash('sha256').update(raw).digest('hex');
+  chat.messages=chat.messages.map(({text,...meta})=>meta);
+  fs.mkdirSync(file+'.chats',{recursive:true});
+  fs.writeFileSync(file+'.chats/'+chat.bodyRef+'.json',raw);
   a(chat.bodyRef);
   data.hidden=['hidden-session'];
   data.links[id]={ids:[],leaderTurns:[{id:'one',prompt:'검토',reply:'확인',taskIds:['first']}],

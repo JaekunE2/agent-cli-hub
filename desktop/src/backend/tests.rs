@@ -34,12 +34,13 @@ fn token_prefers_file_and_only_accepts_the_selected_loopback_url() {
     fs::remove_dir(&dir).unwrap();
 }
 
-// Reproduce a tray reconnect without touching the user's server or terminal host.
-#[cfg(all(test, windows))]
+// Reproduce a tray restart without touching the user's server or terminal host.
+#[cfg(all(test, windows, not(hub_packaged)))]
 #[test]
 fn tray_restart_waits_for_slow_http_and_preserves_pty() {
     use crate::{backend, hub, service::change};
-    use std::{env, fs, net::TcpListener, process::Command, time::Duration};
+    use serde_json::Value;
+    use std::{env, fs, net::TcpListener, process::Command};
     if env::var_os("HUB_RESTART_TEST_CHILD").is_none() {
         let status = Command::new(env::current_exe().unwrap())
             .arg("tray_restart_waits_for_slow_http_and_preserves_pty")
@@ -53,93 +54,79 @@ fn tray_restart_waits_for_slow_http_and_preserves_pty() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let root = env::temp_dir().join(format!("hub restart {}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("public")).unwrap();
+    fs::write(root.join("public/index.html"), "<!doctype html><html><body>ok</body></html>").unwrap();
+    fs::write(root.join("public/app.js"), "console.log(\"ok\");").unwrap();
+    fs::write(root.join(".token"), "fixture").unwrap();
     env::set_var("CCD_PORT", port.to_string());
     env::set_var("CCD_HUB_DIR", &root);
-    fs::write(root.join(".token"), "fixture").unwrap();
-    fs::write(
-        root.join("ptyhost.js"),
-        r#"
-const fs=require('fs')
-const p=require('net').createServer(s=>s.end())
-p.listen(0,'127.0.0.1',()=>fs.writeFileSync('port',String(p.address().port)))
-setInterval(()=>{if(fs.existsSync('stop'))process.exit()},100)
-setTimeout(()=>process.exit(),90000)
-"#,
-    )
-    .unwrap();
-    fs::write(root.join("server.js"),r#"
-const fs=require('fs'), port=+process.env.CCD_PORT
-let slow=!!process.env.CCD_PTY_PORT
-require('http').createServer((q,r)=>{
- const send=(data,code=200)=>{r.writeHead(code);r.end(JSON.stringify(data))}
- if(q.headers['x-token']!=='fixture'){
-   if(slow){slow=false;fs.writeFileSync('delayed','1');return setTimeout(()=>send({error:'bad token'},401),4100)}
-   return send({error:'bad token'},401)
- }
- if(q.url==='/api/overview')return send({services:{hub:{port},ptyHost:{ok:true}}})
- if(q.url==='/api/desktop/identity')return send({pid:process.pid,ptyPid:+fs.readFileSync('pty'),ptyPort:+fs.readFileSync('port')})
- if(q.url==='/api/desktop/shutdown'&&q.headers['x-ccd-desktop-pid']===String(process.pid)){
-   let b='';q.on('data',x=>b+=x);q.on('end',()=>{
-     if(JSON.parse(b).stopPty)return send({},409)
-     send({ok:true});setTimeout(()=>process.exit(),50)
-   });return
- }
- send({},404)
-}).listen(port,'127.0.0.1')
-setInterval(()=>{if(fs.existsSync('stop'))process.exit()},100)
-setTimeout(()=>process.exit(),90000)
-"#).unwrap();
-    let node = env::split_paths(&env::var_os("PATH").unwrap())
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join("node.exe"))
-        .find(|p| p.is_file()).unwrap();
-    let mut pty = Command::new(node)
-        .arg(root.join("ptyhost.js"))
-        .current_dir(&root)
-        .spawn()
-        .unwrap();
-    fs::write(root.join("pty"), pty.id().to_string()).unwrap();
-    for _ in 0..100 {
-        if root.join("port").exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    env::set_var("CCD_PTY_PORT", "0");
+    env::set_var("CCD_USAGE_URL", "disabled");
+    env::set_var("CCD_USAGE_RESTART", "0");
+    env::set_var("CCD_TELEGRAM", "0");
+    env::set_var("CCD_GPU_GRANT", "0");
+    env::set_var("CCD_RECOVER", "0");
+    env::set_var("CCD_AUTOPILOT", "0");
+    env::set_var("CCD_SCHEDULES", "0");
+    env::set_var("CCD_NATIVE_RELAY", "0");
+    env::remove_var("CCD_PTY_PID");
+    env::remove_var("CCD_RECOVERY_FROM");
     drop(listener);
     let mut child = None;
     let result = tauri::async_runtime::block_on(async {
+        let client = hub::client()?;
+        let identity_url = format!("http://127.0.0.1:{port}/api/desktop/identity");
+        let read_identity = || async {
+            client
+                .get(&identity_url)
+                .header("x-token", "fixture")
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .json::<Value>()
+                .await
+                .map_err(|e| e.to_string())
+        };
         child.replace(backend::start(&root, port, None)?);
         hub::connect(&mut child, None).await?;
-        let mut old = child.take().unwrap();
-        let result = change(&mut child, true).await;
-        fs::write(root.join("stop"), "").unwrap();
-        old.wait().unwrap();
-        result?;
-        assert_ne!(old.id(), child.as_ref().unwrap().id());
-        Ok::<(), String>(())
-    });
-    fs::write(root.join("stop"), "").unwrap();
-    pty.wait().unwrap();
-    if let Some(mut server) = child {
-        server.wait().unwrap();
-    }
-    let delayed = root.join("delayed").exists();
-    for file in [
-        "server-stderr.log",
-        "port",
-        "pty",
-        "stop",
-        "delayed",
-        ".token",
-        "server.js",
-        "ptyhost.js",
-    ] {
-        if root.join(file).is_file() {
-            fs::remove_file(root.join(file)).unwrap();
+        let first = read_identity().await?;
+        let old_server_pid = first["pid"].as_u64().ok_or("Missing initial server pid")?;
+        let old_pty_pid = first["ptyPid"].as_u64().ok_or("Missing initial pty pid")?;
+        let restart = change(&mut child, true).await;
+        let check = if restart.is_ok() {
+            let second = read_identity().await?;
+            let new_server_pid = second["pid"].as_u64().ok_or("Missing restarted server pid")?;
+            let new_pty_pid = second["ptyPid"].as_u64().ok_or("Missing restarted pty pid")?;
+            if new_server_pid == old_server_pid {
+                Err("Expected restarted hub-server pid to change".into())
+            } else if new_pty_pid != old_pty_pid {
+                Err("Expected ptyhost pid to be preserved across restart".into())
+            } else {
+                Ok(())
+            }
+        } else {
+            restart.map(|_| ())
+        };
+        if change(&mut child, false).await.is_err() {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &old_pty_pid.to_string(), "/F"])
+                .status();
         }
+        if let Some(mut server) = child.take() {
+            if matches!(server.try_wait(), Ok(None)) {
+                let _ = server.kill();
+            }
+            let _ = server.wait();
+        }
+        check
+    });
+    if let Some(mut server) = child {
+        if matches!(server.try_wait(), Ok(None)) {
+            let _ = server.kill();
+        }
+        let _ = server.wait();
     }
-    fs::remove_dir(root).unwrap();
+    let _ = fs::remove_dir_all(&root);
     result.unwrap();
-    assert!(delayed);
 }

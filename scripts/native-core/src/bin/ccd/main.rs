@@ -47,6 +47,7 @@ async fn run()->Result<()>{
     if cmd=="convert"{return convert::run(&a).await}
     if cmd=="llm"{return llm::run(&a).await}
     if cmd=="gpt"{return plugins::gpt::run(&a)}
+    if cmd=="up"{return lifecycle_ops::up(&a).await}
     let c=Client::open()?;
     match cmd{
         "ls"|"read"|"send"|"keys"|"wait"=>terminal::run(&c,&a).await,
@@ -64,7 +65,7 @@ async fn run()->Result<()>{
         "preview"=>preview::run(&c,&a).await,
         "notice"|"notices"|"operator"|"usage"|"accounts"|"switch"|"research"|"reload"|"url"=>system::run(&c,&a).await,
         "artifact"|"files"|"app"|"apps"|"schedule"|"schedules"|"calendar"|"chbook"=>hub_ops::run(&c,&a).await,
-        "close"|"harness"|"notebook"|"nb"|"up"|"restart"=>lifecycle_ops::run(&c,&a).await,
+        "close"|"harness"|"notebook"|"nb"|"restart"=>lifecycle_ops::run(&c,&a).await,
         _=>Err("지원하지 않는 명령입니다. ccd help".into())
     }
 }

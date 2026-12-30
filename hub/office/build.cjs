@@ -9,7 +9,7 @@ function refresh(){
   const pkg=path.resolve(__dirname,'../package.json');
   let pkgSig='';
   try{const st=fs.statSync(pkg);pkgSig=st.size+':'+st.mtimeMs}catch{}
-  const current=pkgSig+'|'+fs.readdirSync(__dirname).filter(n=>/\.(js|css)$/.test(n))
+  const current=pkgSig+'|'+fs.readdirSync(__dirname).filter(n=>/\.(m?js|css)$/.test(n))
     .map(n=>n+fs.statSync(path.join(__dirname,n)).mtimeMs).join('|');
   if(current!==version){cache.clear();version=current}
 }

@@ -55,17 +55,10 @@ pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p > 0)
         .ok_or("Invalid PTY port.")?;
-    let host = if crate::integrity::packaged() {
-        dir.parent().ok_or("Missing installation root")?.join("runtime/ptyhost.exe")
-    } else {
-        dir.join("ptyhost.js")
-    };
+    let runtime = backend::runtime_dir(&dir)?;
+    let host = runtime.join("ptyhost.exe");
     check(&host, pty_port, pty_pid, false, false).await?;
-    let executable = if crate::integrity::packaged() {
-        host.with_file_name("hub-server.exe")
-    } else {
-        dir.join("server.js")
-    };
+    let executable = runtime.join("hub-server.exe");
     let owned = server.as_mut().is_some_and(|child| {
         child.id() == server_pid && matches!(child.try_wait(), Ok(None))
     });

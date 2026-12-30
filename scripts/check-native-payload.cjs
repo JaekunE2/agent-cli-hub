@@ -2,7 +2,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const vendor=require('./browser-vendor.cjs');
 function classify(file){
-  if(/(^|\/)node_modules(\/|$)/i.test(file))return 'dependencies';
+  if(/^node_modules$/i.test(file))return 'dependencies';
   if(/(^|\/)(node(?:\.exe)?|libnode\.dll)$|\.(node|jsc|asar|cjsbin)$/i.test(file))return 'runtime';
   if(vendor.allowed(file)||require('./package-extras.json').includes(file))return null;
   if(/\.[cm]?js$/i.test(file))return 'javascript';

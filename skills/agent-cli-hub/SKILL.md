@@ -8,9 +8,9 @@ description: Drive Agent CLI Hub (the local web hub at http://127.0.0.1:7777 tha
 This PC runs Agent CLI Hub, a local server ({{HUB}}, http://127.0.0.1:7777) that sees every Claude Code / Codex / Cursor agent session and console window. As an agent, **drive it with the `ccd` CLI, not the web page**:
 
 ```
-"{{NODE}}" "{{HUB}}\ccd.js" <command> ...
+"{{CCD}}" <command> ...
 ```
-If the server is down, use `ccd up` to start it. Run `ccd --help` for available commands. On PowerShell without a `ccd` alias, use the Node invocation above.
+If the server is down, use `ccd up` to start it. Run `ccd --help` for available commands. On PowerShell without a `ccd` alias, use `"{{CCD}}"` above.
 
 ## Commands
 

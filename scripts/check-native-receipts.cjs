@@ -47,6 +47,5 @@ require('./native-viewer-fixture.cjs')(async({cwd,api,hub,post})=>{
     ctrl.abort();
     await api('/write',{id,data:'end\r'});
     for(const f of [file,path.join(cwd,'data/ui-prefs.json')])if(fs.existsSync(f))fs.unlinkSync(f);
-    if(fs.existsSync(path.dirname(file)))fs.rmdirSync(path.dirname(file));
   }
 });

@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {createHash}=require('node:crypto'),{scope}=require('../hub/service-adapters');
+const {createHash}=require('node:crypto');
 require('./native-schedule-terminal.cjs')(async({post,port,pty,buf,until,cwd})=>{
   const spec=event=>({name:event,prompt:'inspect',target:{sessionId:'sample'},activate:true,
     trigger:{kind:'event',event}});
@@ -19,7 +19,7 @@ require('./native-schedule-terminal.cjs')(async({post,port,pty,buf,until,cwd})=>
   await done(1);
   assert.deepEqual(read().runs[0].eventData.entries,['g2-eeee/200']);
   const cfg={url:'https://fixture.invalid',adapter:{kind:'custom',posts:'/p',identity:'/i',replies:'/r',health:'/h'}};
-  const file='data/chbook-activity-'+createHash('sha256').update(scope(cfg)).digest('hex')+'.json';
+  const file='data/chbook-activity-'+createHash('sha256').update(cfg.url+'#{"kind":"custom","health":"/h","identity":"/i","posts":"/p","replies":"/r"}').digest('hex')+'.json';
   const config='data/chbook.json';
   save(config,cfg);
   const request={type:'request',id:'a'.repeat(32),body:'never-include'};

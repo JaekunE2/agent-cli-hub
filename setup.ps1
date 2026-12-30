@@ -5,10 +5,13 @@
 $ErrorActionPreference = 'Stop'
 $repo = $PSScriptRoot
 $hub = Join-Path $repo 'hub'
-$node = Join-Path $repo 'node.exe'
-if (-not (Test-Path $node)) { $cmd = Get-Command node -ErrorAction SilentlyContinue; $node = if ($cmd) { $cmd.Source } else { 'node' } }
+$ccd = @('runtime\ccd.exe', 'dist\native-target\release\ccd.exe', 'dist\native-target\debug\ccd.exe') |
+  ForEach-Object { Join-Path $repo $_ } |
+  Where-Object { Test-Path $_ } |
+  Select-Object -First 1
+if (-not $ccd) { $ccd = Join-Path $repo 'runtime\ccd.exe' }
 $enc = New-Object Text.UTF8Encoding $false
-function Fill([string]$t) { $t.Replace('{{NODE}}', $node).Replace('{{HUB}}', $hub).Replace('{{REPO}}', $repo) }
+function Fill([string]$t) { $t.Replace('{{CCD}}', $ccd).Replace('{{HUB}}', $hub).Replace('{{REPO}}', $repo) }
 
 # skills (Claude Code reads %USERPROFILE%\.claude\skills)
 $claude = Join-Path $env:USERPROFILE '.claude'
