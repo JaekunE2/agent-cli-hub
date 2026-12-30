@@ -10,13 +10,17 @@ $dist = [IO.Directory]::CreateDirectory((Join-Path $PWD 'dist')).FullName
 if ((Get-Item -LiteralPath $dist).Attributes -band [IO.FileAttributes]::ReparsePoint) {
     throw 'Refusing a redirected dist folder.'
 }
-$stage = Join-Path $dist ('build-' + [guid]::NewGuid().ToString('N'))
+$id = [guid]::NewGuid().ToString('N')
+$stage = Join-Path $dist ('build-' + $id)
 $base = New-Item -ItemType Directory -Path $stage
 $oldTemp, $oldTmp, $oldFlags = $env:TEMP, $env:TMP, $env:CARGO_ENCODED_RUSTFLAGS
 $oldIncremental = $env:CARGO_INCREMENTAL
+$scratchParent = if ($stage -match '(?i)[\\/]\.hub-worktrees[\\/]' -and $oldTemp -and (Test-Path -LiteralPath $oldTemp)) { $oldTemp } else { $stage }
+$scratch = $null
 try {
-$env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $stage 'scratch')).FullName
-$env:TMP = $env:TEMP
+$scratch = (New-Item -ItemType Directory -Path (Join-Path $scratchParent ('scratch-' + $id))).FullName
+$env:TEMP = $scratch
+$env:TMP = $scratch
 $env:CARGO_INCREMENTAL = '0'
 function Run-Checked([string]$program) {
     & $program @args
@@ -88,11 +92,12 @@ Run-Checked node scripts/pack-hub.cjs $base.FullName
 Run-Checked node scripts/check-native-cold-start.cjs $base.FullName
 Run-Checked node scripts/release-manifest.cjs $base.FullName
 $env:HUB_PAYLOAD_MANIFEST = "$base/integrity.json"
+$desktopTarget = if ($env:HUB_DESKTOP_TARGET) { $env:HUB_DESKTOP_TARGET } else { 'desktop/target' }
 try {
-    Run-Checked cargo build --manifest-path desktop/Cargo.toml --features tauri/custom-protocol --release --locked --offline -j 4
-    Run-Checked cargo test --no-run --manifest-path desktop/Cargo.toml --features tauri/custom-protocol --release --locked --offline -j 4
+    Run-Checked cargo build --manifest-path desktop/Cargo.toml --target-dir $desktopTarget --features tauri/custom-protocol --release --locked --offline -j 4
+    Run-Checked cargo test --no-run --manifest-path desktop/Cargo.toml --target-dir $desktopTarget --features tauri/custom-protocol --release --locked --offline -j 4
 } finally { Remove-Item Env:HUB_PAYLOAD_MANIFEST }
-Copy-Item desktop/target/release/agent-cli-hub.exe -Destination "$base/payload"
+Copy-Item "$desktopTarget/release/agent-cli-hub.exe" -Destination "$base/payload"
 & ./scripts/sign-desktop.ps1 "$base/payload/agent-cli-hub.exe"
 & ./scripts/check-launcher.ps1 "$base/payload"
 Run-Checked node scripts/check-hub-package.cjs $base.FullName
@@ -121,6 +126,14 @@ Write-Output $installer
 } finally {
     $env:CARGO_INCREMENTAL = $oldIncremental
     $env:TEMP, $env:TMP, $env:CARGO_ENCODED_RUSTFLAGS = $oldTemp, $oldTmp, $oldFlags
+    if ($scratch -and (Test-Path -LiteralPath $scratch)) {
+        $sItem = Get-Item -LiteralPath $scratch -Force
+        if ($sItem.FullName -ne $scratch -or $sItem.Name -ne ('scratch-' + $id) -or
+            ($sItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Build scratch path changed. Manual review required.'
+        }
+        Remove-Item -LiteralPath $sItem.FullName -Recurse -Force -ErrorAction Continue
+    }
     if (Test-Path -LiteralPath $stage) {
         $item = Get-Item -LiteralPath $stage -Force
         if ($item.FullName -ne $stage -or $item.Parent.FullName -ne $dist -or

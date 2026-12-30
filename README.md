@@ -6,7 +6,7 @@
 
 ## dev_rust architecture
 
-This branch is in development. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1`, and desktop development launches now run the native Rust binaries (`ccd`, `hub-server`, `ptyhost`). Some legacy sections below still describe Node commands. Full release installer build and validation (`scripts/package-desktop.ps1`) are still pending.
+This branch is in development. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1`, and desktop development launches now run the native Rust binaries (`ccd`, `hub-server`, `ptyhost`). `scripts/package-desktop.ps1` builds and verifies `dist/Agent-CLI-Hub-Setup.exe` (unsigned test build unless `HUB_SIGN_CERT` and `HUB_TIMESTAMP_URL` are configured). Some legacy sections below still describe Node commands.
 
 - **Rust** runs the server (`hub-server`), terminal host (`ptyhost`) and CLI (`ccd`).
 - **Browser JavaScript** handles chat, terminal rendering, Office editing and mobile UI. Node is used for builds and checks. Packaging includes allowlisted UI files, seven third-party browser assets and Office bundles.
@@ -174,7 +174,8 @@ Switch anytime with the bottom-left 🌐 button (or `"lang"` in `hub/config.json
 
 ## Requirements
 - Windows 10 / 11
-- [Node.js](https://nodejs.org) 20 or newer
+- Rust toolchain (when building from source)
+- [Node.js](https://nodejs.org) 20 or newer (for browser asset bundling and verification scripts)
 - At least one agent CLI: [Claude Code](https://docs.claude.com/claude-code), [Codex CLI](https://github.com/openai/codex), Antigravity CLI (`agy`), or Cursor `cursor-agent`
 - Optional: Python 3 (external console capture), [Tailscale](https://tailscale.com) (mobile/remote access), NVIDIA GPU (`nvidia-smi` for GPU queue)
 
@@ -187,16 +188,14 @@ cd agent-cli-hub
 start.bat
 ```
 
-**Option 2: Direct Node.js install & commands**
-```powershell
-cd hub
-npm install
-npm start
-```
-To run the automated test suite:
+**Option 2: Run verification checks & build installer**
 ```powershell
 cd hub
 npm test
+```
+To build and verify the Windows installer (`dist/Agent-CLI-Hub-Setup.exe`):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1
 ```
 
 From `hub`, run `npm run check:sources` to check the syntax of tracked and new product sources. This requires Git, Node.js, Python 3 and PowerShell. With Playwright Chromium installed, run `node tests/product-assets-browser.cjs` to check stylesheets and scripts and styles embedded in HTML. Run `npm run test:apps` for AI Relay and Muse Dots with Chrome and both apps' locked dependencies installed.
@@ -238,14 +237,16 @@ The Hub encrypts display names, status information and routing IDs before sendin
 
 ## Repository Layout
 ```text
-hub/               server, CLI (ccd.js), web UI, Project & Floorplan engines, GPU queue, search index, i18n, tests
-ai-usage/          AI usage & quota server (port 4777)
-operator/          operator session instructions & ENVIRONMENT.md
-research-harness/  autonomous research hooks, templates, tools
-skills/            agent-cli-hub skill + research/review skills
-guidance/          CLI prompt blocks installed into ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md
-.claude/           impeccable web design critique, audit & anti-pattern detection skills
-tray.ps1           Windows system tray monitor (Hub Core status icon)
+scripts/native-core/ Rust server (hub-server), PTY host (ptyhost), CLI (ccd), usage server, research binaries
+desktop/             Tauri Windows desktop launcher and tray integration
+hub/                 web UI, browser assets, plugins, i18n, office bundles, legacy reference tests
+ai-usage/            AI usage dashboard web assets (served by ai-usage.exe on port 4777)
+operator/            operator session instructions & ENVIRONMENT.md
+research-harness/    autonomous research hooks, templates, tools
+skills/              agent-cli-hub skill + research/review skills
+guidance/            CLI prompt blocks installed into ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md
+.claude/             impeccable web design critique, audit & anti-pattern detection skills
+tray.ps1             Windows system tray monitor (Hub Core status icon)
 ```
 
 ## License

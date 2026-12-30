@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),path=require('node:path'),fs=require(
 const {once}=require('node:events'),{spawn}=require('node:child_process');
 
 module.exports=async({host,cwd})=>{
-  const root=path.resolve(process.env.HUB_STAGED_CHECK?'desktop/target/release':'dist/dev-window-target/debug');
+  const root=path.resolve(process.env.HUB_STAGED_CHECK?path.join(process.env.HUB_DESKTOP_TARGET||'desktop/target','release'):'dist/dev-window-target/debug');
   const builds=[];
   for(const name of ['deps','build/agent-cli-hub']){
     const folder=path.join(root,name);

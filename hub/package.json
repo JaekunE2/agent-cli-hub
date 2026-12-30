@@ -14,7 +14,7 @@
     "check:sources": "node ../scripts/check-sources.js",
     "test:apps": "node --require ../scripts/test-tools.cjs --test --test-concurrency=1 \"../apps/**/*.test.mjs\"",
     "test:place": "node --require ../scripts/test-tools.cjs --test ../apps/place-review/tests/place-review.test.js",
-    "test": "node --require ../scripts/test-tools.cjs --test --test-concurrency=2 tests/*.test.js",
+    "test": "cd .. && node scripts/native-cutover.cjs && node scripts/package-inputs.cjs && node scripts/check-service-retirement.cjs && node --test scripts/check-rust-entrypoints.test.cjs scripts/browser-vendor.test.cjs scripts/check-native-payload.test.cjs scripts/check-native-delivery.test.cjs",
     "test:restart": "node tests/side-hub-restart.cjs"
   },
   "engines": {

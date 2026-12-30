@@ -34,8 +34,8 @@ module.exports=async({api,dir})=>{
   a.equal((await api(url+'&history='+id)).versions.length,0);
   const g=JSON.parse(fs.readFileSync(path.join(dir,'session-groups.json'))).groups[0];
   a.ok(g.wikiRef&&!g.note&&!g.wiki);
-  const doc=require('../hub/wiki-storage').expand(dir,g);
+  const doc=JSON.parse(fs.readFileSync(path.join(dir,'data/group-wiki',g.wikiRef+'.json'),'utf8'));
   a.equal(doc.wiki[0].body,create.body);
   a.equal(doc.note,'[[시작]]');
-  console.log('PASS wiki conflict, search, backlinks, nesting, restore, history and JS compatibility');
+  console.log('PASS wiki conflict, search, backlinks, nesting, restore, history and storage');
 };

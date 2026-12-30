@@ -17,10 +17,12 @@ impl<'a> Index<'a>{
     fn init(dir:&'a str,file:PathBuf,lock:PathBuf)->Result<Self>{
         let mut handle=fs::OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|_|BUSY)?;
         let index=Self{dir,file,lock,remove:true};
+        let mtime=fs::symlink_metadata(&index.file).ok().and_then(|m|m.modified().ok());
         let original=files::read(&index.file,128<<20).map_err(|_|DENIED)?;
         if let Some(data)=original{
             handle.write_all(&data).map_err(|_|FAILED)?;
             handle.sync_all().map_err(|_|FAILED)?;
+            if let Some(t)=mtime{let _=handle.set_modified(t);}
             drop(handle);
         }else{
             drop(handle);

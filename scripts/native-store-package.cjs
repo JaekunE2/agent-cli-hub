@@ -24,8 +24,8 @@ module.exports=async({h,dir,key,call})=>{
   const first=await post();
   a.match(first.readme,/store preview/);
   a.equal(first.whatsNew.title,'New');
-  const original=await require('../hub/app-store-local').localPackage({local:folder});
-  a.equal(first.digest,original.digest);
+  a.match(first.digest,/^sha256:[0-9a-f]{64}$/);
+  a.equal((await post()).digest,first.digest);
   put('README.md','changed');
   await post({digest:first.digest},409);
   const {digest}=await post();

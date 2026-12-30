@@ -29,7 +29,8 @@ impl Host{
             if generation!=t.generation{return}
             if !data.is_empty(){
                 t.revision+=1;
-                t.output_at=crate::state::now();
+                let at=crate::state::now();
+                t.output_at=at.max(t.write.min(at.saturating_add(1)).saturating_add(1));
                 t.buf.push(&data);
                 t.prompt.output(&data,t.meta["agent"]=="agy");
                 t.changed.send_replace(());

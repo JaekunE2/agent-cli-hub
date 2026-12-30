@@ -6,7 +6,7 @@
 
 ## dev_rust 실행 구조
 
-이 브랜치는 개발 중입니다. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1` 및 데스크톱 개발 실행은 이제 Rust 네이티브 바이너리(`ccd`, `hub-server`, `ptyhost`)를 사용합니다. 아래 일부 기존 섹션에는 Node 기반 안내가 남아 있으며, 전체 릴리스 설치본 빌드 및 검증(`scripts/package-desktop.ps1`)은 아직 남아 있습니다.
+이 브랜치는 개발 중입니다. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`, `setup.ps1` 및 데스크톱 개발 실행은 이제 Rust 네이티브 바이너리(`ccd`, `hub-server`, `ptyhost`)를 사용합니다. `scripts/package-desktop.ps1`로 `dist/Agent-CLI-Hub-Setup.exe` 빌드 및 배포 무결성 검증이 통과했습니다(`HUB_SIGN_CERT`·`HUB_TIMESTAMP_URL` 미설정 시 미서명 테스트 빌드). 아래 일부 기존 섹션에는 Node 기반 안내가 남아 있습니다.
 
 - **Rust**가 서버(`hub-server`), 터미널 프로세스(`ptyhost`), CLI(`ccd`)를 담당합니다.
 - **브라우저 JS**가 채팅, 터미널 표시, 오피스 편집, 모바일 UI를 담당합니다. Node는 빌드·검사에 사용합니다. 패키지에는 허용 목록의 UI 파일, 터미널 등 외부 라이브러리 7개와 오피스 번들을 넣습니다.
@@ -173,7 +173,8 @@ ccd restart                              # 허브 서버 안전 재시작 (터�
 
 ## 필요한 것
 - Windows 10 / 11
-- [Node.js](https://nodejs.org) 20 이상
+- Rust 툴체인 (소스 빌드 시 필요)
+- [Node.js](https://nodejs.org) 20 이상 (브라우저 자산 번들링 및 검증 스크립트 실행용)
 - 에이전트 CLI 하나 이상: [Claude Code](https://docs.claude.com/claude-code), [Codex CLI](https://github.com/openai/codex), Antigravity CLI(`agy`), Cursor `cursor-agent`
 - 선택 사항: Python 3(외부 콘솔 창 제어), [Tailscale](https://tailscale.com)(휴대폰/원격 접속), NVIDIA GPU(`nvidia-smi`)
 
@@ -186,16 +187,14 @@ cd agent-cli-hub
 start.bat
 ```
 
-**방법 2: Node.js 직접 설치·실행 및 테스트**
-```powershell
-cd hub
-npm install
-npm start
-```
-자동화 단위 테스트 실행:
+**방법 2: 검증 및 설치본 빌드**
 ```powershell
 cd hub
 npm test
+```
+Windows 설치본(`dist/Agent-CLI-Hub-Setup.exe`) 빌드 및 검증:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-desktop.ps1
 ```
 
 같은 `hub` 폴더에서 `npm run check:sources`로 Git이 관리하는 제품 소스와 새 파일의 구문을 검사합니다. Git, Node.js, Python 3, PowerShell이 필요합니다. Playwright용 Chromium이 설치된 환경에서 `node tests/product-assets-browser.cjs`를 실행하면 CSS와 HTML 안의 스크립트·스타일도 검사합니다. `npm run test:apps`는 AI Relay와 Muse Dots의 테스트를 실행합니다. 두 앱의 잠금 파일에 맞는 의존성과 Chrome이 필요합니다.
@@ -238,14 +237,16 @@ Hub는 표시할 이름과 상태, 이동용 식별자를 암호화해 브라우
 
 ## 폴더 구성
 ```text
-hub/               서버, CLI(ccd.js), 웹 UI, Project·Floorplan 엔진, GPU 대기열, 검색 색인, 다국어, 테스트
-ai-usage/          AI 사용량 · 쿼터 대시보드 서버 (4777)
-operator/          관제 세션 운영 매뉴얼과 ENVIRONMENT.md
-research-harness/  자율 연구 훅, 프로젝트 템플릿, 도구
-skills/            agent-cli-hub 스킬 + 연구/리뷰 스킬
-guidance/          ~/.claude/CLAUDE.md 및 ~/.codex/AGENTS.md에 추가되는 안내 블록
-.claude/           impeccable 웹 디자인 리뷰 · 안티패턴 진단 스킬
-tray.ps1           Windows 시스템 트레이 모니터 (Hub Core 상태 아이콘)
+scripts/native-core/ Rust 서버(hub-server), PTY 호스트(ptyhost), CLI(ccd), 사용량 서버, 연구 바이너리
+desktop/             Tauri Windows 데스크톱 런처 및 트레이 연동
+hub/                 웹 UI, 브라우저 자산, 플러그인, 다국어, 오피스 번들, 구 JS 참조 테스트
+ai-usage/            AI 사용량 대시보드 웹 자산 (ai-usage.exe, 4777)
+operator/            관제 세션 운영 매뉴얼과 ENVIRONMENT.md
+research-harness/    자율 연구 훅, 프로젝트 템플릿, 도구
+skills/              agent-cli-hub 스킬 + 연구/리뷰 스킬
+guidance/            ~/.claude/CLAUDE.md 및 ~/.codex/AGENTS.md에 추가되는 안내 블록
+.claude/             impeccable 웹 디자인 리뷰 · 안티패턴 진단 스킬
+tray.ps1             Windows 시스템 트레이 모니터 (Hub Core 상태 아이콘)
 ```
 
 ## 라이선스

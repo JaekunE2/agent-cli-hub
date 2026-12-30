@@ -1,7 +1,9 @@
 'use strict';
 const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {spawnSync}=require('node:child_process');
-const {pdf:{PDFDocument},zip}=require('../hub/office/artifact-deps');
+const deps=path.resolve(__dirname,'../hub/node_modules/.office-editors/node_modules');
+const PDFDocument=require(path.join(deps,'pdf-lib')).PDFDocument;
+const zip=require(path.join(deps,'fflate'));
 const exe=path.join(require('./native-check-assets.cjs')().bin,'ccd.exe');
 module.exports=async function docs(cwd){
   const src=(name,b)=>fs.writeFileSync(path.join(cwd,name),b,{flag:'wx'});
