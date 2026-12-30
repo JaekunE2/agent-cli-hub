@@ -2984,7 +2984,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       'fx-wob': '홈 통계 카드',
       'fx-smokePlume': '터미널 출력 표시 전환',
       'fx-splash': '표시 옵션·캘린더 연동 메뉴',
-      'toggle': 'SMART · 만화적 표현 · 화면 이동 스위치',
+      'toggle': '진행 보고 · 만화적 표현 · 화면 이동 스위치',
       'button': 'AI 간 호출 · 정책 저장',
       'secondary': '프로젝트 기억 · 용량 새로고침',
       'agent-status': 'AI 응답 상태',

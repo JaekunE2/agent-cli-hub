@@ -824,12 +824,7 @@ function dockTopSegHTML({ openSet, isContentTab = false, hasTerm = true, hasChat
     ${hasChat ? `<button type="button" data-dock-toggle="chat" aria-pressed="${on('chat')}" class="${on('chat') ? 'on' : ''}" aria-label="채팅 창" title="채팅 창 패널 열기/닫기">${ICO.chat}</button>` : ''}
     <button type="button" data-dock-toggle="code" aria-pressed="${on('code')}" class="${on('code') ? 'on' : ''}" aria-label="코드" title="코드 워크스페이스 패널 열기/닫기">${ICO.code || ICO.folder}</button>
     <button type="button" data-dock-toggle="windows" aria-pressed="${on('windows')}" class="${on('windows') ? 'on' : ''}" aria-label="창" title="연결된 창 · 브라우저 미리보기 패널 열기/닫기">${ICO.monitor}<span class="seg-cnt" data-dock-win-cnt></span></button>
-  </div>
-  <div class="seg bar-tab-seg" role="tablist" aria-label="전용 화면 탭">
-    ${showFiles ? `<button type="button" role="tab" aria-selected="${curTab === 'files'}" data-tab="files" class="${curTab === 'files' ? 'on' : ''}" aria-label="산출물" title="이 세션의 산출물 보기 및 지정">${ICO.clip}</button>` : ''}
-    <button type="button" role="tab" aria-selected="${curTab === 'floorplan'}" data-tab="floorplan" class="${curTab === 'floorplan' ? 'on' : ''}" aria-label="코드 구조" title="코드 구조(Floorplan) 및 보안·품질 점검">${ICO.layers}</button>
-  </div>
-  ${hasTerm && hasChat ? `<button type="button" class="ghost btn-sm bar-face-btn" data-face-toggle aria-label="터미널 / 채팅" title="터미널 / 채팅 전환 (Alt+J)">${ICO.swap || ''}</button>` : ''}`;
+  </div>`;
 }
 
 function paintSessionTokens(tokens) {
@@ -859,11 +854,9 @@ function mobileSessionItems(anchor) {
   if (!matchMedia('(max-width:760px)').matches) return [];
   const head = anchor.closest('.session-head');
   const tokens = head.querySelector('[data-session-tokens]:not([hidden])');
-  const share = head.querySelector('[data-session-share]');
   return [
     { heading:head.querySelector('[data-session-title]')?.textContent },
     tokens && { label:'누적 토큰 · ' + tokens.querySelector('b').textContent, onClick:()=>tokens.click() },
-    share && { label:'세션 공유', onClick:()=>share.click() },
     { divider:true }
   ];
 }
@@ -1061,7 +1054,6 @@ function setSessionBar(identity, views, actions, subagents, folders) {
       action('코드 구조', '[data-tab="floorplan"]'),
       action('미리보기', '[data-pv-side="preview"]', $('#view')),
       !$('[data-tab="files"]',bar)?.getClientRects().length && action('산출물', '[data-pv-side="refs"]', $('#view')),
-      action('터미널 / 채팅', '[data-face-toggle]'),
       subagentsButton ? { label: subagentsButton.textContent.trim(), onClick: () => subagentsButton.click() } : null,
       { divider: true },
       ...(compact ? [
@@ -1071,7 +1063,6 @@ function setSessionBar(identity, views, actions, subagents, folders) {
         { divider:true }
       ] : []),
       action('참조 폴더 설정', '[data-workspace-folder]'),
-      $('#btnConMore', bar) ? sessionAccountItem(viewButton, subagents?.sessionId) : null,
     ]);
   };
   if (subagents) {
@@ -1262,7 +1253,6 @@ function viewTranscript() {
   const doRenameSess = () => renameSessionItem({ sessionId: sid, currentTitle: sessionLabel(recentSession(sid) || r, sid, live?.name) });
   $('#bar h2')?.addEventListener('dblclick', doRenameSess);
   $('#bar').onclick = async (e) => {
-    if (e.target.closest('[data-face-toggle]')) { toggleTuiGuiFace?.(); return; }
     if (e.target.closest('#btnBackRecent')) {
       if (state.sel.fromSearch) return select({ kind: 'search', restoreScroll: true });
       state.termsTab = 'recent'; return select({ kind: 'terms' });
@@ -1300,10 +1290,10 @@ function viewTranscript() {
       e.stopPropagation();
       return openMoreMenu(more, [
         ...mobileSessionItems(more),
-        sessionAccountItem(more, sid),
-        { label: '현재 시점에서 분기 만들기', icon: ICO.branch, onClick: () => openBranchDialog({ sid, atIndex: null, agent: r?.agent || 'claude', cwd: cwdPath }) },
+        window.openSessionShareDrawer ? { label: '현재 세션 공유', icon: ICO.share || ICO.external, onClick: () => window.openSessionShareDrawer(`recent:${sid}`) } : null,
+        { label: '이 시점에서 분기', icon: ICO.branch, onClick: () => openBranchDialog({ sid, atIndex: null, agent: r?.agent || 'claude', cwd: cwdPath }) },
         hasCwd && !IS_REMOTE ? {
-          label: '탐색기에서 폴더 열기',
+          label: '폴더 열기',
           icon: ICO.folder,
           onClick: async () => {
             const res = await api('/api/fs/open-dir', { method: 'POST', body: { path: cwdPath } }).catch((er) => ({ error: er.message }));
@@ -1718,7 +1708,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       <label class="chat-me-field chat-me-fast" data-chat-fast-wrap hidden><input type="checkbox" data-chat-fast aria-label="Codex Fast 모드"><span>Fast</span></label>
       <span data-local-choice-status role="status" hidden></span>
       <div class="chat-settings-actions">
-        <button type="button" class="btn-sm ghost" data-chat-cancel>취소</button>
         <button type="button" class="btn-sm primary" data-chat-apply hidden>변경 적용</button>
       </div>
     </div>
@@ -1985,7 +1974,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const sendNote = $('[data-chat-send-note]', barHost);
   const settingsBtn = $('[data-chat-settings]', barHost);
   const settingsBar = $('[data-chat-me]', barHost);
-  const cancelSettings = $('[data-chat-cancel]', settingsBar);
   let earlierSettings, candidateRead, candidateTask, accountWait, accountNotice;
   let candidateFailed = false;
   const hideSettings = () => {
@@ -1993,9 +1981,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     settingsBtn.setAttribute('aria-expanded', 'false');
     (settingsBtn.getClientRects().length ? settingsBtn : $('[data-chat-tools]', barHost)).focus({preventScroll:true});
   };
-  cancelSettings.onclick = () => {
+  const revertAndCloseSettings = () => {
     const prior = earlierSettings;
-    if (!prior || applyBtn.disabled) return;
+    if (!prior || applyBtn.disabled) return hideSettings();
     accountWait = null;
     accSel.value = prior.accountId;
     userEditedSettings = prior.edited;
@@ -2008,7 +1996,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     e.stopPropagation();
-    cancelSettings.click();
+    revertAndCloseSettings();
   });
   const rememberSettings = () => {
     earlierSettings = {...getConfig(),accountId:accSel.value,edited:userEditedSettings};
@@ -2017,7 +2005,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       [accSel.selectedOptions[0]?.textContent,model || '기본 모델',effort].filter(Boolean).join(' · ');
   };
   settingsBtn.onclick = () => {
-    if (!settingsBar.hidden) return cancelSettings.click();
+    if (!settingsBar.hidden) return revertAndCloseSettings();
     if (candidateFailed && !candidateTask) candidateTask = loadCandidates();
     rememberSettings();
     settingsBar.hidden = false;

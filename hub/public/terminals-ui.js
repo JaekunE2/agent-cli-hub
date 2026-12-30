@@ -587,7 +587,6 @@ function viewConsole() {
   let dock = null;
   $('#bar').onclick = (e) => {
     if (e.target.closest('[data-back-results]')) return select({ kind:'search', restoreScroll:true });
-    if (e.target.closest('[data-face-toggle]')) { toggleTuiGuiFace?.(); return; }
     const dt = e.target.closest('[data-dock-toggle]');
     if (dt) {
       const p = dt.dataset.dockToggle;
@@ -1754,15 +1753,11 @@ function viewTerm() {
   const back = state.sel.project || pj
     ? `<button id="btnBackProject" class="ghost btn-sm session-back" aria-label="${projectName}" data-proj-id="${esc(state.sel.project || pj.id)}">${ICO.chevLeft}<span>${projectName}</span></button>`
     : '';
-  const shortAccount = t?.account?.label ? t.account.label.replace(/\s*\([^)]*@[^)]*\)/g, '').replace(/@.*/, '').trim() : '';
   const modelInfo = [t?.model, t?.effort].filter(Boolean).join(' · ');
-  const runtimeLabel = shortAccount || modelInfo;
-  const runtimeTitle = [t?.account?.label, modelInfo].filter(Boolean).join(' · ');
   setSessionBar(`${back}<h2 title="더블클릭하여 명칭 변경" style="cursor:pointer">${ag ? agentIcon(ag) : ''}<span data-session-title title="${title}">${title}</span></h2>
-    <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
-    <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
+    <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>${modelInfo ? `<span class="badge session-runtime" title="${esc(modelInfo)}">${esc(modelInfo)}</span>` : ''}`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
-    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${(t?.remoteRun?.tmuxSession || t?.remoteReattach) && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button type="button" class="ghost btn-sm" data-session-share title="세션 공유 (스냅샷 · Secret Gist · E2EE 릴레이)">공유</button><button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${(t?.remoteRun?.tmuxSession || t?.remoteReattach) && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
   paintActiveTermStatus();
 
@@ -1773,10 +1768,6 @@ function viewTerm() {
   };
   $('#bar h2')?.addEventListener('dblclick', doRenameTerm);
   $('#bar').onclick = async (e) => {
-    if (e.target.closest('[data-session-share]')) {
-      window.openSessionShareDrawer?.(`term:${id}`);
-      return;
-    }
     const remote = e.target.closest('#btnRemoteReattach');
     if (remote) {
       remote.disabled = true;
@@ -1835,20 +1826,16 @@ function viewTerm() {
     }
     const tb = e.target.closest('[data-tab]');
     if (tb) return select(state.sel, tb.dataset.tab, true);
-    if (e.target.closest('[data-face-toggle]')) {
-      if (typeof toggleTuiGuiFace === 'function') return toggleTuiGuiFace();
-      return;
-    }
     const more = e.target.closest('#btnTermMore');
     if (more) {
       e.stopPropagation();
       return openMoreMenu(more, [
         ...mobileSessionItems(more),
         t?.cwd ? {heading:t.cwd} : null,
-        sessionAccountItem(more, sid, String(id)),
+        window.openSessionShareDrawer ? { label: '현재 세션 공유', icon: ICO.share || ICO.external, onClick: () => window.openSessionShareDrawer(`term:${id}`) } : null,
         t?.cwd ? (!IS_REMOTE
           ? {
-              label: '탐색기에서 폴더 열기',
+              label: '폴더 열기',
               icon: ICO.folder,
               onClick: async () => {
                 const r = await api('/api/fs/open-dir', { method: 'POST', body: { path: t.cwd } }).catch((er) => ({ error: er.message }));
@@ -1858,7 +1845,7 @@ function viewTerm() {
             }
           : { label: '작업 폴더 복사', icon: ICO.folder, onClick: () => copyText(t.cwd) }) : null,
         t?.cwd ? {
-          label: '새 명령창 열기 · cmd',
+          label: '명령창 열기 (cmd)',
           icon: ICO.terminal,
           onClick: async () => {
             const nt = await api('/api/term/new', { method: 'POST', body: { kind: 'cmd', cwd: t.cwd } }).catch((er) => ({ error: er.message }));
