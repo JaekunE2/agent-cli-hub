@@ -982,7 +982,7 @@ function mountChatQueue(root, chatHost) {
     if (note.hidden !== !message) note.hidden = !message;
     const rows = items.map((item, index) => {
       const blocked = ['not-sent', 'uncertain'].includes(item.state);
-      const sendNow = !item.otherSession && live && !item.afterOnly && ['queued', 'not-sent'].includes(item.state);
+      const sendNow = !item.linkedTerm && !item.otherSession && live && !item.afterOnly && ['queued', 'not-sent'].includes(item.state);
       const move=(by,key,label)=>item.editable && items[index+by]?.editable
         ? '<button type="button" class="ghost btn-sm" data-queue-action="'+key+'">'+label+'</button>' : '';
       const time = item.at ? new Date(item.at).toLocaleTimeString() : '';
@@ -992,6 +992,7 @@ function mountChatQueue(root, chatHost) {
           ${item.state !== 'submitting' ? '<button type="button" class="ghost btn-sm" data-queue-action="skip">제거</button>' : ''}
         </div>
         <div class="chat-queue-text">${item.otherSession ? '다른 대화의 메시지입니다. 원래 대화에서 확인하세요.' : esc(item.text)}</div>
+        ${item.linkedTerm ? '<button type="button" class="btn-sm" data-queue-action="send-linked">실행 창으로 보내기 · t:'+esc(String(item.linkedTerm.id))+'</button>' : ''}
         ${item.blockedBy ? `<p class="ums">${esc(item.blockedBy)}</p>` : ''}
         ${item.editable ? `<div class="chat-queue-actions"><button type="button" class="ghost btn-sm" data-queue-action="edit">수정</button>
           ${move(-1,'up','위로')}${move(1,'down','아래로')}</div>` : ''}
@@ -1003,6 +1004,7 @@ function mountChatQueue(root, chatHost) {
           ${live && (item.state === 'uncertain'||item.afterOnly && item.state==='not-sent') ? '<button type="button" class="btn-sm" data-queue-action="retry">다시 전송</button>' : ''}
           ${index === 0 && item.canRecover ? '<button type="button" class="btn-sm primary" data-queue-action="recover">새 세션에서 이어서 전송</button>' : ''}
           ${item.state === 'uncertain' ? '<button type="button" class="btn-sm" data-queue-action="confirm">받은 것으로 표시</button>' : ''}
+          ${item.canAcknowledge ? '<button type="button" class="btn-sm" data-queue-action="confirm">이미 처리함</button>' : ''}
         </div>` : ''}
       </li>`;
     });
@@ -1076,10 +1078,20 @@ function mountChatQueue(root, chatHost) {
         if (changed || delivered || removed.size) paintChatPending(chatHost);
         if (delivered || removed.size) chatHost._triggerPoll?.();
         render(response);
+        const term = state.terms.find(t=>String(t.id)===currentTerm && t.startedAt===startedAt);
+        if (action && term?.queuedChatId===row.dataset.queueId && term.queuedChatState===row.dataset.state &&
+            (!sessionId || !term.sessionId || term.sessionId===sessionId)) {
+          term.queuedChatId=response.items[0]?.id;
+          term.queuedChatState=response.items[0]?.state || '';
+          term.queuedChatCount=response.items.length;
+          renderSide(false);
+        }
         if (action && !panel.hidden) window.hubStyleFx?.reveal?.(list,'[data-queue-id]');
       }
       if (action) {
         void refreshOverview();
+        if(action==='send-linked' && response.receipt?.id===row.dataset.queueId &&
+           response.receipt.state==='confirmed')toast('실행 터미널에 전달했습니다.');
         if (action === 'edit') return true;
         if (response.recoveredTerm && current()) {
           openResumedTerm(response.recoveredTerm, { kind: 'codex' }, 'chat');
@@ -1198,6 +1210,11 @@ function mountChatQueue(root, chatHost) {
     const target=snapshot[index];
     if(!target || target.state!==row.dataset.state) return toast('대기 메시지 상태가 변경됐습니다. 다시 확인하세요.');
     const edit={revision:target.revision,startedAt:target.startedAt};
+    if(action==='send-linked'){
+      const peer=target.linkedTerm;
+      if(!peer || !await confirmHubMessage('같은 대화의 실행 터미널에서 이 메시지를 보낼까요? t:'+peer.id))return;
+      edit.linkedTerm=peer;
+    }
     if (action === 'edit') return editPending(target);
     if(action==='up'||action==='down'){
       const neighbor=snapshot[index+(action==='up'?-1:1)];
@@ -1213,6 +1230,9 @@ function mountChatQueue(root, chatHost) {
     if (action === 'inspect') return select({ kind: 'term', id: String(termId) }, IS_MOBILE ? 'screen' : 'split');
     if (action === 'retry' && row.dataset.state === 'uncertain'
       && !await confirmHubMessage('CLI가 이미 받았을 수 있습니다. 대화를 확인한 뒤 다시 전송할까요?')) return;
+    if (action === 'confirm' && target.canAcknowledge && !await confirmHubMessage(
+      '이 메시지는 다시 보내지 않고 대기열과 알림에서 제외합니다.' +
+      (index === 0 && snapshot.length > 1 ? ' 다음 메시지가 이어서 전송됩니다.' : '') + ' 처리할까요?')) return;
     if (action === 'skip') {
       const prompt = target.otherSession ? '다른 대화의 메시지를 이 터미널의 대기열에서 제외할까요?'
         : row === list.firstElementChild && list.children.length > 1

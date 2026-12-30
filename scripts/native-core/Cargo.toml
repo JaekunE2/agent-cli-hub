@@ -1,0 +1,63 @@
+[package]
+name = "hub_core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+scrypt = { version = "0.11", default-features = false }
+csv = "1.4"
+lopdf = { version = "0.48", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg","png"] }
+oxc_allocator = "0.165.1"
+oxc_parser = { version = "0.165.1", default-features = false }
+oxc_span = "0.165.1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+jiff = { version = "0.2.46", default-features = false, features = ["std","tzdb-bundle-always","tz-system"] }
+vt100 = "0.18.1"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake","native-tls","connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+reqwest = { version = "0.13", default-features = false, features = ["json","native-tls","query","socks"] }
+roxmltree = "0.21"
+qrcodegen = "1.8"
+serde_bibtex = "0.7"
+tempfile = "3"
+toml = { version = "1.2", default-features = false, features = ["parse","serde","std"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+getrandom = "0.3"
+base64 = "0.22"
+percent-encoding = "2"
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"] }
+subtle = "2.6"
+portable-pty = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order","float_roundtrip","raw_value"] }
+chrono = {version = "0.4", default-features = false, features = ["std","now"]}
+sha1 = "0.10"
+sha2 = "0.11"
+p256 = {version = "0.13", default-features = false, features = ["ecdsa", "ecdh", "std"]}
+aes-gcm = "0.10"
+hkdf = "0.13"
+hmac = "0.13"
+napi = { version = "3", default-features = false, features = ["napi6","tokio_rt"] }
+napi-derive = "3"
+
+[target.'cfg(windows)'.dependencies]
+png = "0.18.1"
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+windows-sys = {version="0.61",features=["Win32_Security_Cryptography","Win32_Storage_FileSystem","Win32_Storage_Xps","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_System_Pipes","Win32_System_Diagnostics_ToolHelp","Win32_System_Threading","Win32_System_ProcessStatus","Win32_System_SystemInformation","Win32_System_Registry","Win32_NetworkManagement_Ndis","Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock"]}
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+strip = "symbols"
+lto = true
+codegen-units = 1

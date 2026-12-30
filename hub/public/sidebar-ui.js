@@ -792,7 +792,7 @@ function attentionItems() {
     if (!reason) continue;
     const waited=!hasQueueIssue && term.attentionSince && Math.floor((Date.now()-term.attentionSince)/60000);
     const duration=waited>=60?Math.floor(waited/60)+'시간 '+waited%60+'분':waited+'분';
-    replies.push({ quickApprovalId:term.quickApprovalId, key: `term:${term.id}`, title: termLabel(term), reason:waited>0?reason+' · '+duration+' 대기':reason, tab: hasQueueIssue ? 'chat' : 'screen' });
+    replies.push({ queueTerm:hasQueueIssue ? term.id : undefined, quickApprovalId:term.quickApprovalId, key: `term:${term.id}`, title: termLabel(term), reason:waited>0?reason+' · '+duration+' 대기':reason, tab: hasQueueIssue ? 'chat' : 'screen' });
   }
   for (const [key, record] of typeof chatSendRecovery === 'undefined' ? [] : chatSendRecovery) {
     if (!record.error || key === 'console:null') continue;
@@ -948,7 +948,8 @@ function syncAttentionShortcut(replies, reviews) {
   }
 }
 
-function openAttentionItem({ key, tab, target }) {
+function openAttentionItem({ key, tab, target, queueTerm }) {
+  if (queueTerm != null) return openChatQueue(String(queueTerm));
   if (target) {
     const item = JSON.parse(target);
     window.acknowledgeAttention(item);
@@ -1042,14 +1043,14 @@ function openStaleCleanup() {
     ${g.items.map(entry => {
       const term = entry.kind === 'term';
       const name = term ? termLabel(entry.item) : sessionLabel(entry.item);
-      const action = !allowed(entry) ? '보호됨' : !term ? '보관' : entry.item.exited == null ? '종료' : '목록 정리';
+      const action = !allowed(entry) ? '보호됨' : !term ? '보관' : entry.item.exited == null ? (entry.item.agent==='codex'&&entry.item.sessionId?'절전':'종료') : '목록 정리';
       return `<label class="row" style="min-height:40px;overflow-wrap:anywhere">
         <input type="checkbox" data-row="${rows.push(entry)-1}" ${allowed(entry) ? '' : 'disabled'}>
         <span>${esc(name)} · ${esc(key(entry))} · ${action}</span></label>`;
     }).join('')}</section>`).join('');
   let running = false;
   const d = openDrawer({title:'장기 미사용 세션', focus:true, beforeClose: () => !running,
-    bodyHTML: '<p>유휴 터미널을 종료하고 저장된 대화는 보관합니다. 보관된 대화에서 복원할 수 있습니다.</p><label class="row"><input type="checkbox" data-all>전체 선택</label>' + body,
+    bodyHTML: '<p>재개 가능한 Codex 터미널은 절전하고 다른 유휴 터미널은 종료합니다. 저장된 대화는 보관합니다. 보관된 대화에서 복원할 수 있습니다.</p><label class="row"><input type="checkbox" data-all>전체 선택</label>' + body,
     footerHTML:'<button data-drw-close>취소</button><button class="danger" data-run disabled>선택 종료·보관</button>'});
   const run = $('[data-run]', d);
   const boxes = root => [...root.querySelectorAll('[data-row]:enabled')];
@@ -1077,20 +1078,25 @@ function openStaleCleanup() {
     running = true;
     d.querySelectorAll('button,input').forEach(b => b.disabled = true);
     let done = 0, skipped = 0, failed = 0, closedOnly = 0;
+    const reasons=[];
     for (const entry of chosen) {
       run.textContent = `처리 중 ${done+skipped+failed+closedOnly+1}/${chosen.length}`;
       const current = staleGroups.flatMap(g => g.items).find(x => key(x) === key(entry));
       const t = entry.item;
+      const skip=reason=>{skipped++;reasons.push([entry.kind==='term'?'t:'+t.id:t.title||'대화',reason])};
       if (!current || !allowed(current) || current.item.startedAt !== t.startedAt || current.item.exited !== t.exited) {
-        skipped++;
+        skip('목록 또는 작업 상태 변경');
         continue;
       }
       let cleaned = false;
       try {
         if (entry.kind === 'term') {
-          const r = await api('/api/term/cleanup', {method:'POST', body:{id:t.id, startedAt:t.startedAt, cleanup:t.exited == null ? 'dormant' : 'exited'}});
-          if (r.skipped) { skipped++; continue; }
+          const sleep=t.exited==null&&t.agent==='codex'&&t.sessionId;
+          if(sleep&&!canOfferHibernation(t)){skip(sleepUnavailable(t));continue}
+          const r = await api(sleep?'/api/term/hibernate':'/api/term/cleanup', {method:'POST', body:{id:t.id, startedAt:t.startedAt, cleanup:t.exited == null ? 'dormant' : 'exited'}});
+          if (r.skipped) { skip(r.error); continue; }
           if (!r.ok) { failed++; continue; }
+          if(sleep){done++;continue}
           cleaned = true;
         }
         if (t.sessionId) await api('/api/session/archive', {method:'POST', requireOk:true, body:{action:'archive', id:t.sessionId}});
@@ -1103,6 +1109,7 @@ function openStaleCleanup() {
     running = false;
     d.close();
     await Promise.allSettled([refreshOverview(), refreshRecent(true)]);
+    showCleanupSkipped(reasons);
     toast(`정리 완료 ${done}개 · 건너뜀 ${skipped}개 · 실패 ${failed}개${closedOnly ? ` · 터미널 정리 후 보관 실패 ${closedOnly}개` : ''}`, 5000, failed || closedOnly ? 'danger' : undefined);
   };
 }
@@ -1145,7 +1152,7 @@ async function markCompletedSessionsSeen() {
 }
 
 function sideRenderSig() {
-  const terms = (state.terms || []).map(t => `${t.id}:${t.startedAt || 0}:${t.sessionId || ''}:${t.status}:${interruptedTerm(t)}:${t.stallReason?.label || ''}:${t.queuedChatState || ''}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.quickApprovalId || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}:${t.calledByTermId || ''}:${t.subagents?.running || 0}`).join('|');
+  const terms = (state.terms || []).map(t => `${t.id}:${t.startedAt || 0}:${t.sessionId || ''}:${t.status}:${t.linkedTerm?.id||''}:${interruptedTerm(t)}:${t.stallReason?.label || ''}:${t.queuedChatState || ''}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.quickApprovalId || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}:${t.calledByTermId || ''}`).join('|');
   const rows = list => list?.map(r => [r.sessionId, r.mtime, r.lastUserAt, r.title || r.firstPrompt?.slice(0,140),
     r.agent, r.status, r.cwd, r.accountId, r.projectId, r.branch?.parentSessionId]);
   const rec = JSON.stringify([rows(state.recent), rows(state.recentByAgent?.[state.recentAgent]),
@@ -1527,16 +1534,13 @@ function renderSideRows(side, refreshLists, fillNav) {
         subKindTag,
         st !== 'busy' && lastActivity ? `<span data-session-age>${esc(ago(lastActivity))}</span>` : '',
       ].filter(Boolean).join('');
-      const running = t.exited === null ? t.subagents?.running : 0;
-      const subagents = Number.isSafeInteger(running) && running > 0
-        ? `<button type="button" class="srow-tag busy" data-side-subagents="${esc(t.id)}" aria-haspopup="dialog" aria-label="${esc('실행 중인 서브에이전트 {n}개 보기'.replace('{n}', running))}">서브 ${running} 실행</button>` : '';
       const closeTermBtn = t.operator
         ? ''
         : `<button type="button" class="side-close-term danger ghost icon-btn" data-close-term="${esc(t.id)}" title="${st === 'exited' ? '목록에서 제거' : '세션 종료'}" aria-label="${st === 'exited' ? '목록에서 제거' : '세션 종료'}">${ICO.trash}</button>`;
       return `<div class="srow${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${dragAttrs} title="${esc([termLabel(t), pj?.name, t.cwd, activityTip, brTip].filter(Boolean).join('\n'))}">
         ${leading}${agentIcon(kind, dot)}
-        <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s" data-side-draft="${esc(t.sessionId || termDraftKey(t.id))}">${tags}${subagents ? `<span class="srow-tag busy side-sub-count">서브 ${running}</span>` : ''}</span></button>
-        ${subagents}<span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}${t.operator ? '' : rowMenu}</span>
+        <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s" data-side-draft="${esc(t.sessionId || termDraftKey(t.id))}">${tags}</span></button>
+        <span class="srow-end">${canOfferHibernation(t) ? `<button type="button" class="ghost btn-sm" data-term-hibernate="${esc(t.id)}">절전</button>` : ''}${t.operator ? '' : groupButton}${unread ? '<span class="srow-unread" title="방금 작업 완료"></span>' : ''}${fk ? `<span class="fav${isStar ? ' on' : ''}" data-fav="${esc(fk)}" data-fav-keys="${esc(allFavKeys.join(','))}" role="button" tabindex="0" aria-label="${isStar ? '즐겨찾기 해제' : '즐겨찾기'}">${isStar ? ICO.starFill : ICO.star}</span>` : ''}${closeTermBtn}${t.operator ? '' : rowMenu}</span>
       </div>`;
     }
     if (entry.kind === 'console') {
@@ -2190,6 +2194,11 @@ document.addEventListener('contextmenu', (event) => {
       onClick: () => copyText(term ? `t:${term.id}` : `c:${con.id}`) } : null,
     name ? { label: '세션 명칭 복사', icon: ICO.copy, onClick: () => copyText(name) } : null,
     canOfferHibernation(term) ? { label: '세션 절전…', onClick: () => requestTermHibernation(term) } : null,
+    term?.linkedTerm ? {label:'같은 대화 · 실행 터미널 열기 t:'+term.linkedTerm.id,icon:ICO.terminal,onClick:()=>{
+      const peer=state.terms.find(t=>t.id===term.linkedTerm.id && t.startedAt===term.linkedTerm.startedAt &&
+        t.sessionId===term.sessionId && t.exited===null && t.pid>0);
+      if(peer)select({kind:'term',id:peer.id},'chat');
+    }} : null,
     term?.queuedChatCount ? { label: '메시지 전송 대기열', icon: ICO.list, onClick: () => openChatQueue(term.id) } : null,
   ]);
 });
@@ -2236,13 +2245,11 @@ $('#side')?.addEventListener('click', async (e) => {
     e.stopPropagation();
     const row = actions.closest('.srow');
     const sleep = row.querySelector('[data-term-hibernate]');
-    const sub = row.querySelector('[data-side-subagents]');
     const close = row.querySelector('[data-close-term]');
     const hide = row.querySelector('[data-hide-record]');
     return openMoreMenu(actions, [
       {heading:row.querySelector('.srow-t').textContent},
       completionReadAction(sessionRowInfo(row).term),
-      sub && {label:sub.getAttribute('aria-label'),icon:ICO.layers,onClick:()=>sub.click()},
       sleep && {label:'세션 절전…',onClick:()=>sleep.click()},
       {label:'그룹 지정…',icon:ICO.folder,onClick:()=>openSessionGroupAssignMenu(actions,row.dataset.key)},
       {divider:true},
@@ -2277,41 +2284,6 @@ $('#side')?.addEventListener('click', async (e) => {
       state.terms.some(t => (termStateOf(t) === 'exited' && !t.hibernation) || canOfferDormantCleanup(t)) &&
         {label:'터미널 정리', icon:ICO.trash, onClick:()=>openTerminalCleanup()},
     ]);
-  }
-  const subBtn = e.target.closest('[data-side-subagents]');
-  if (subBtn) {
-    e.stopPropagation();
-    const tid = subBtn.dataset.sideSubagents;
-    const term = state.terms.find(t => String(t.id) === String(tid));
-    if (!term) return;
-    if (typeof window.openSubagentQuickJump === 'function') return window.openSubagentQuickJump(term);
-    try {
-      const query = subagentQuery({termId:tid, sessionId:term.sessionId});
-      const data = await api(`/api/session/subagents?${query}`, {requireOk:true,signal:AbortSignal.timeout(15000)});
-      const items = Array.isArray(data) ? data : data?.subagents || data?.items || [];
-      if (!items.length) return toast('표시할 서브에이전트 활동이 없습니다.');
-      if (items.length === 1) return openSubagentTarget(query,items[0]);
-      const rank = it => it.status === 'running' ? 0 : it.status === 'waiting' ? 1 : 2;
-      items.sort((a,b) => rank(a) - rank(b));
-      const badge = {running:'c', waiting:'warn', done:'ok', stopped:'dormant', failed:'lim'};
-      const drw = openDrawer({
-        title: `서브에이전트 (${items.length}) · ${termLabel(term)}`,
-        width: 460,
-        focus: true,
-        bodyHTML: `<div class="ops-stack">${items.map((it, i) => `<button type="button" class="ops-preset-btn" data-sub-jump="${i}">
-          <strong>${esc(it.name || it.label || it.role || it.id || `서브 #${i + 1}`)} <span class="badge ${badge[it.status] || 'dormant'}">${esc(subagentStatus[it.status] || it.status || '—')}</span></strong>
-          ${it.summary || it.description ? `<span class="ums">${esc(String(it.summary || it.description).slice(0, 140))}</span>` : ''}
-        </button>`).join('')}</div>`,
-      });
-      drw.querySelectorAll('[data-sub-jump]').forEach((b) => {
-        b.onclick = () => {
-          const item = items[Number(b.dataset.subJump)];
-          drw.close();
-          if (item) openSubagentTarget(query, item);
-        };
-      });
-    } catch (err) { toast(err.message || '서브에이전트 목록을 불러오지 못했습니다.', 4000, 'danger'); }
-    return;
   }
   const hibernate = e.target.closest('[data-term-hibernate]');
   if (hibernate) {
@@ -2523,7 +2495,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
   side.addEventListener('pointerdown', (e) => {
     if (sideSortPending) return;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.target.closest('[data-sgrp-note], [data-sgrp-new], [data-side-subagents], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], [data-term-hibernate], [data-side-actions], input, select, textarea')) return;
+    if (e.target.closest('[data-sgrp-note], [data-sgrp-new], [data-sec-fold], [data-fav], [data-side-group], [data-hide-record], [data-close-term], [data-term-hibernate], [data-side-actions], input, select, textarea')) return;
 
     const grpHd = e.target.closest('.sgrp-hd[data-sgrp-drag]');
     if (grpHd) {
@@ -2774,7 +2746,7 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
       const result = await api('/api/term/close', {
         method: 'POST',
         requireOk: true,
-        body: { id: t.id, killChildren, ...(historyId ? { deleteSessionId: historyId } : {}), ...(Array.isArray(killPids) ? { killPids } : {}) },
+        body: { id: t.id, startedAt: t.startedAt, killChildren, ...(historyId ? { deleteSessionId: historyId } : {}), ...(Array.isArray(killPids) ? { killPids } : {}) },
       });
       if (state.sel.kind === 'term' && String(state.sel.id) === tid) select({ kind: 'home' });
       await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
@@ -2798,23 +2770,35 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
   }
 
   if (triggerBtn) triggerBtn.disabled = true;
-  let info = { children: [], groups: [] };
+  let info;
   try {
-    info = await api(`/api/term/children?id=${encodeURIComponent(t.id)}`) || { children: [], groups: [] };
-  } catch {}
-  if (triggerBtn) triggerBtn.disabled = false;
-
-  const groups = Array.isArray(info.groups) ? info.groups : [];
-  if (!groups.length) {
-    if (!await confirmHubMessage(`“${lbl}” 세션을 종료할까요?\n${historyNote}`)) return;
-    return doClose({ killChildren: true });
+    const query = new URLSearchParams({ id: t.id });
+    if (t.startedAt != null) query.set('startedAt', t.startedAt);
+    info = await api('/api/term/children?' + query, { requireOk: true });
+    if (!info?.ok || !Array.isArray(info.groups)) throw new Error('하위 작업 상태를 다시 확인하세요.');
+  } catch (error) {
+    toast(error.message || '하위 작업을 확인할 수 없어 세션을 유지했습니다.', 5000, 'danger');
+    return;
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
   }
-
+  const groups = Array.isArray(info.groups) ? info.groups : [];
   const fmtRam = (b) => {
     const n = Number(b || 0);
     if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
     return `${Math.max(1, Math.round(n / (1024 * 1024)))} MB`;
   };
+  if (info.protected && (info.children?.length || info.childCount || groups.length || info.partial)) {
+    const lines = groups.map(g => `${g.name} · ${g.count}개 · ${fmtRam(g.ramBytes)}`);
+    if (info.partial || !lines.length) lines.push('일부 프로세스 정보를 확인할 수 없습니다.');
+    await confirmHubAction({ title: '실행 중인 작업이 있어 세션을 유지했습니다', target: lbl,
+      detail: lines.join('\n'), action: '닫기', infoOnly: true });
+    return;
+  }
+  if (!groups.length) {
+    if (!await confirmHubMessage(`“${lbl}” 세션을 종료할까요?\n${historyNote}`)) return;
+    return doClose({ killChildren: false });
+  }
   const totalCount = groups.reduce((s, g) => s + Number(g.count || 0), 0);
   const totalBytes = groups.reduce((s, g) => s + Number(g.ramBytes || 0), 0);
 

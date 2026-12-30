@@ -1,0 +1,71 @@
+'use strict';
+if(typeof module!=='undefined'&&module.exports)module.exports={wikiSection,wikiMerge};
+function wikiLink(id){return '[['+id.slice(0,-3)+']]'}
+function wikiSection(page,id,body,raw,ids,tools={wikiEvidence}){
+  if(page&&!page.revision)throw Error('편집할 수 없는 문서입니다. '+id);
+  const [category,file]=id.split('/'),title=file.slice(0,-3);
+  const begin='<!-- hub-wiki:start -->',end='<!-- hub-wiki:end -->';
+  const old=page?.text??('# '+title+'\n');
+  const start=old.indexOf(begin),stop=old.indexOf(end);
+  if((start!==-1||stop!==-1)&&(start<0||stop<start||start!==old.lastIndexOf(begin)||stop!==old.lastIndexOf(end)))throw Error('자동 갱신 영역을 확인하세요. '+id);
+  if(body.includes('<!-- hub-wiki:'))throw Error('AI 응답에 예약된 표시가 포함돼 있습니다.');
+  const previous=start<0?'':old.slice(start,stop);
+  const links=new Set([...(previous.match(/\[\[[^\]\n]+\]\]/g)||[]),wikiLink(raw),...ids.filter(x=>x!==id).map(wikiLink)]);
+  const checked=tools.wikiEvidence(body,links);
+  if(checked.rejected)throw Error('AI가 확인되지 않은 문서를 인용했습니다. 다시 학습하세요.');
+  const block=[begin,checked.text.trim(),'출처: '+[...links].join(' · '),end].join('\n\n');
+  const text=start<0?old+'\n'+block+'\n':old.slice(0,start)+block+old.slice(stop+end.length);
+  if(new TextEncoder().encode(text).length>65536)throw Error('문서 크기 한도를 넘었습니다. '+id);
+  return {title,category,id:page?.id,revision:page?.revision,text};
+}
+async function wikiMerge(ask,page,id,ids,raw,summary,tools={wikiDigest,wikiEvidence}){
+  const before=(page?.text||'').replace(/^<!-- wiki-source:.* -->$/gm,'');
+  const previous=await tools.wikiDigest(ask,before,()=>{},1500);
+  const result=await ask('해당 주제의 최신 지식 본문만 Markdown으로 작성하세요. 사용자 요청은 요구사항으로, 작업 응답은 보고된 결과로 구분하세요. 요청만으로 구현 완료로 간주하지 마세요. 명시적인 정책 변경은 이전 규칙을 대체하고 이전 규칙은 이력으로 구분하세요. 기존의 유효한 주장과 출처를 유지하고 중복은 통합하세요. 충돌은 기존·신규 주장과 각 근거를 대조하고 미확정으로 표시하세요. 연관 항목을 설명하고 확인할 질문을 제안하세요. 제목, 메타데이터, HTML 주석은 제외하세요.',{id,before:previous,raw,summary,related:ids});
+  return wikiSection(page,id,result,raw,ids,tools);
+}
+function sharedReader(box,p,byId,show){
+  const labels=new Map();
+  const key=s=>s.trim().normalize('NFC').toLowerCase().replace(/\.md$/,'');
+  for(const id of p.out){
+    const page=byId.get(id);
+    for(const name of [id,id.split('/').pop(),page.title,...page.meta?.aliases||[]]){
+      const k=key(name);
+      labels.set(k,labels.has(k)&&labels.get(k)!==page?null:page);
+    }
+  }
+  const article=document.createElement('article');
+  article.className='md shared-reading';
+  let code;
+  for(const line of p.text.split('\n')){
+    if(/^<!-- (?:hub-wiki:(start|end)|wiki-source:.*) -->$/.test(line))continue;
+    if(/^\s*(?:```|~~~)/.test(line)){
+      if(code)code=null;
+      else{code=document.createElement('pre');article.append(code)}
+      continue;
+    }
+    if(code){code.append(line+'\n');continue}
+    const heading=line.match(/^(#{1,5})\s+(.+)/);
+    const block=document.createElement(heading?'h'+(heading[1].length+1):'div');
+    const value=heading?.[2]||line;
+    const links=/\[\[([^\]#|]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]|\*\*([^*]+)\*\*|`([^`]+)`/g;
+    let start=0;
+    for(const m of value.matchAll(links)){
+      block.append(value.slice(start,m.index));
+      const target=m[1]&&labels.get(key(m[1]));
+      if(target){
+        const b=document.createElement('button');
+        b.className='ghost';b.textContent=m[2]||m[1];b.onclick=()=>show(target);
+        block.append(b);
+      }else if(m[3]||m[4]){
+        const el=document.createElement(m[3]?'strong':'code');
+        el.textContent=m[3]||m[4];block.append(el);
+      }else block.append(m[0]);
+      start=m.index+m[0].length;
+    }
+    block.append(value.slice(start));
+    if(!value)block.append(document.createElement('br'));
+    article.append(block);
+  }
+  box.append(article);
+}

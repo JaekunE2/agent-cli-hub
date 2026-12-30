@@ -1,0 +1,37 @@
+'use strict';
+const a=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs');
+module.exports=async({scope,id,local,remote,head,git,write,cwd,empty})=>{
+  const b={...scope,from:id,file:'sample.json'};
+  await local('/contract',{...b,from:scope.projectId},403);
+  for(const file of ['../sample.json','.env','credentials.json','api-token.json','example.cjs'])
+    await local('/contract',{...b,file},403);
+  const preview=await local('/contract',b);
+  a.equal(preview.commit,head);
+  const target=path.join(empty.dir,preview.name);
+  a.equal(fs.existsSync(target),false);
+  const apply={...b,...preview,accept:preview.commit};
+  await local('/contract',{...apply,revision:preview.revision+1},409);
+  await local('/contract',{...apply,accept:'old'},409);
+  await local('/contract',{...apply,version:'1.0.0'},409);
+  write('sample.json','{"draft":true}');
+  const result=await remote('/contract',apply);
+  a.equal(result.status,200);
+  const saved=JSON.parse(result.body);
+  a.ok(saved.files.some(f=>f.name===preview.name));
+  a.ok(!saved.files.some(f=>f.path));
+  a.equal(fs.readFileSync(target,'utf8'),'{}\n');
+  a.equal(git('rev-parse','HEAD'),head);
+  await local('/contract',apply);
+  fs.writeFileSync(target,'my content');
+  await local('/contract',apply,409);
+  a.equal(fs.readFileSync(target,'utf8'),'my content');
+  const data=cwd+'/data/projects.json',raw=JSON.parse(fs.readFileSync(data));
+  const p=raw.projects.find(r=>r.id===scope.projectId);
+  const version='1.2.3';
+  p.versions=[{number:version,goal:'v',createdAt:1,baseCommit:head}];p.revision++;
+  fs.writeFileSync(data,JSON.stringify(raw));
+  const note=await local('/refs',{...scope,version,name:'only.md',text:'version'});
+  a.deepEqual(note.files.map(f=>f.name),['only.md']);
+  a.equal(path.resolve(note.dir),path.join(empty.dir,'versions',version));
+  await local('/contract',apply,409);
+};

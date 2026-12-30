@@ -14,10 +14,81 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script>
+  if (window.HUB_RELAY_NATIVE || document.querySelector('meta[name="hub-bundle"]') || new URL(location.href).searchParams.has('hubRetry')) {
+    const launch = new URL(location.href);
+    const retry = launch.searchParams.has('hubRetry');
+    if (retry) {
+      launch.searchParams.delete('hubRetry');
+      history.replaceState(history.state,'',launch.href);
+    }
+    let failed = false;
+    function startupFailed(message) {
+      if (failed || document.querySelector('#view')?.childElementCount) return;
+      failed = true;
+      const next = new URL(location.href);
+      next.search = '?hubRetry=1';
+      next.hash = '';
+      for (const key of ['open','tab','lang']) {
+        const value = launch.searchParams.get(key);
+        if (value && value.length <= 160) next.searchParams.set(key,value);
+      }
+      if (!retry && navigator.onLine) {
+        location.replace(next.href);
+        return;
+      }
+      let box = document.querySelector('.relay-start');
+      if (!box) {
+        box = document.createElement('div');
+        box.className = 'relay-start';
+        const link = document.createElement('a');
+        link.href = next.href;
+        link.textContent = '다시 연결';
+        box.append(' ', link);
+        (document.body || document.documentElement).append(box);
+      }
+      box.setAttribute('role','alert');
+      box.style.display = 'block';
+      box.firstChild.textContent = message + ' 기기 등록은 유지됩니다. ';
+    }
+    function assetFailed(event) {
+      if (event.target?.tagName === 'SCRIPT' && event.target.src) startupFailed('시작 파일을 받지 못했습니다.');
+    }
+    let observer;
+    const timer = setTimeout(() => {
+      observer?.disconnect();
+      startupFailed('허브 응답이 늦어지고 있습니다.');
+    }, 18000);
+    window.addEventListener('DOMContentLoaded', () => {
+      const root = document.getElementById('view');
+      if (!root || failed || root.childElementCount) return clearTimeout(timer);
+      observer = new MutationObserver(() => {
+        if (!root.childElementCount) return;
+        clearTimeout(timer);
+        observer.disconnect();
+      });
+      observer.observe(root, {childList:true});
+    }, {once:true});
+    window.addEventListener('error',assetFailed,true);
+    window.addEventListener('load',()=>window.removeEventListener('error',assetFailed,true),{once:true});
+  }
+  try {
+    const layout = window.HUB_LAYOUT;
+    if (window.__TAURI_INTERNALS__?.invoke && layout && localStorage.getItem('ach.layoutImported') !== String(layout.at)) {
+      for (const [key,value] of Object.entries(layout.values)) localStorage.setItem(key,value);
+      localStorage.setItem('ach.layoutImported',String(layout.at));
+    }
+  } catch {}
   try {
     if (localStorage.getItem('ach-theme') === 'matrix' || localStorage.getItem('ach-style') === 'ascii') {
       document.documentElement.dataset.theme = 'matrix';
       document.querySelector('meta[name="color-scheme"]').content = 'dark';
+    } else if (localStorage.getItem('ach-theme') === 'neural') {
+      document.documentElement.dataset.theme = 'neural';
+      document.querySelector('meta[name="color-scheme"]').content = 'dark';
+      const nm = localStorage.getItem('ach-neural-mode');
+      if (nm === 'both' || nm === 'dendrite' || nm === 'particle') document.documentElement.dataset.neuralMode = nm;
+      const nf = localStorage.getItem('ach-neural-flow');
+      if (nf === 'auto' || nf === 'soft' || nf === 'still' || nf === 'off') document.documentElement.dataset.neuralFlow = nf;
     }
     const font = localStorage.getItem('ach-font');
     if (font === 'system' || font === 'mono') document.documentElement.dataset.font = font;
@@ -93,6 +164,7 @@
 </main>
 <script src="/xterm.js"></script>
 <script src="/addon-fit.js"></script>
+<script src="/addon-unicode11.js"></script>
 <script src="/ui.js"></script>
 <script src="/slash-commands.js"></script>
 <script src="/slash-actions.js"></script>
@@ -142,6 +214,16 @@
 <script src="/chat-work-data.js"></script>
 <script src="/memory-controls.js"></script>
 <script src="/memory-graph.js"></script>
+<script src="/memory-wiki.js"></script>
+<script src="/shared-editor.js"></script>
+<script src="/shared-actions.js"></script>
+<script src="/shared-synthesis.js"></script>
+<script src="/shared-reader.js"></script>
+<script src="/wiki-queue.js"></script>
+<script src="/wiki-import.js"></script>
+<script src="/wiki-proof.js"></script>
+<script src="/wiki-map.js"></script>
+<script src="/shared-library.js"></script>
 <script src="/chat-answer.js"></script>
 <script src="/chat-ui.js"></script>
 <script src="/gemini-chat-settings.js"></script>
@@ -197,6 +279,7 @@
 <script src="/project-terminals.js"></script>
 <script src="/project-run-history-ui.js"></script>
 <script src="/project-reply-ui.js"></script>
+<script src="/project-collab-ui.js"></script>
 <script src="/projects.js"></script>
 <script src="/hub-event-client.js"></script>
 <script src="/app.js"></script>

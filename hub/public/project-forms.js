@@ -299,7 +299,9 @@ function projectForm(p) {
       <option value="">대체 CLI 없음</option>
       ${['claude', 'codex', 'agy'].map((id) => `<option value="${id}" ${p?.mcpFallbackAgent === id ? 'selected' : ''}>${esc(providerName(id))}</option>`).join('')}
     </select></label>
-    <label class="row" style="gap:6px;cursor:pointer;margin-top:4px"><input type="checkbox" name="autoCloseDoneTerms"${p?.autoCloseDoneTerms ? ' checked' : ''}><span>병합·완료된 태스크 터미널 자동 닫기 (메모리 절약)</span></label>` +
+    ${state.projectCapabilities?.autoCloseDoneTerms===false
+      ? '<small class="ums" role="note">프로젝트 전용 터미널은 작업 보호를 위해 자동으로 닫지 않습니다.'+(p?.autoCloseDoneTerms?' 이전 설정은 유지됩니다.':'')+'</small>'
+      : `<label class="row" style="gap:6px;cursor:pointer;margin-top:4px"><input type="checkbox" name="autoCloseDoneTerms"${p?.autoCloseDoneTerms ? ' checked' : ''}><span>병합·완료된 태스크 터미널 자동 닫기 (메모리 절약)</span></label>`}` +
     (execution ? `<label class="row"><input type="checkbox" name="earlyChecks"${!p || p.earlyChecks ? ' checked' : ''}><span>구현 중 준비된 파일부터 검증</span></label>
     <small class="ums">격리된 Git 작업의 [파일명] 항목을 선택한 검토자로 미리 확인합니다. 파일 변경 시 다시 검토해 사용량이 늘 수 있습니다.</small>` : '') +
     `<label class="row"><input type="checkbox" name="nativeChecks"${p?.nativeChecks ? ' checked' : ''}><span>선택한 CLI에 읽기 전용 하위 에이전트 활용 요청</span></label>
@@ -318,7 +320,7 @@ function projectForm(p) {
         account: f.get('account'),
         model: String(f.get('model') || '').trim(),
         effort: String(f.get('effort') || ''),
-        autoCloseDoneTerms: f.get('autoCloseDoneTerms') === 'on',
+        ...(state.projectCapabilities?.autoCloseDoneTerms!==false && {autoCloseDoneTerms:f.has('autoCloseDoneTerms')}),
         ...(state.features?.projectWikiV2 && {useWiki:f.has('useWiki')}),
         planFirst: f.has('planFirst'),
         ...(state.features?.projectAutoModel && {autoModel:f.has('autoModel')}),

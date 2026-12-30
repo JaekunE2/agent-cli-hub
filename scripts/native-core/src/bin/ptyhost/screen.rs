@@ -1,0 +1,34 @@
+use crate::viewer::Viewer;
+use serde_json::{Value,json};
+
+impl Viewer{
+    pub fn output(&mut self,initial:bool)->Option<Vec<Value>>{
+        let mut frames=Vec::new();
+        let state=self.host.state.lock().ok()?;
+        let t=state.terms.get(&self.id)?;
+        if self.generation!=t.generation{return None}
+        if self.hidden&&self.deferred&&t.exited.is_none(){return Some(frames)}
+        if self.size!=(t.cols,t.rows){
+            self.size=(t.cols,t.rows);
+            frames.push(json!({"type":"resize","cols":t.cols,"rows":t.rows,
+                "inputAck":self.ack,"recovered":self.deferred,"relayHeartbeat":initial&&self.lease.is_some()}));
+        }
+        let diff=t.buf.end.saturating_sub(self.offset) as usize;
+        if initial||diff>0{
+            let limit=if self.preview{24576}else{400000};
+            let reset=diff>if self.preview{limit}else{1_000_000};
+            let mut data=t.buf.last(if initial||reset{limit}else{diff});
+            if (initial||reset)&&diff>limit{
+                if let Some(i)=data.find('\n').filter(|&i|i<512){data.drain(..=i);}
+            }
+            if reset&&!initial{data.insert_str(0,"\x1bc")}
+            self.offset=t.buf.end;
+            frames.push(json!({"type":"data","data":data,"replay":self.deferred}));
+        }
+        self.deferred=false;
+        if let Some(code)=t.exited{
+            if !self.exited{frames.push(json!({"type":"exit","code":code}));self.exited=true;}
+        }
+        Some(frames)
+    }
+}

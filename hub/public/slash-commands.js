@@ -35,7 +35,7 @@ const hubSlashAliases = new Map(hubSlashCommands.flatMap(entry =>
 
 const nativeSlashCommands = {
   claude: 'compact clear context cost plan review memory permissions status help',
-  codex: 'compact clear plan review diff status permissions goal',
+  codex: 'compact clear plan review diff status permissions goal fast ultrafast',
   agy: 'plan goal compact browser grill-me teamwork learn boost clear help agents permissions context',
 };
 const nativeDescriptions = {
@@ -51,6 +51,8 @@ const nativeDescriptions = {
   help: ['도움말', 'Help'],
   diff: ['변경 내용 비교', 'View changes'],
   goal: ['작업 목표 설정', 'Set a goal'],
+  fast: ['Fast 속도 전환', 'Toggle Fast mode'],
+  ultrafast: ['Ultrafast 속도 전환', 'Toggle Ultrafast mode'],
   browser: ['브라우저 작업', 'Browser task'],
   'grill-me': ['질문으로 요구사항 구체화', 'Clarify requirements'],
   teamwork: ['협업 요청', 'Team task'],
@@ -62,10 +64,10 @@ function nativeDescription(name) {
   const en = typeof document !== 'undefined' && document.documentElement.lang === 'en';
   return nativeDescriptions[name]?.[en ? 1 : 0] || '';
 }
-const terminalMenuCommands = new Set('memory permissions status help agents diff'.split(' '));
+const terminalMenuCommands = new Set('memory permissions status help agents diff fast ultrafast'.split(' '));
 const composableHubCommands = new Set(['before', 'after']);
 const composableNativeCommands = new Set(['plan', 'goal', 'boost', 'grill-me', 'teamwork', 'browser']);
-const singleOnlyNativeCommands = new Set(['compact', 'clear', 'context', 'cost', 'review', 'memory', 'permissions', 'status', 'help', 'diff', 'agents']);
+const singleOnlyNativeCommands = new Set(['compact', 'clear', 'context', 'cost', 'review', 'memory', 'permissions', 'status', 'help', 'diff', 'agents', 'fast', 'ultrafast']);
 
 function isComposableSlash(entryOrToken) {
   if (!entryOrToken) return false;

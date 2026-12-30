@@ -575,17 +575,20 @@
         return;
       }
       if (b.dataset.m === 'remove') {
-        if (!await confirmHubMessage(`${a.name}을(를) 제거할까요? 앱 폴더가 지워지고, 함께 설치된 허브 플러그인도 제거됩니다.`)) return;
+        const archive = a.removalMode === 'archive';
+        const detail = archive ? '등록과 실행 기록을 지우고 설치 원본과 플러그인은 보관합니다.' : '앱 폴더가 지워지고, 함께 설치된 허브 플러그인도 제거됩니다.';
+        if (!await confirmHubMessage(`${a.name}을(를) 제거할까요? ${detail}`)) return;
         b.disabled = true;
         const rowEl = b.closest('[data-row]');
         let r;
         try { r = await api(`/api/apps/${encodeURIComponent(a.id)}`, { method: 'DELETE', requireOk: true }); }
         catch (er) {
+          if (!/uninstall\.ps1|제거 스크립트/i.test(er.message)) { b.disabled = false; toast(er.message, 5000, 'danger'); return; }
           if (!await confirmHubMessage(`${er.message}\n\n제거 스크립트를 건너뛰고 강제로 제거할까요?`)) { b.disabled = false; rowEl.animate?.([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 300 }); return; }
           r = await api(`/api/apps/${encodeURIComponent(a.id)}?force=1`, { method: 'DELETE' }).catch((x) => { toast(x.message, 5000, 'danger'); return null; });
-          if (!r) return;
+          if (!r || r.error) { b.disabled = false; if (r?.error) toast(r.error, 5000, 'danger'); return; }
         }
-        toast(r.restartRequired ? '제거했습니다. 허브를 다시 시작하면 플러그인이 꺼집니다.' : '제거했습니다', 5000);
+        toast((r.warning || '제거했습니다') + (r.restartRequired ? ' 허브를 다시 시작하면 플러그인이 꺼집니다.' : ''), 5000);
         rowEl.classList.add('is-leaving');
         await new Promise((res) => setTimeout(res, reduce() ? 0 : 300));
         await load(true).catch(() => {});
@@ -678,8 +681,10 @@
       }
     };
   }
-  setTimeout(promptUpdates, 8000);
-  setInterval(promptUpdates, 30 * 60e3);
+  if (!window.HUB_RELAY_NATIVE) {
+    setTimeout(promptUpdates, 8000);
+    setInterval(promptUpdates, 30 * 60e3);
+  }
 
   // ---------- pull to refresh (touch, at the top of the view) ----------
   function wirePullToRefresh(box) {

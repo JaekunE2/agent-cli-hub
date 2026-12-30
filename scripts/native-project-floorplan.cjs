@@ -1,0 +1,46 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async fixture=>{
+  const {cwd,host,key,get}=fixture;
+  const {id,dir,write,git,head,first,old}=await require('./native-git-sample.cjs')(fixture);
+  const trees=git('worktree','list','--porcelain'),branch=git('symbolic-ref','HEAD');
+  for(const folder of ['server','public'])fs.mkdirSync(dir+'/'+folder);
+  write('public/app.js',"fetch('/api/items')");
+  write('server/routes.js',"const db = require('./store');\napp.get('/api/items', () => db.all())\nconst password='mock-value-for-test';");
+  write('server/store.js','const text = "source only"');
+  const api='projects/floorplan',q='?id='+id+'&full=1';
+  const local=async(s,b,status=200)=>{
+    const r=await host.api(api+s,{method:b?'POST':'GET',
+      headers:{'x-token':key,'content-type':'application/json'},body:b?JSON.stringify(b):undefined});
+    a.equal(r.status,status,s);return r.json();
+  };
+  const {floorplan:fp}=await local(q);
+  a.equal(fp.stats.matchedCalls,1);a.equal(fp.stats.edges,3);
+  a(fp.health.criticalCount>0);a.doesNotMatch(JSON.stringify(fp),/mock-value|source only|\.env/);
+  const remote=(s,role='full')=>get('/api/'+api+s,{},'GET',role);
+  a.equal((await remote(q,'readonly')).status,403);
+  a.equal((await remote(q+'&cwd=x')).status,403);
+  const response=await remote(q);
+  a.equal(response.status,200);
+  const data=JSON.parse(response.body).floorplan;
+  a.equal(data.rootDir,'');a.deepEqual(data.stats,fp.stats);
+  await require('./native-project-floorplan-diagram.cjs')({host,key,local,api,q,write});
+  const opts={projectId:id,filename:'FLOORPLAN.md',content:'New report'};
+  write(opts.filename,'preserve');
+  const report=await local('/report',opts);
+  a.equal(report.fileName,'FLOORPLAN-2.md');
+  a.equal(fs.readFileSync(report.path,'utf8'),'New report\n');
+  a.equal(fs.readFileSync(dir+'/'+opts.filename,'utf8'),'preserve');
+  await local('/report',{...opts,filename:'../bad.md'},400);
+  await local('/report',{...opts,cwd},403);
+  const file=cwd+'/data/projects.json',raw=JSON.parse(fs.readFileSync(file));
+  const p=raw.projects.find(v=>v.id===id);
+  p.versions=[{number:'1.0.0',goal:'origin',createdAt:1,completedCommit:first}];p.revision++;
+  fs.writeFileSync(file,JSON.stringify(raw));
+  const historic=(await local(q+'&version=1.0.0')).floorplan;
+  a.equal(historic.stats.edges,1);a.equal(historic.stats.matchedCalls,0);
+  a.equal(git('rev-parse','HEAD'),head);
+  a.equal(git('symbolic-ref','HEAD'),branch);
+  a.equal(git('worktree','list','--porcelain'),trees);a.deepEqual(fs.readFileSync(dir+'/.git/index'),old);
+  console.log('PASS floorplan, relay limits, diagram/source, create-only report, historical Git and unchanged index');
+};

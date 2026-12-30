@@ -46,6 +46,10 @@ pub async fn pick_folder(
     window: tauri::WebviewWindow,
     initial_path: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, String> {
+    #[cfg(all(windows, test))]
+    if let Some(fixture) = window.try_state::<crate::window_smoke::Picker>() {
+        return Ok(fixture.0.lock().unwrap().take());
+    }
     let mut picker = rfd::FileDialog::new().set_parent(&window);
     if let Some(path) = initial_path
         .as_deref()

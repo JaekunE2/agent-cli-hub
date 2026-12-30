@@ -77,7 +77,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   let restoreBackup=previous.fallbackAccountId;
   function backupOptions() {
     const primary=accountId.value;
-    const choices=capabilities.find(c=>c.id===cli.value)?.accounts?.filter(a=>a.id!=='default'
+    const runner=capabilities.find(c=>c.id===cli.value);
+    const choices=runner?.fallbackAccounts===false ? [] : runner?.accounts?.filter(a=>a.id!=='default'
       && a.id!==primary && !(primary==='default' && a.id==='auto-codex')) || [];
     const off=mode==='app' || hasPickedSession || !['codex','claude'].includes(cli.value) || !choices.length;
     backup.parentElement.hidden=backup.disabled=off;

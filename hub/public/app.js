@@ -61,7 +61,11 @@ function saveRecentTab(tab) {
 
 function saveLastSelection(sel) {
   const payload = { sel, tab: state.tab };
-  if (sel.kind === 'term') payload.termStartedAt = state.terms.find(t => String(t.id) === String(sel.id))?.startedAt;
+  if (sel.kind === 'term') {
+    const t=state.terms.find(t=>String(t.id)===String(sel.id));
+    payload.termStartedAt=t?.startedAt;
+    if(remoteHubReads&&t?.sessionId&&state.tab==='chat')payload.termSessionId=t.sessionId;
+  }
   if (sel.kind === 'console' && !sel.session) {
     const item = state.consoles.find(c => String(c.id) === String(sel.id));
     if (item) payload.sel = {...sel,session:sessionOfConsole(item)?.sessionId};
@@ -105,7 +109,7 @@ function select(sel, tab, persistTab = false) {
   });
   if (leaving) setTimeout(() => {
     if (state.sel.kind === 'term' && String(state.sel.id) === String(leaving.id)) return;
-    api('/api/term/discard-unused', { method: 'POST', body: { id: leaving.id } })
+    api('/api/term/discard-unused', { method: 'POST', body: { id: leaving.id, startedAt: leaving.startedAt } })
       .then(r => { if (r.removed) return refreshOverview(); }).catch(() => {});
   }, 1750);
   state.sel = sel;
@@ -114,7 +118,7 @@ function select(sel, tab, persistTab = false) {
     markTermSeen(state.terms.find((x) => String(x.id) === String(sel.id)) || { id: sel.id });
     updateDocTitle();
   } else if (sel.kind === 'recent') {
-    const term = state.terms.find(t=>t.sessionId===sel.id && t.exited===null);
+    const term = state.terms.find(t=>t.sessionId===sel.id && t.exited===null && !t.linkedTerm);
     if (term) markTermSeen(term);
   }
   if (persistTab && tab) {
@@ -211,6 +215,7 @@ const tabGlide = (() => {
     setTimeout(() => { if (current === move) current = null; }, 0);
     clicks.set(event, move);
     if (isMatrix()) return window.hubAscii?.glide(tab, from);
+    if (isNeural()) return window.hubNeuralFx?.glide(tab, from);
     const startTime = performance.now();
     const duration = hubVfx.level() === 'subtle' ? 170 : 235;
     requestAnimationFrame(function place() {
@@ -298,6 +303,8 @@ window.hubMotion.enterView = function (host, dir = 1, switching = false, slide =
     }
   } else if (!slide && isMatrix()) {
     window.hubAscii?.chatInk(targets[0],dir);
+  } else if (!slide && isNeural()) {
+    window.hubNeuralFx?.chatInk(targets[0],dir);
   } else if (!slide) {
     const r = targets[0].getBoundingClientRect();
     const x = r.left;
@@ -404,6 +411,44 @@ function runSearch(q) {
 
 let lastSearchCounts;
 
+async function searchBatch(params, signal, prior, update) {
+  const started = performance.now();
+  const query = new URLSearchParams(params);
+  let page = prior;
+  const sessions = new Map((prior?.sessions || []).map(r => [r.sessionId, r]));
+  const before = sessions.size;
+  for (let i = 0; i < 8 && !signal.aborted; i++) {
+    const previous = page?.progress;
+    if (page) {
+      if (page.ready || !Number.isSafeInteger(previous?.cursor)) break;
+      query.set('cursor', String(previous.cursor));
+      if (previous.order) query.set('order', previous.order);
+      else query.delete('order');
+      query.set('screens', '0');
+    }
+    const result = await api('/api/search?' + query, { requireOk:true, signal });
+    const reset = previous?.order && previous.order !== result.progress?.order;
+    if (reset) sessions.clear();
+    for (const row of result.sessions) {
+      const seen = sessions.get(row.sessionId);
+      if (seen?.hits.length > row.hits.length && seen.mtime === row.mtime) row.hits = seen.hits;
+      sessions.set(row.sessionId, row);
+    }
+    const progress = result.progress;
+    if (progress && previous && !reset) {
+      progress.skipped = (progress.skipped || 0) + (previous.skipped || 0);
+      progress.truncated ||= previous.truncated;
+    }
+    page = { ...result, sessions: [...sessions.values()], screens: page?.screens || result.screens,
+      screensPartial: page?.screensPartial || result.screensPartial, ms: (page?.ms || 0) + result.ms };
+    if (page.ready || sessions.size > before || !Number.isSafeInteger(progress?.cursor) ||
+        (!reset && previous?.cursor === progress.cursor && previous.offset === progress.offset) ||
+        performance.now() - started > 1700) break;
+    update(progress);
+  }
+  return page;
+}
+
 function viewSearch() {
   const gen = viewGen;
   const S = state.search;
@@ -478,7 +523,7 @@ function viewSearch() {
   const back = state.sel.restoreScroll && S.lastQuery === queryKey && S.result;
   const controller = new AbortController();
   $('#searchBody')._abortSearch = () => controller.abort();
-  (back ? Promise.resolve(back) : api('/api/search?' + params, { requireOk:true, signal:controller.signal })).then((d) => {
+  const showResults = (d, more = false) => {
     if (gen !== viewGen) return;
     S.sessions = d.sessions;
     S.lastQuery = queryKey;
@@ -491,7 +536,12 @@ function viewSearch() {
     const changed = !state.sel.restoreScroll && counts !== lastSearchCounts;
     lastSearchCounts = counts;
     let h = `<div class="empty search-summary" role="status"><span class="search-result-count${changed ? ' search-count-arrived' : ''}">세션 ${d.sessions.length}개 · 메시지 ${nHits}건 · 창 ${d.screens.length}개</span> · ${d.ms}ms</div>`;
-    if (!d.ready) h += `<div class="empty">인덱스 구축 중 (${d.progress?.done || 0}/${d.progress?.total || '?'} 파일) — 결과가 일부만 나올 수 있습니다.</div>`;
+    if (d.screensPartial) h += '<div class="empty" role="status">일부 터미널 화면을 읽지 못했습니다. 다시 검색해 주세요.</div>';
+    if (!d.ready && Number.isSafeInteger(d.progress?.cursor)) {
+      h += `<div class="empty"><button type="button" class="ghost" data-continue-search>이어서 검색 · ${Number(d.progress.done)}/${Number(d.progress.total)}개 확인</button></div>`;
+    } else if (!d.ready) h += '<div class="empty">대화 목록을 준비하고 있습니다.</div>';
+    if (d.progress?.truncated) h += '<div class="empty">긴 대화는 최근 기록에서 검색했습니다.</div>';
+    if (d.progress?.skipped) h += `<div class="empty">읽지 못한 대화 ${Number(d.progress.skipped)}개</div>`;
     if (d.screens.length) {
       h += '<h2>열린 창 화면</h2>' + d.screens.map((c) => `<div class="rgroup">
         <button type="button" class="rh" data-console="${esc(c.id)}"><span class="t">${esc(c.title || 'pid ' + c.id)}</span><span class="badge">${c.total}줄</span></button>
@@ -526,10 +576,27 @@ function viewSearch() {
         </div>`;
       }).join('');
     }
-    if (!d.sessions.length && !d.screens.length) h += '<div class="empty" style="padding:12px 0">결과 없음</div>';
+    if (d.ready && !d.sessions.length && !d.screens.length) h += '<div class="empty" style="padding:12px 0">결과 없음</div>';
     const host = $('#searchBody');
     if (host) {
+      const keep = more && [...host.querySelectorAll('details')].map(el => el.open);
       host.innerHTML = h;
+      if (keep) host.querySelectorAll('details').forEach((el,i) => { if (keep[i]) el.open = true; });
+      const resume = host.querySelector('[data-continue-search]');
+      if (resume) resume.onclick = async () => {
+        resume.disabled = true;
+        try {
+          const next = await searchBatch(params, controller.signal, d, progress => {
+            resume.textContent = `검색 중 · ${progress.done}/${progress.total}`;
+          });
+          if (resume.isConnected && !controller.signal.aborted) showResults(next, true);
+        } catch (error) {
+          if (controller.signal.aborted || !resume.isConnected) return;
+          resume.disabled = false;
+          resume.textContent = '이어서 검색';
+          toast(error.message, 4500, 'danger');
+        }
+      };
       if (state.sel.restoreScroll) {
         for (const idx of S.openGroups || []) {
           const group = host.querySelectorAll('details')[idx];
@@ -572,7 +639,11 @@ function viewSearch() {
         };
       });
     }
-  }).catch((e) => {
+  };
+  const initial = back ? Promise.resolve(back) : searchBatch(params, controller.signal, null, p => {
+    if (gen === viewGen && body.isConnected) body.textContent = `검색 중 · ${p.done}/${p.total}`;
+  });
+  initial.then(d => { if (!controller.signal.aborted) showResults(d); }).catch((e) => {
     if (gen !== viewGen) return;
     const host = $('#searchBody');
     if (host) host.innerHTML = `<div class="err">${esc(e.message)}</div>`;
@@ -600,17 +671,128 @@ async function archiveSessionRecord(id) {
   } catch (e) { toast(e.message, 5000, 'danger'); }
 }
 
+function setupSessionPreview(drawer,panel){
+  const box=$('[data-library]',panel),sessions=$('select',box),versions=$('[data-versions]',box);
+  const output=$('[role=status]',box),view=$('article',box),older=$('[data-older]',box);
+  let timer,controller,items=[],cursor;
+  function release(note=''){
+    controller?.abort();controller=null;
+    clearTimeout(timer);view.replaceChildren();older.hidden=true;
+    output.textContent=note;
+  }
+  function touch(){
+    clearTimeout(timer);
+    if(view.childElementCount)timer=setTimeout(()=>release('5분 동안 사용하지 않아 내용을 비웠습니다.'),300000);
+  }
+  for(const event of ['scroll','pointerdown','keydown'])view.addEventListener(event,touch);
+  drawer.addEventListener('close',()=>release(),{once:true});
+  panel.addEventListener('toggle',()=>{if(!panel.open)release()});
+  versions.onchange=()=>release();
+  sessions.onchange=()=>{
+    release();
+    versions.replaceChildren(...items.filter(r=>r.id===sessions.value).map(r=>
+      new Option(new Date(r.mtime).toLocaleString()+' · '+Math.ceil(r.bytes/1024)+' KiB',r.name)));
+  };
+  async function load(action,before){
+    release('읽는 중…');
+    const ctrl=controller=new AbortController();
+    try{
+      const data=await api('/api/session/backup',{method:'POST',requireOk:true,signal:ctrl.signal,
+        body:{action,name:versions.value,before}});
+      if(ctrl.signal.aborted)return;
+      if(action==='list'){
+        items=data;
+        const ids=new Set();
+        sessions.replaceChildren(...items.filter(r=>!ids.has(r.id)&&ids.add(r.id)).map(r=>
+          new Option(providerName(r.agent)+' · '+r.id,r.id)));
+        sessions.onchange();
+        output.textContent=ids.size+'개 세션 · 백업 '+items.length+'개';
+        return;
+      }
+      if(data.id!==sessions.value)throw Error('선택한 세션과 일치하지 않습니다.');
+      for(const row of data.rows){
+        const p=document.createElement('p');
+        p.textContent=(row.role==='user'?'나':'AI')+' · '+row.text;
+        view.append(p);
+      }
+      cursor=data.before;older.hidden=!cursor;
+      output.textContent=(data.rows.length?(cursor+1)+'–'+(cursor+data.rows.length)+' / '+data.total:'표시할 대화 없음')+
+        (data.skipped?' · 제외한 기록 '+data.skipped+'개':'');
+      view.scrollTop=before?0:view.scrollHeight;touch();
+    }catch(e){if(!ctrl.signal.aborted)release(e.message)}
+  }
+  $('[data-list]',box).onclick=()=>load('list');
+  $('[data-view]',box).onclick=()=>{if(versions.value)load('preview')};
+  older.onclick=()=>load('preview',cursor);
+  $('[data-clear]',box).onclick=()=>release('내용을 비웠습니다.');
+  return ()=>{items=[];sessions.replaceChildren();sessions.onchange()};
+}
+
 function openArchivedSessions() {
   const drawer = openDrawer({ title: '보관된 대화', width: 600, focus: true,
-    bodyHTML: '<div class="archive-list" data-archive-list>불러오는 중…</div><p role="status" data-archive-feedback></p>',
+    bodyHTML: `<details data-backup hidden>
+      <summary>세션 압축 백업</summary>
+      <form class="folder-editor">
+        <label>백업 위치<div class="fp-input-row"><input name="folder" placeholder="외장 드라이브 또는 연결한 폴더"><button type="button" data-pick>폴더 선택</button></div></label>
+        <label><input type="checkbox" name="onDelete"> CLI 대화 삭제 전 백업 필수</label>
+        <p class="ums">원문에는 개인 정보가 포함될 수 있습니다. 신뢰하는 폴더에만 저장하세요. 압축 파일은 암호화되지 않으며 앱 설정과 첨부 파일은 포함하지 않습니다.</p>
+        <button type="submit" class="btn-sm">백업 설정 저장</button>
+        <label>보관된 대화<select name="record" style="max-width:100%"></select></label>
+        <button type="button" data-copy>선택한 대화 압축</button>
+        <p role="status"></p>
+      </form>
+      <div data-library>
+        <button type="button" data-list>백업 목록 불러오기</button>
+        <p class="ums">읽기 전용 · 새 세션을 만들지 않습니다. 창을 닫거나 5분간 사용하지 않으면 내용을 비웁니다.</p>
+        <label>세션<select style="width:100%" aria-label="백업 세션"></select></label>
+        <label>백업 시각<select data-versions style="width:100%"></select></label>
+        <button data-view>최근 대화 읽기</button> <button data-older hidden>이전 대화</button> <button data-clear>내용 비우기</button>
+        <p role="status"></p>
+        <article tabindex="0" aria-label="백업 대화" style="max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere"></article>
+      </div></details><div class="archive-list" data-archive-list>불러오는 중…</div><p role="status" data-archive-feedback></p>`,
     footerHTML: '<button type="button" data-archive-bulk disabled>14일 이상 지난 완료 대화 보관</button>' });
   const list = $('[data-archive-list]', drawer);
   const bulk = $('[data-archive-bulk]', drawer);
+  const panel=$('[data-backup]',drawer),form=$('form',panel);
+  const {folder,onDelete,record}=form.elements;
+  const feedback=$('[role=status]',form),copy=$('[data-copy]',form);
+  const call=body=>api('/api/session/backup',{requireOk:true,...body&&{method:'POST',body}});
+  const clearPreview=setupSessionPreview(drawer,panel);
+  const paint=cfg=>{
+    clearPreview();
+    folder.value=cfg.folder;onDelete.checked=cfg.onDelete;
+    panel.hidden=false;copy.disabled=!cfg.folder;
+    feedback.textContent=cfg.folder?'저장 위치 · '+cfg.folder+' / Hub Session Backups':'백업 위치를 선택하세요.';
+  };
+  call().then(cfg=>{if(typeof cfg?.folder==='string')paint(cfg)}).catch(()=>{});
+  $('[data-pick]',form).onclick=async()=>{
+    if(desktopBridge)folder.value=await desktopBridge.pickFolder(folder.value||null)||folder.value;
+    else openFolderPickerDialog(folder.value,p=>{if(p)folder.value=p});
+    copy.disabled=true;
+  };
+  folder.oninput=()=>{copy.disabled=true};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    try{paint(await call({action:'save',folder:folder.value,onDelete:onDelete.checked}))}
+    catch(err){feedback.textContent=err.message}
+  };
+  copy.onclick=async()=>{
+    if(!record.value)return;
+    copy.disabled=true;
+    feedback.textContent='압축 및 원문 대조 중…';
+    try{
+      const r=await call({action:'copy',id:record.value});
+      feedback.textContent='검증 완료 · '+Math.ceil(r.bytes/1024)+' KiB → '+Math.ceil(r.compressed/1024)+' KiB · 원본 유지';
+    }catch(e){feedback.textContent=e.message}
+    finally{copy.disabled=false}
+  };
   let sessions = [];
   const load = async () => {
     try {
       const result = await api('/api/session/archive', { requireOk: true });
       sessions = result.sessions || [];
+      record.replaceChildren(...sessions.map(r=>new Option(r.title||r.sessionId,r.sessionId)));
+      copy.hidden=!sessions.length;
       const title = '보관된 대화 (' + sessions.length + ')';
       $('.drw-head h2', drawer).textContent = title;
       $('.drw-panel', drawer).setAttribute('aria-label', title);
@@ -860,6 +1042,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       } },
       { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
+      { icon: ICO.file || ICO.settings, title:'공용 LLM 위키', sub:'Hub 공용 문서 · Obsidian 연결 · AI 정리', keys:'공용 위키 지식 옵시디언 llm obsidian wiki', run:()=>openSharedLibrary() },
       { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
       { icon: ICO.share || ICO.branch || ICO.settings, title: '세션 공유 · 스냅샷 / Secret Gist / E2EE 릴레이', sub: '인바운드 노출 없는 안전한 공유 링크 및 HTML 내보내기', keys: 'share export snapshot gist relay e2ee 공유 내보내기 스냅샷 릴레이 링크', run: () => window.openSessionShareDrawer?.() },
       { icon: ICO.bolt || ICO.branch || ICO.settings, title: '자동화 · 세션 체인 / 플레이북 / 외부 트리거', sub: '후속 세션 자동 기동 · SKILL.md 자산화 · HMAC 웹훅', keys: 'chain playbook skill trigger webhook 자동화 체인 플레이북 스킬 트리거 웹훅', run: () => window.openAutomationDrawer?.() },
@@ -889,7 +1072,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.sun, title: '테마 전환', sub: '다음 색상 테마로 변경', keys: 'theme 테마', run: () => cycleTheme() },
       ...(q ? HUB_THEME_ORDER.map(id => ({
         icon:HUB_THEMES[id].icon(), title:HUB_THEMES[id].label+' 테마', sub:'색상 테마 적용',
-        keys:'theme '+id+(id==='matrix'?' ASCII 아스키 매트릭스':''),
+        keys:'theme '+id+(id==='matrix'?' ASCII 아스키 매트릭스':id==='neural'?' 입자 particle 뉴럴':''),
         run:()=>applyTheme(id,{user:true})
       })) : []),
     ].filter((a) => hit(a.title, a.sub, a.keys));
@@ -1141,6 +1324,21 @@ function terminalShortcutShell() {
   return 'cmd';
 }
 
+function shortcutWindowTerm(terms, parent, sid) {
+  const shells = terms.filter(t => t.exited === null && !t.agent && t.windowParent);
+  const owners = sid ? terms.filter(t => t.exited === null && t.agent && t.sessionId === sid) : [];
+  const owner = parent || (owners.length === 1 && owners[0]);
+  if (owner) {
+    const found = shells.find(t => String(t.windowParent.termId || '') === String(owner.id)
+      && t.parentStartedAt === owner.startedAt && owner.startedAt > 0
+      && (!sid || !t.windowParent.sessionId || t.windowParent.sessionId === sid));
+    if (found) return found;
+  }
+  if (!parent && owners.length > 1) throw new Error('같은 대화의 터미널이 여러 개입니다. 사용할 터미널에서 창을 여세요.');
+  if (!sid || owners.length > 1 || (parent && owners.length && owners[0].id !== parent.id)) return;
+  return shells.find(t => t.windowParent.sessionId === sid && !t.windowParent.termId && !t.parentTermId);
+}
+
 let shortcutTerminalOpening = false;
 document.addEventListener('keydown', async e => {
   if (e.defaultPrevented || e.isComposing || e.code !== 'Backquote' || !e.ctrlKey || !e.shiftKey
@@ -1157,17 +1355,22 @@ document.addEventListener('keydown', async e => {
     const consoleSession = consoleWindow && sessionOfConsole(consoleWindow);
     const apiChat = kind === 'structured' || kind === 'gemini' ||
       (kind === 'recent' && /^(?:chat|gemini)-[0-9a-f-]{36}$/i.test(id || ''));
-    const sessionId = termId ? resolveTermSessionId(state.terms.find(t => String(t.id) === termId))
+    const selected = termId && state.terms.find(t => String(t.id) === termId);
+    const selectedStart = selected?.startedAt;
+    const sessionId = termId ? resolveTermSessionId(selected)
       : apiChat || ['recent', 'session'].includes(kind) ? id : kind === 'console' ? (consoleSession?.sessionId || session) : '';
     if (!termId && !sessionId) return toast('터미널 창을 열 세션을 먼저 선택하세요.', 3500);
     const cwd = apiChat ? '' : currentViewCwd() || consoleSession?.cwd || (sessionId && recentSession(sessionId)?.cwd) || '';
     await refreshOverview();
     if (gen !== viewGen) return;
-    let term = state.terms.find(t => t.exited === null && !t.agent && t.windowParent
-      && ((termId && String(t.windowParent.termId) === termId) || (sessionId && t.windowParent.sessionId === sessionId)));
+    const parent = termId && state.terms.find(t => String(t.id) === termId && t.exited === null);
+    if (termId && (!parent || parent.startedAt !== selectedStart || resolveTermSessionId(parent) !== sessionId)) {
+      return toast('선택한 터미널이 변경되었습니다. 다시 선택하세요.', 3500);
+    }
+    let term = shortcutWindowTerm(state.terms, parent, sessionId);
     if (!term) {
       term = await api('/api/term/new', { method: 'POST', requireOk: true,
-        body: { kind: terminalShortcutShell(), cwd, windowParent: { termId, sessionId: sessionId || '' } } });
+        body: { kind: terminalShortcutShell(), cwd, ...(parent?.startedAt && {parentTermId:termId,parentStartedAt:parent.startedAt}), windowParent: { termId, sessionId: sessionId || '' } } });
       if (!term.windowParent) throw new Error('세션의 창에 터미널을 연결하지 못했습니다.');
       void refreshOverview();
     }
@@ -1383,7 +1586,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
             <input id="nRemoteCwd" list="nRemoteCwdList" style="width:100%;font-weight:400;color:var(--text)" placeholder="폴더명(루트 하위에 자동 생성) 또는 /절대경로">
             <datalist id="nRemoteCwdList"></datalist>
           </label>
-          <div style="font-size:11px;color:var(--muted)">Claude Code · Codex 전용 · Hub 계정·스킬 격리 주입 (원격 계정 미사용)</div>
+          <div id="nRemotePolicy" style="font-size:11px;color:var(--muted)">Claude Code · Codex 전용 · Hub 계정·스킬 격리 주입 (원격 계정 미사용)</div>
         </div>
       </div>
       <label id="nLocalCwdRow" style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600;color:var(--muted)">작업 폴더
@@ -1453,6 +1656,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const remoteHosts = [];
   const remoteProbes = new Map();
   const remoteHostId = () => remoteHostSel?.value || '';
+  let nativeRemoteApi = false;
+  const nativeRemote = () => nativeRemoteApi && !!remoteHostId();
   d.querySelectorAll('input[name=k]').forEach((r) => {
     r.dataset.origDisabled = r.disabled ? '1' : '';
     const tile = r.closest('.nt-tile');
@@ -1491,11 +1696,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const worktree = $('#nWorktree',d)?.checked;
     $('#nExt',d).hidden = !!worktree;
     suggestWorktree(remote || admin || worktree || $('#nWorktree',d).closest('label').hidden ? '' : cwd, worktree);
-    const automatic = $('#nSkip',d).checked;
+    const automatic = !nativeRemote() && $('#nSkip',d).checked;
     const route = remote ? remoteHostSel.selectedOptions[0].text : k==='local' ? $('[data-local-server]',d).selectedOptions[0]?.text : '이 PC';
     const selected = $('input[name=k]:checked',d)?.closest('label');
     const name = $('.nt-tile-name',selected)?.textContent;
-    const alias = k === 'gemini' ? 'Gemini 계정 선택' : k === 'local' ? localCtl?.params()?.account :
+    const alias = nativeRemote() ? '원격 서버 로그인 계정' : k === 'gemini' ? 'Gemini 계정 선택' : k === 'local' ? localCtl?.params()?.account :
       !agentKind(k) ? '' : structured ? '다음 화면에서 계정 선택' : account.selectedOptions[0]?.text;
     const access = structured || k==='gemini' || k==='local' ? '채팅' :
       [admin ? '관리자' : '일반 권한', worktree ? '격리 worktree' : '', me && (automatic ? '자동 승인' : 'CLI 승인 설정')].filter(Boolean).join(' · ');
@@ -1507,7 +1712,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     $('#nOk',d).disabled = launching || (k === 'local' && !localCtl?.params()) || $('input[name=k]:checked',d).disabled;
   };
   const showAccounts = async (k,structured) => {
-    account.closest('label').hidden = !supportsME(k) || structured;
+    account.closest('label').hidden = !supportsME(k) || structured || nativeRemote();
+    if (nativeRemote()) return;
     if (accountKind===k) return;
     accountKind = k;
     const seq = ++accountSequence;
@@ -1544,13 +1750,18 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const structured = !isRemote && agentKind(kind) && kind !== 'local' && !!$('#nStructured', d)?.checked;
     d.querySelectorAll('input[name=k]').forEach((r) => {
       const tile = r.closest('.nt-tile');
+      const sub = tile?.querySelector('.nt-tile-sub');
+      if (sub && isRemoteCli(r.value)) {
+        sub.dataset.localCaption ??= sub.textContent;
+        sub.textContent = nativeRemote() ? '원격 CLI' : sub.dataset.localCaption;
+      }
       const origDis = r.dataset.origDisabled === '1';
       if (isRemote && !isRemoteCli(r.value)) {
         r.disabled = true;
         tile?.classList.add('is-disabled');
         if (tile) tile.title = '원격 격리 실행은 Claude Code · Codex만 지원합니다';
       } else {
-        r.disabled = origDis && !(structured && agentKind(r.value));
+        r.disabled = !nativeRemote() && origDis && !(structured && agentKind(r.value));
         tile?.classList.toggle('is-disabled', r.disabled);
         if (tile) tile.title = tile.dataset.origTitle || '';
       }
@@ -1635,7 +1846,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         b.classList.toggle('on',chat===input.checked);
         b.setAttribute('aria-pressed',String(chat===input.checked));
       }
-      $('#nStructuredHint',d).textContent = unavailable ? '원격 또는 관리자 실행은 터미널에서만 가능합니다.' :
+      $('#nStructuredHint',d).textContent = nativeRemote() ? 'SSH 비밀번호가 필요하면 터미널에서 입력하세요.' :
+        unavailable ? '원격 또는 관리자 실행은 터미널에서만 가능합니다.' :
         input.checked ? 'Hub에서 답변과 승인을 확인합니다. 모델은 채팅에서 설정합니다.' : 'CLI 화면과 채팅을 함께 사용할 수 있습니다.';
     }
     if (localCtl) {
@@ -1651,7 +1863,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (remoteRow) remoteRow.style.display = isRes || isGemini || isLocal ? 'none' : 'flex';
     $('.new-term-options', d).hidden = !isAgent || structured;
     const skipRow = $('#nSkip', d)?.closest('label');
-    if (skipRow) skipRow.hidden = !isAgent || structured;
+    if (skipRow) skipRow.hidden = !isAgent || structured || nativeRemote();
     if (isAgent) nMeCtl?.setCli(k);
     const extBtn = $('#nExt', d);
     const ownedShell = !!windowParent && !isRes && !agentKind(k);
@@ -1718,6 +1930,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const seq=++hostVersion;
     const r=await api('/api/remote-cli/hosts',{requireOk:true});
     if (!d.isConnected || seq!==hostVersion || !Array.isArray(r?.hosts)) return;
+    nativeRemoteApi = r.nativeRemote === true;
+    if (nativeRemoteApi) $('#nRemotePolicy',d).textContent = 'Claude Code · Codex 전용 · 원격 서버 로그인 사용 · 로컬 설정 미전송';
     const selected = remoteHostId();
     remoteHosts.splice(0,remoteHosts.length,...r.hosts);
     remoteHostSel.length=1;
@@ -1758,7 +1972,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     };
     const fail = () => { list.textContent='호스트 목록을 불러오지 못했습니다. 연결을 확인하세요.'; };
     reloadHosts().then(render,fail);
-    $('[data-host-add]',panel).onclick = () => openGpuServerDrawer(null, id => reloadHosts().then(()=>choose(id),fail));
+    $('[data-host-add]',panel).onclick = () => openGpuServerDrawer(null, id => reloadHosts().then(()=>choose(id),fail), nativeRemoteApi);
   };
   reloadHosts().catch(()=>{ $('#nManageHosts',d).textContent='호스트 목록 다시 확인'; });
   syncKindUI();
@@ -1784,9 +1998,9 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const rHost = remoteHostId();
     return {
       kind,
-      cwd: $('#nCwd', d).value,
-      skipPermissions: $('#nSkip', d).checked,
-      ...(supportsME(kind) && account.value ? {account:account.value} : {}),
+      cwd: nativeRemote() ? '' : $('#nCwd', d).value,
+      skipPermissions: !nativeRemote() && $('#nSkip', d).checked,
+      ...(!nativeRemote() && supportsME(kind) && account.value ? {account:account.value} : {}),
       admin: rHost ? false : !!$('#nAdmin', d)?.checked,
       ...(!rHost && $('#nWorktree', d)?.checked ? { isolateWorktree: true } : {}),
       ...(rHost ? { remoteHost: rHost, remoteCwd: remoteCwdIn?.value.trim() || '' } : {}),
@@ -1923,7 +2137,7 @@ async function openPhoneDrawer() {
     if(/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|\[f[cd])/.test(h)||h.endsWith('.local'))return '같은 내부 네트워크';
     return '등록한 원격 주소에 접속 가능한 기기';
   };
-  body.innerHTML=`<p class="remote-share-note">내 기기에서만 사용하세요. 링크와 QR 코드에 접속 권한이 포함됩니다.</p>
+  body.innerHTML=`<p class="remote-share-note">내 기기에서만 사용하세요. ${r.nativeRemote?'링크와 QR 코드는 5분간 한 기기에서 한 번만 사용할 수 있습니다.':'링크와 QR 코드에 접속 권한이 포함됩니다.'}</p>
     <div class="remote-share-links">${links.map((link,i)=>`<section>
       <strong>${condition(link)}</strong><small>${esc(link.host)} · ${link.protocol==='https:'?'HTTPS':'HTTP'}</small>
       <button type="button" class="${!i?'primary':''}" data-remote-copy="${i}">${ICO.copy} 접속 링크 복사</button>
@@ -1932,6 +2146,13 @@ async function openPhoneDrawer() {
   body.querySelectorAll('[data-remote-copy]').forEach((button) => {
     button.onclick = () => {
       const link = links[Number(button.dataset.remoteCopy)];
+      if(r.nativeRemote){
+        const target=r.targets?.[Number(button.dataset.remoteCopy)];
+        if(typeof target!=='string'||!target.startsWith(link.origin+'/?t='))return;
+        const q=new URL(target);
+        if(q.origin!==link.origin||q.pathname!=='/'||!/^[a-f0-9]{64}$/.test(q.searchParams.get('t')))return;
+        return void copyText(q.href,button);
+      }
       link.searchParams.set('t', TOKEN);
       void copyText(link.href,button);
     };
@@ -1973,8 +2194,8 @@ function bindPreferenceGroups(view, focus) {
   const input = $('.settings-find input', view);
   const basics = $('.settings-basics', view);
   const info = {
-    sgTheme: [null, '화면 밝기 theme light dark 라이트 다크 블랙 ASCII 아스키 매트릭스 Matrix'],
-    sgStyle: [null, '스타일 VFX Sakuga 사쿠가 숫자 비 배경 매트릭스'],
+    sgTheme: [null, '화면 밝기 theme light dark 라이트 다크 블랙 ASCII 아스키 매트릭스 Matrix 신경망 입자 neural particle'],
+    sgStyle: [null, '스타일 VFX Sakuga 사쿠가 숫자 비 배경 매트릭스 신경망 입자 neural particle 모드 속도'],
     sgNavEffect: [null, '탭 버튼 모양 문자 효과 만화적 표현 사선 윤곽 사이드바 채팅 전송 파도 화면 전환 이동 애니메이션'],
     sgVfx: [null, '시각 특수효과 이펙트 임팩트 스피드라인 파티클 완료 오류'],
     sgAlertCue: [null, '중요 이벤트 알림음'],
@@ -1982,13 +2203,14 @@ function bindPreferenceGroups(view, focus) {
     sgMotion: [null, '모션 애니메이션 효과 motion animation'],
     sgAppearance: [null, '화면 폰트 font'],
     sgTerminal: [null, '기본 셸 shell terminal cmd'],
-    sgMemory: [ICO.file, 'Obsidian · 작업 기록과 사용량', '옵시디언 memory vault 용량 저장공간 이어받기'],
+    sgMemory: [ICO.file, 'Obsidian · 공용 위키와 작업 기록', '옵시디언 memory vault 용량 저장공간 이어받기 llm wiki 지식'],
     sgLocalLlm: [ICO.server, '서버 추가 · 명령 및 삭제 승인', 'local llm api 도구 한도'],
     sgRemote: [ICO.server, 'Tailscale · Cloudflare · 고정 URL 릴레이', 'tailscale cloudflare 터널 임시 wireguard 원격 네트워크 외부 접속 포트 relay 릴레이 고정주소'],
     sgDelegation: [ICO.branch, '사용할 AI와 승인 방식', 'claude codex agy 호출 계정 모델 추론'],
     sgOperator: [ICO.monitor, '담당 AI와 자동 점검 주기', 'operator 모델 실행'],
     sgEverything: [ICO.search, 'Everything · 이름으로 파일 열기', '파일 이름 경로 Everything'],
-    sgCHBook: [ICO.chat, '접속 이름과 연결 상태', 'chbook 동기화'],
+    sgCHBook: [ICO.chat, '접속 이름과 API 경로', '웹 어댑터 웹어댑터 web adapter chbook 게시판 동기화'],
+    sgAppStore: [ICO.chat, '목록 주소와 데이터 형식', '웹 어댑터 웹어댑터 web adapter 앱스토어 앱 스토어 github catalog'],
     sgHubUpdate: [ICO.refresh || ICO.settings, '릴리즈 버전 확인 · 설치 · 롤백', '허브 업데이트 버전 릴리즈 release update rollback'],
   };
   const groups = [...view.querySelectorAll('.settings-group')];
@@ -1998,7 +2220,8 @@ function bindPreferenceGroups(view, focus) {
     ['작업 환경', 'sgTopRightApp', 'sgTerminal', 'sgStaleDays', 'sgDormantHours', 'sgAlertCue', 'sgTokenBudget'],
     ['AI와 자동화', 'sgDelegation', 'sgOperator', 'sgLocalLlm'],
     ['파일과 기록', 'sgMemory', 'sgEverything'],
-    ['연결과 업데이트', 'sgRemote', 'sgCHBook', 'sgHubUpdate'],
+    ['웹 어댑터', 'sgCHBook', 'sgAppStore'],
+    ['연결과 업데이트', 'sgRemote', 'sgHubUpdate'],
   ];
   const layout = document.createElement('div');
   layout.className = 'settings-layout';
@@ -2313,7 +2536,12 @@ function mountProjectMemory(view) {
     } finally { refresh.disabled = false; }
   };
   if(typeof memoryLocation==='function')memoryLocation(view,undefined,()=>refresh.onclick());
-  $('[data-memory-browse]',view).onclick = () => openFolderPickerDialog('',cwd=>openProjectMemory(cwd));
+  const browse=$('[data-memory-browse]',view);
+  const shared=document.createElement('button');
+  shared.textContent='공용 LLM 위키';shared.dataset.openShared='';
+  shared.onclick=()=>openSharedLibrary();
+  browse.closest('sakuga-button').after(shared);
+  browse.onclick=()=>openFolderPickerDialog('',cwd=>openProjectMemory(cwd));
   refresh.onclick();
 }
 
@@ -2332,7 +2560,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-caption"><span class="muted" role="status" data-quick-status>웹 · 모바일 · PWA 자동 동기화</span></div>
         <section class="settings-group" aria-labelledby="sgTheme">
           <h2 id="sgTheme"><label for="hubTheme">${ICO.sun} 색상 테마</label></h2>
-          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option><option value="matrix">매트릭스 (ASCII)</option><option value="black">블랙 (OLED)</option></select>
+          <select id="hubTheme"><option value="system">시스템 기본</option><option value="light">라이트</option><option value="dark">다크</option><option value="matrix">매트릭스 (ASCII)</option><option value="black">블랙 (OLED)</option><option value="neural">신경망 · 입자</option></select>
         </section>
         <section class="settings-group" aria-labelledby="sgStyle">
           <div><h2 id="sgStyle"><label for="hubStyle">${ICO.spark} 화면 스타일</label></h2>
@@ -2345,6 +2573,20 @@ function viewAppearance({ focusSection = '' } = {}) {
             <button type="button" id="matrixToggle" aria-controls="matrixRain">
               <canvas id="matrixSample" width="124" height="56" aria-hidden="true"></canvas>
             </button>
+          </span>
+          <span class="neural-controls" hidden>
+            <select id="neuralMode" aria-label="신경망 효과 구성" aria-describedby="hubStyleHelp">
+              <option value="both">신경망 + 입자</option>
+              <option value="dendrite">신경망만</option>
+              <option value="particle">입자만</option>
+            </select>
+            <select id="neuralFlow" aria-label="신경망 배경 속도" aria-describedby="hubStyleHelp">
+              <option value="auto">기본 속도</option>
+              <option value="soft">천천히</option>
+              <option value="still">정지</option>
+              <option value="off">배경 숨기기</option>
+            </select>
+            <span id="neuralPreviewHost"></span>
           </span>
         </section>
         <section class="settings-group nav-effects" aria-labelledby="sgNavEffect">
@@ -2484,22 +2726,47 @@ function viewAppearance({ focusSection = '' } = {}) {
         </div>
       </section>
       <section class="settings-group" id="settingsCHBookGroup" aria-labelledby="sgCHBook">
-        <div class="settings-group-hd"><h2 id="sgCHBook">CHBook</h2><span id="chbIdBadge" class="badge">확인 중…</span></div>
+        <div class="settings-group-hd"><h2 id="sgCHBook">CHBook 어댑터</h2><span id="chbIdBadge" class="badge">확인 중…</span></div>
         <form class="settings-group-body" id="chbookSettings">
-          <p class="ums" style="margin:0">저장하면 접속 명칭을 등록하고 Claude · Codex · Antigravity에 공통 자원 적용을 시도합니다.</p>
+          <p class="ums" style="margin:0">신뢰하는 CHBook 호환 서버에만 연결하세요. 저장 시 접속 명칭과 PC·환경 정보가 전달됩니다. 주소를 비우면 연결을 해제합니다.</p>
+          <label>CHBook 어댑터<select id="chbAdapter"><option value="chbook">CHBook 기본 API</option><option value="custom">사용자 지정 API 경로</option></select></label>
+          <div id="chbRoutes" hidden>
+            <p class="ums">서버 주소 뒤에 붙일 경로를 입력하세요. 답글은 게시글 번호 뒤에 붙습니다.</p>
+            <label>접속 확인<input name="health" value="/api/health"></label>
+            <label>신원 등록<input name="identity" value="/api/identity/issue"></label>
+            <label>게시글 조회·등록<input name="posts" value="/api/posts"></label>
+            <label>답글<input name="replies" value="/replies"></label>
+          </div>
+          <label>연결할 게시판 서버 주소<input id="chbUrl" type="url" placeholder="https://board.example.org" autocomplete="off"></label>
           <label style="display:flex;flex-direction:column;gap:4px">접속 명칭
             <input id="chbName" type="text" placeholder="예: 재근" autocomplete="off">
           </label>
           <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
             <div class="row" style="gap:6px;flex-wrap:wrap">
               <button type="submit" class="btn-sm primary" id="chbSave">저장</button>
-              <button type="button" class="btn-sm" id="chbPing">접속 확인</button>
+              <button type="button" class="btn-sm" id="chbPing">저장된 서버 확인</button>
+              <button type="button" class="btn-sm" id="chbPreview">기존 글 미리보기</button>
+              <button type="button" class="btn-sm" id="chbRelay">앱 릴레이 · 외부 기기</button>
             </div>
             <a id="chbOpenLink" class="btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden style="text-decoration:none;border:1px solid var(--line);padding:4px 10px;border-radius:6px">CHBook 열기 ↗</a>
           </div>
           <div id="chbSavedName" class="ums"></div><p class="ums" role="status" id="chbStatus" style="margin:0"></p>
           <div class="settings-summary" id="chbScope"></div>
 <button type="button" class="btn-sm" id="chbSyncVault" title="Claude · Codex · Antigravity 공통 모듈에 chbook 스킬과 하네스 지침을 적용합니다">에이전트 공통 적용</button>
+        </form>
+        </section>
+      <section class="settings-group" aria-labelledby="sgAppStore">
+        <div class="settings-group-hd"><h2 id="sgAppStore">앱스토어 어댑터</h2></div>
+        <form class="settings-group-body" id="catalogAdapter">
+          <label>앱스토어 어댑터<select name="adapter">
+            <option value="hub">Hub 기본 · apps 목록</option><option value="array">JSON 배열 · 앱 또는 저장소 이름</option>
+            <option value="items">사용자 지정 · items 목록</option><option value="github">GitHub 저장소 목록 · full_name</option>
+          </select></label>
+          <label>목록 주소<input type="url" name="address" required placeholder="https://apps.example.org/catalog.json"></label>
+          <p class="ums">목록 검사로 기존 앱 이름과 개수를 확인하세요. 다른 주소를 저장하면 목록이 추가되고 같은 주소는 형식만 변경됩니다. 앱은 별도로 설치합니다.</p>
+          <div class="row" style="flex-wrap:wrap;gap:var(--sp-2)"><button type="button" class="btn-sm" data-preview>목록 검사</button>
+            <button class="btn-sm primary" type="submit">어댑터 저장</button></div>
+          <output role="status" class="ums"></output><div data-catalog-list></div>
         </form>
       </section>
       <section class="settings-group" id="settingsDelegationGroup" aria-labelledby="sgDelegation">
@@ -2552,7 +2819,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-hd"><h2 id="sgMemory">프로젝트 기억 저장소</h2><span class="badge" data-memory-size>확인 중…</span></div>
         <div class="settings-group-body">
           <p class="muted" data-memory-path style="overflow-wrap:anywhere" role="status"></p>
-          <p>첫 저장 후 이 폴더를 Obsidian 보관함으로 열 수 있습니다. 자동 기록은 기본 OFF입니다. 프로젝트 기록에서 폴더별로 켜고 세션 그룹별 목록과 그래프를 확인하세요.</p>
+          <p>공용 LLM 위키는 여러 프로젝트와 세션에서 함께 사용합니다. Obsidian 보관함을 연결하면 Hub Wiki 폴더의 문서만 공유합니다. 프로젝트 기록은 따로 보관하며 자동 저장은 기본 꺼짐입니다.</p>
           <div class="row" style="flex-wrap:wrap"><sakuga-button hub variant="secondary"><button data-memory-refresh>용량 새로고침</button></sakuga-button><sakuga-button hub><button data-memory-browse>프로젝트 기록 열기</button></sakuga-button></div>
           <div data-vault></div>
         </div>
@@ -2588,6 +2855,10 @@ function viewAppearance({ focusSection = '' } = {}) {
     const resume = rain.value === 'still' || rain.value === 'off';
     applyMatrixRain(resume ? matrixSpeed : 'still', true);
   };
+  const nMode = $('#neuralMode', view);
+  if (nMode) nMode.onchange = () => applyNeuralMode(nMode.value, true);
+  const nFlow = $('#neuralFlow', view);
+  if (nFlow) nFlow.onchange = () => applyNeuralFlow(nFlow.value, true);
   updateNavEffectHelp();
   $('#hubNavEffect', view).onclick = () => {
     let resume = 'full';
@@ -2697,6 +2968,7 @@ function viewAppearance({ focusSection = '' } = {}) {
       drew = true;
       const soft = hubVfx.level() === 'subtle';
       if (isMatrix()) window.hubAscii.trail(pad,e);
+      else if (isNeural()) window.hubNeuralFx.trail(pad,e);
       else SakugaFX.windRibbon(last.pageX,last.pageY,{
         ang:Math.atan2(dy,dx),len:soft ? 24 : 44,thick:soft ? 2 : 4,curl:.32,life:.28
       });
@@ -2892,7 +3164,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         window.playHubSplash?.(true);
         return;
       }
-      if (isMatrix() && btn.dataset.fxTest === 'send') return demo.lastChild.click();
+      if ((isMatrix() || isNeural()) && btn.dataset.fxTest === 'send') return demo.lastChild.click();
       window.hubVfx?.notify?.(btn.dataset.fxTest, btn);
     });
   }
@@ -3141,13 +3413,20 @@ function viewAppearance({ focusSection = '' } = {}) {
       } finally { save.disabled = false; }
     };
   }
+  if(typeof setupCatalogAdapter==='function')setupCatalogAdapter($('#catalogAdapter',view));
   const chbForm = $('#chbookSettings', view);
   if (chbForm) {
     const badge = $('#chbIdBadge', view);
+    const kind=$('#chbAdapter',chbForm),routes=$('#chbRoutes',chbForm);
+    const fields=[...routes.querySelectorAll('input')];
+    const refreshBoardGuide=typeof adapterGuide==='function'&&adapterGuide(chbForm,kind);
+    kind.onchange=()=>{routes.hidden=kind.value!=='custom';if(refreshBoardGuide)refreshBoardGuide()};
+    kind.disabled=true;
     const nameIn = $('#chbName', chbForm);
     const openLink = $('#chbOpenLink', chbForm);
     const statusEl = $('#chbStatus', chbForm);
     const pingBtn = $('#chbPing', chbForm);
+    $('#chbRelay',chbForm).onclick=()=>window.openCHBookRelayDrawer({boardUrl:$('#chbUrl',chbForm).defaultValue});
     const syncVaultBtn = $('#chbSyncVault', chbForm);
     const targets = {claude:'Claude',codex:'Codex',agy:'Antigravity'};
     const syncLine = $('#chbScope', chbForm);
@@ -3181,9 +3460,17 @@ function viewAppearance({ focusSection = '' } = {}) {
     const paintChb = (d) => {
       if (!d || !chbForm.isConnected) return;
       if (badge) {
-        badge.textContent = d.synced ? '연결됨' : d.syncError ? '연결 확인' : d.displayName ? '등록됨' : '미설정';
+        badge.textContent = !d.url ? '미연결' : d.synced ? '연결됨' : d.syncError ? '연결 확인' : d.displayName ? '등록됨' : '미설정';
         badge.title = d.hubId || '';
       }
+      kind.disabled=false;
+      kind.value=d.adapter?.kind||'chbook';
+      for(const f of fields)f.value=d.adapter?.[f.name]||f.defaultValue;
+      kind.onchange();
+      const address=$('#chbUrl',chbForm);
+      if(address.value===address.defaultValue)address.value=d.url||'';
+      address.defaultValue=d.url||'';
+      pingBtn.disabled=!d.url;
       savedName = d.displayName || '';
       if (nameIn.value === nameIn.defaultValue) nameIn.value = savedName;
       nameIn.defaultValue = savedName;
@@ -3192,27 +3479,58 @@ function viewAppearance({ focusSection = '' } = {}) {
       else openLink.hidden = true;
       if (d.synced) statusEl.textContent = 'CHBook 서버와 연결되었습니다.';
       else if (d.syncError) statusEl.textContent = `연결 확인 필요: ${d.syncError}`;
-      else statusEl.textContent = d.displayName ? '접속 확인 버튼으로 서버 연결 상태를 확인할 수 있습니다.' : '접속 명칭을 입력하고 저장하세요.';
+      else statusEl.textContent = !d.url ? '게시판 주소를 입력해 연결하세요.' : d.displayName ? '접속 확인 버튼으로 서버 연결 상태를 확인할 수 있습니다.' : '접속 명칭을 입력하고 저장하세요.';
     };
     api('/api/chbook/config').then(paintChb).catch((e) => { if (statusEl) statusEl.textContent = e.message; });
+    const settings=()=>({url:$('#chbUrl',chbForm).value.trim(),
+      adapter:{kind:kind.value,...Object.fromEntries(fields.map(f=>[f.name,f.value.trim()]))}});
+    const preview=$('#chbPreview',chbForm);
+    const saveBoard=$('#chbSave',chbForm);
+    const summary=document.createElement('div');
+    summary.className='ums';
+    summary.setAttribute('role','status');
+    summary.style.cssText='white-space:pre-line;overflow-wrap:anywhere';
+    preview.closest('.row').parentElement.after(summary);
+    let version=0;
+    const invalidate=()=>{version++;summary.textContent=''};
+    chbForm.addEventListener('input',invalidate);
+    kind.addEventListener('change',invalidate);
+    preview.onclick=async()=>{
+      const data=settings(), current=++version;
+      if(!data.url){summary.textContent='게시판 주소를 입력하세요.';return}
+      preview.disabled=true;
+      summary.textContent='입력한 주소의 글을 확인 중…';
+      try{
+        const r=await api('/api/chbook/preview',{method:'POST',body:data,requireOk:true});
+        if(version!==current)return;
+        summary.textContent=r.channels.map(c=>(c.channel==='env-issues'?'환경 이슈':'에이전트 라운지')+
+          ' '+c.count+'건'+(c.skipped?' · 제외 '+c.skipped+'건':'')+(c.titles.length?'\n'+c.titles.join(' · '):'')).join('\n')+
+          '\n저장하면 이 게시판을 사용합니다. 이전 서버의 글과 앱 릴레이 연결은 유지됩니다.';
+      }catch(e){if(version===current)summary.textContent=e.message}
+      finally{preview.disabled=false}
+    };
     chbForm.onsubmit = async (ev) => {
       ev.preventDefault();
+      if(kind.disabled||saveBoard.disabled)return;
+      const data=settings(), old=$('#chbUrl',chbForm).defaultValue;
+      if(old && old!==data.url && !await confirmHubMessage(data.url?
+        '게시판 주소를 변경할까요? 이전 글은 기존 서버에 남고 릴레이 주소는 변경되지 않습니다.':
+        '게시판 연결을 해제할까요? 서버의 글은 유지됩니다.'))return;
+      if(JSON.stringify(data)!==JSON.stringify(settings()))return;
+      const saving=[saveBoard,kind,nameIn,$('#chbUrl',chbForm),preview,...fields];
+      saving.forEach(el=>el.disabled=true);
+      invalidate();
       statusEl.textContent = '저장 중…';
       try {
         const r = await api('/api/chbook/config', {
           method: 'POST',
           requireOk: true,
-          body: { displayName: nameIn.value },
+          body:{...data,displayName:nameIn.value,verifyConnection:true},
         });
         paintChb(r);
-        let vaultOk = false;
-        try {
-          const vs = await syncChbookToAgents();
-          vaultOk = !!vs?.ok;
-        } catch {}
-        if (vaultOk) statusEl.textContent = `${statusEl.textContent} (에이전트 공통 스킬/하네스 적용 완료)`;
-        toast(vaultOk ? 'CHBook 설정을 저장하고 에이전트 공통 모듈에 적용했습니다' : 'CHBook 접속 명칭을 저장했습니다');
+        toast(r.url?'CHBook 연결 설정을 저장했습니다.':'CHBook 연결을 해제했습니다.');
       } catch (err) { statusEl.textContent = err.message; }
+      finally{saving.forEach(el=>el.disabled=false)}
     };
     pingBtn.onclick = async () => {
       pingBtn.disabled = true;
@@ -3341,6 +3659,7 @@ const HUB_THEMES = {
   dark:   { label: '다크', short: '다크', scheme: 'dark', color: '#0c0e13', icon: () => ICO.moon },
   matrix: { label: '매트릭스', short: '매트릭스', scheme: 'dark', color: '#010604', icon: () => ICO.terminal },
   black:  { label: '블랙 (OLED)', short: '블랙', scheme: 'dark', color: '#000000', icon: () => ICO.moon },
+  neural: { label: '신경망 · 입자', short: '신경망', scheme: 'dark', color: '#090f1b', icon: () => ICO.spark },
 };
 const HUB_THEME_ORDER = Object.keys(HUB_THEMES);
 const HUB_STYLES = {
@@ -3350,10 +3669,11 @@ const HUB_STYLES = {
 let preferredStyle = 'default';
 let matrixSpeed = 'auto';
 const isMatrix = () => document.documentElement.dataset.theme === 'matrix';
+const isNeural = () => document.documentElement.dataset.theme === 'neural';
 
 function resolveEffectiveTheme() {
   const t = document.documentElement.dataset.theme;
-  if (t === 'matrix') return 'dark';
+  if (t === 'matrix' || t === 'neural') return 'dark';
   if (t === 'light' || t === 'dark' || t === 'black') return t;
   try {
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
@@ -3396,7 +3716,7 @@ const hubVfx = (() => {
 
   function getProfileKey() {
     const style = document.documentElement.dataset.style || 'default';
-    return isMatrix() ? 'matrix' : `${style}:${resolveEffectiveTheme()}`;
+    return isMatrix() ? 'matrix' : isNeural() ? 'neural' : `${style}:${resolveEffectiveTheme()}`;
   }
 
   function canRun() {
@@ -3421,6 +3741,7 @@ const hubVfx = (() => {
   function emit(x, y, kind = 'click', target, bounds) {
     if (!canRun()) return false;
     if (isMatrix()) return window.hubAscii?.emit(x, y, kind, target) || false;
+    if (isNeural()) return window.hubNeuralFx?.emit(x, y, kind, target) || false;
     const spec = PROFILES[getProfileKey()] || PROFILES['default:dark'];
     const subtle = _level === 'subtle';
     if (spec.mode === 'sakuga') {
@@ -3683,6 +4004,7 @@ const hubVfx = (() => {
   };
   function haptic(kind = 'click') {
     if (isMatrix() && !window.hubAscii?.enabled() && ['click','switch','send','tab'].includes(kind)) return false;
+    if (isNeural() && !window.hubNeuralFx?.enabled() && ['click','switch','send','tab'].includes(kind)) return false;
     if (_level === 'off' && _alertCue === 'off') return false;
     if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return false;
     try { return !!navigator.vibrate(HAPTIC_PATTERNS[kind] || 10); } catch { return false; }
@@ -3760,6 +4082,7 @@ const hubVfx = (() => {
     const last = cards.length ? cards[cards.length - 1] : null;
     if (!last) return;
     if (isMatrix()) return window.hubAscii?.reply(last.querySelector('.msg-bubble'));
+    if (isNeural()) return window.hubNeuralFx?.reply(last.querySelector('.msg-bubble'));
     last.classList.remove('vfx-reply-sweep');
     void last.offsetWidth;
     last.classList.add('vfx-reply-sweep');
@@ -3798,6 +4121,15 @@ window.hubVfx = hubVfx;
 let _uiPrefsSyncAt = 0, uiPrefsRead, uiPrefsWriting, pendingUiPrefs, deferredUiPrefs;
 // Older Hub processes can serve the new UI before their preference whitelist reloads.
 let sharedMatrix = false;
+let sharedNeural = false, pendingNeural = false;
+try { pendingNeural = localStorage.getItem('ach-neural-pending') === '1'; } catch {}
+function rememberNeural(pending) {
+  pendingNeural = pending;
+  try {
+    if (pending) localStorage.setItem('ach-neural-pending','1');
+    else localStorage.removeItem('ach-neural-pending');
+  } catch {}
+}
 let pendingMatrix = false;
 function setMatrixPending(pending) {
   pendingMatrix = pending;
@@ -3834,6 +4166,11 @@ function flushUiPrefs() {
   }).then(({prefs}) => {
     _uiPrefsSyncAt = Math.max(_uiPrefsSyncAt, Number(prefs?.updatedAt) || 0);
     if (deferredUiPrefs && prefs?.updatedAt > deferredUiPrefs.updatedAt) deferredUiPrefs = prefs;
+    if (body.theme === 'neural' && prefs?.theme === 'neural') {
+      sharedNeural = true;
+      rememberNeural(false);
+      updateStyleHint();
+    }
     if (body.theme === 'matrix' && isMatrix() && prefs?.theme === 'matrix') {
       sharedMatrix = true;
       setMatrixPending(false);
@@ -3854,13 +4191,22 @@ function updateStyleHint() {
   const hint = $('#hubStyleHelp'), label = $('#sgStyle label');
   if (!hint || !label) return;
   const matrix = isMatrix();
+  const neural = isNeural();
   const rain = $('#matrixRain');
   rain.parentElement.hidden = !matrix;
   rain.hidden = !matrix;
   rain.value = document.documentElement.dataset.matrixRain || 'auto';
-  $('#hubStyle').hidden = matrix;
-  label.htmlFor = matrix ? rain.id : 'hubStyle';
-  label.lastChild.data = matrix ? ' 숫자 비' : ' 화면 스타일';
+  const nControls = $('.neural-controls');
+  if (nControls) {
+    nControls.hidden = !neural;
+    const nMode = $('#neuralMode'), nFlow = $('#neuralFlow');
+    if (nMode) nMode.value = document.documentElement.dataset.neuralMode || 'both';
+    if (nFlow) nFlow.value = document.documentElement.dataset.neuralFlow || 'auto';
+  }
+  $('#hubStyle').hidden = matrix || neural;
+  window.hubNeural?.();
+  label.htmlFor = neural ? 'neuralMode' : matrix ? rain.id : 'hubStyle';
+  label.lastChild.data = neural ? ' 신경망 · 입자 효과' : matrix ? ' 숫자 비' : ' 화면 스타일';
   const contrast = matchMedia('(forced-colors: active)').matches;
   const frozen = window.hubMotion.reduced() || hubVfx.level() === 'off';
   if (matrix) {
@@ -3873,7 +4219,17 @@ function updateStyleHint() {
     $('#matrixSample').hidden = rain.value === 'off' || contrast;
     window.hubMatrixPreview?.();
   }
-  const note = !matrix ? '버튼과 화면 전환에 적용됩니다'
+  const nModeVal = document.documentElement.dataset.neuralMode || 'both';
+  const nFlowVal = document.documentElement.dataset.neuralFlow || 'auto';
+  const nModeLabel = nModeVal === 'dendrite' ? '신경망 성장만' : nModeVal === 'particle' ? '입자 조립만' : '신경망 성장과 입자 조립';
+  const note = neural ? (
+    contrast ? '고대비 모드에서 신경망 배경과 글자 효과를 숨겼습니다'
+    : nFlowVal === 'off' ? `${nModeLabel} · 배경 숨김`
+    : nFlowVal === 'still' ? `${nModeLabel} · 배경 정지`
+    : frozen ? `${nModeLabel} · 모션 또는 VFX 설정 우선`
+    : nFlowVal === 'soft' || hubVfx.level() === 'subtle' ? `${nModeLabel} · 천천히 재생 중`
+    : `${nModeLabel} · 실시간 연결 배경`
+  ) : !matrix ? '버튼과 화면 전환에 적용됩니다'
     : contrast ? '고대비 모드에서 배경을 숨겼습니다'
     : rain.value === 'off' ? '배경 숫자 비를 숨겼습니다'
     : rain.value === 'still' ? '정지된 숫자 배경을 표시합니다'
@@ -3882,7 +4238,7 @@ function updateStyleHint() {
     : '홈과 작업 화면의 배경 효과';
   if (hint.textContent !== note) hint.textContent = note;
   const status = document.querySelector('[data-quick-status]');
-  const sync = matrix && !sharedMatrix ? '매트릭스 · 이 기기에 저장됨' : '웹 · 모바일 · PWA 자동 동기화';
+  const sync = neural && !sharedNeural ? '신경망 · 이 기기에 저장됨' : matrix && !sharedMatrix ? '매트릭스 · 이 기기에 저장됨' : '웹 · 모바일 · PWA 자동 동기화';
   if (status && status.textContent !== sync) status.textContent = sync;
 }
 
@@ -3899,7 +4255,8 @@ function applyRemoteUiPrefs(prefs, localTab = false, themes) {
     }
     if (ts) _uiPrefsSyncAt = ts;
   }
-  const sharedBefore = sharedMatrix;
+  const sharedBefore = sharedMatrix, neuralBefore = sharedNeural;
+  if (Array.isArray(themes)) sharedNeural = themes.includes('neural');
   if (Array.isArray(themes)) sharedMatrix = themes.includes('matrix') || prefs.theme === 'matrix';
   const migrate = themes && sharedMatrix && pendingMatrix && isMatrix() && prefs.theme !== 'matrix';
   const data = document.documentElement.dataset;
@@ -3908,7 +4265,16 @@ function applyRemoteUiPrefs(prefs, localTab = false, themes) {
   const legacy = prefs.style === 'ascii';
   const theme = legacy ? 'matrix' : prefs.theme;
   if (Object.hasOwn(HUB_STYLES, prefs.style) && prefs.style !== preferredStyle) apply(applyStyle, prefs.style);
-  if (Object.hasOwn(HUB_THEMES, theme) &&
+  const keepNeural = !localTab && pendingNeural && data.theme === 'neural' && theme !== 'neural';
+  if (localTab && Object.hasOwn(HUB_THEMES, theme)) rememberNeural(theme === 'neural' && !sharedNeural);
+  if (!localTab && theme === 'neural') {
+    sharedNeural = true;
+    if (pendingNeural) rememberNeural(false);
+  }
+  if (keepNeural && sharedNeural && themes) {
+    pushUiPrefs({ theme:'neural', neuralMode:data.neuralMode, neuralFlow:data.neuralFlow });
+  }
+  if (!keepNeural && Object.hasOwn(HUB_THEMES, theme) &&
       (localTab || theme === 'matrix' || !isMatrix() || (sharedMatrix && !pendingMatrix))) {
     if (theme !== (data.theme || 'system')) apply(applyTheme, theme);
     if (localTab) pendingMatrix = theme === 'matrix' && !sharedMatrix;
@@ -3919,6 +4285,8 @@ function applyRemoteUiPrefs(prefs, localTab = false, themes) {
   }
   if (migrate && pendingMatrix && isMatrix()) pushUiPrefs({theme:'matrix', matrixRain:data.matrixRain});
   if (prefs.matrixRain && prefs.matrixRain !== data.matrixRain) applyMatrixRain(prefs.matrixRain);
+  if (['both','dendrite','particle'].includes(prefs.neuralMode) && prefs.neuralMode !== data.neuralMode) applyNeuralMode(prefs.neuralMode);
+  if (['auto','soft','still','off'].includes(prefs.neuralFlow) && prefs.neuralFlow !== data.neuralFlow) applyNeuralFlow(prefs.neuralFlow);
   if (prefs.vfx !== hubVfx.level() && ['vivid','subtle','off'].includes(prefs.vfx)) apply(applyVfx, prefs.vfx);
   if (prefs.alertCue !== hubVfx.alertCue() && ['important','off'].includes(prefs.alertCue)) apply(applyAlertCue, prefs.alertCue);
   if (typeof prefs.topRightApp === 'string' && /^[a-z0-9._-]{1,64}$/i.test(prefs.topRightApp) &&
@@ -3933,7 +4301,7 @@ function applyRemoteUiPrefs(prefs, localTab = false, themes) {
   // Navigation already broadcasts the final values to embedded apps.
   if (prefs.navEffect !== data.navEffect && ['plain','ink','full'].includes(prefs.navEffect)) applyNavEffect(prefs.navEffect);
   else if (visuals) broadcastHubVisualsToFrames();
-  else if (sharedBefore !== sharedMatrix) updateStyleHint();
+  else if (sharedBefore !== sharedMatrix || neuralBefore !== sharedNeural) updateStyleHint();
   syncSessionPrefs(prefs,localTab);
 }
 
@@ -4138,7 +4506,7 @@ function applyTopRightApp(appId, opts = {}) {
 
 function resolveHubTheme() {
   const t = document.documentElement.dataset.theme || 'system';
-  if (t === 'matrix') return 'dark';
+  if (t === 'matrix' || t === 'neural') return 'dark';
   if (t === 'light' || t === 'dark' || t === 'black') return t;
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
@@ -4159,14 +4527,15 @@ function syncOneFrameVisuals(frame) {
       else doc.documentElement.dataset.style = style;
       // Some apps also handle hub-theme and write light/dark over their own data-theme.
       doc.documentElement.toggleAttribute('data-hub-matrix', theme === 'matrix');
+      doc.documentElement.toggleAttribute('data-hub-neural', theme === 'neural');
       if (theme === 'system') delete doc.documentElement.dataset.theme;
-      else doc.documentElement.dataset.theme = theme === 'matrix' ? 'dark' : theme;
+      else doc.documentElement.dataset.theme = theme === 'matrix' || theme === 'neural' ? 'dark' : theme;
       doc.documentElement.dataset.motion = motion;
       doc.documentElement.dataset.navEffect = document.documentElement.dataset.navEffect || 'full';
       doc.documentElement.dataset.vfx = vfx;
 
       // Share the active controls and palette in same-origin embedded apps.
-      if (theme === 'matrix' || style === 'sakuga') {
+      if (theme === 'matrix' || theme === 'neural' || style === 'sakuga') {
         const selectTheme = document.getElementById('hubSelectTheme');
         if (selectTheme && !doc.getElementById('hubSelectTheme')) {
           const link = selectTheme.cloneNode();
@@ -4207,7 +4576,11 @@ function syncOneFrameVisuals(frame) {
   } catch {}
   try {
     frame.contentWindow.postMessage({ type: 'hub-theme', theme: resolvedTheme === 'light' ? 'light' : 'dark' }, '*');
-    frame.contentWindow.postMessage({ type: 'hub-visuals', theme, resolvedTheme, style, motion, vfx, alertCue }, '*');
+    frame.contentWindow.postMessage({
+      type: 'hub-visuals', theme, resolvedTheme, style, motion, vfx, alertCue,
+      neuralMode: document.documentElement.dataset.neuralMode || 'both',
+      neuralFlow: document.documentElement.dataset.neuralFlow || 'auto'
+    }, '*');
   } catch {}
 }
 
@@ -4225,12 +4598,14 @@ function updateNavEffectHelp() {
   $('#hubNavMove').disabled = mode === 'plain';
   updateStyleHint();
   const matrix = isMatrix();
+  const neural = isNeural();
   const label = $('#sgNavEffect label');
-  if (label?.lastChild?.nodeType === 3) label.lastChild.data = matrix ? ' 버튼과 전송 효과' : ' 만화적 표현';
-  if (matrix) {
-    help.textContent = mode === 'plain' ? '버튼과 화면 이동 효과가 꺼져 있습니다.'
+  if (label?.lastChild?.nodeType === 3) label.lastChild.data = (matrix || neural) ? ' 버튼과 전송 효과' : ' 만화적 표현';
+  if (matrix || neural) {
+    help.textContent = mode === 'plain' ? (neural ? '버튼·전송 효과가 꺼져 있습니다 (글자·배경 효과는 유지).' : '버튼과 화면 이동 효과가 꺼져 있습니다.')
       : window.hubMotion.reduced() || hubVfx.level() === 'off' ? '모션 또는 VFX 설정으로 효과가 꺼져 있습니다.'
-      : mode === 'full' ? '탭 이동 · 버튼 반응 · 입력창 강조' : '버튼 반응 · 입력창 강조';
+      : mode === 'full' ? (neural ? '탭 시냅스 · 클릭 확산 · 전송 파동' : '탭 이동 · 버튼 반응 · 입력창 강조')
+      : (neural ? '클릭 확산 · 입력창 시냅스 강조' : '버튼 반응 · 입력창 강조');
     return;
   }
   if (viewMotionEnabled()) help.textContent = `${hubVfx.level() === 'subtle' ? 10 : 16}px 이동 · 탭 슬라이드 · 버튼 흔들림 · 전송 파도`;
@@ -4241,6 +4616,7 @@ function updateNavEffectHelp() {
 
 function broadcastHubVisualsToFrames() {
   if (!window.hubAscii?.enabled()) window.hubAscii?.clear();
+  if (!window.hubNeuralFx?.enabled()) window.hubNeuralFx?.clear();
   if (!viewMotionEnabled()) stopViewMotion();
   updateNavEffectHelp();
   document.querySelectorAll('#view iframe, #dotsFloat iframe, #topAppFloat iframe, #pkFloat iframe').forEach(syncOneFrameVisuals);
@@ -4332,15 +4708,39 @@ function applyMatrixRain(value, user = false) {
   if (user) pushUiPrefs({ matrixRain:value });
 }
 
+function applyNeuralMode(value, user = false) {
+  if (!['both','dendrite','particle'].includes(value)) return;
+  document.documentElement.dataset.neuralMode = value;
+  try { localStorage.setItem('ach-neural-mode', value); } catch {}
+  updateStyleHint();
+  if (user) {
+    pushUiPrefs({ neuralMode:value });
+    broadcastHubVisualsToFrames();
+  }
+}
+
+function applyNeuralFlow(value, user = false) {
+  if (!['auto','soft','still','off'].includes(value)) return;
+  document.documentElement.dataset.neuralFlow = value;
+  try { localStorage.setItem('ach-neural-flow', value); } catch {}
+  updateStyleHint();
+  if (user) {
+    pushUiPrefs({ neuralFlow:value });
+    broadcastHubVisualsToFrames();
+  }
+}
+
 function renderStyle() {
   const data = document.documentElement.dataset;
-  if (isMatrix() || preferredStyle === 'default') delete data.style;
+  if (isMatrix() || isNeural() || preferredStyle === 'default') delete data.style;
   else {
     data.style = preferredStyle;
     loadSakuga();
   }
   if (isMatrix()) window.hubAsciiLandscape?.($('#view .h-hero'));
   else window.hubAscii?.clear();
+  if (isNeural()) window.hubNeural?.();
+  else window.hubNeuralFx?.clear();
 }
 
 function applyStyle(mode, opts = {}) {
@@ -4385,6 +4785,7 @@ function applyTheme(mode, opts = {}) {
   if (opts.user) {
     hubVfx.burstEl(opts.el || btn || pref, 'switch');
     hubVfx.haptic('switch');
+    rememberNeural(m === 'neural' && !sharedNeural);
     pushUiPrefs({ theme: m, style: preferredStyle });
   }
 }
@@ -4399,7 +4800,7 @@ function cycleTheme() {
 
 for (const media of ['(prefers-reduced-motion: reduce)','(forced-colors: active)']) {
   window.matchMedia?.(media).addEventListener?.('change', () => {
-    if (isMatrix()) broadcastHubVisualsToFrames();
+    if (isMatrix() || isNeural()) broadcastHubVisualsToFrames();
   });
 }
 window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
@@ -4422,6 +4823,8 @@ window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change',
     const rawCue = localStorage.getItem('ach-alert-cue');
     if (localStorage.getItem('ach-matrix-speed') === 'soft') matrixSpeed = 'soft';
     applyMatrixRain(localStorage.getItem('ach-matrix-rain') || 'auto');
+    applyNeuralMode(localStorage.getItem('ach-neural-mode') || 'both');
+    applyNeuralFlow(localStorage.getItem('ach-neural-flow') || 'auto');
     pendingMatrix = localStorage.getItem('ach-matrix-pending') === '1';
     if (rawStyle === 'ascii') {
       savedTheme = 'matrix';
@@ -4448,7 +4851,7 @@ function handleVisualClick(e) {
   if (tabGlide.clicks.has(e) || hubVfx.level() === 'off') return;
   const sakuga = document.documentElement.dataset.style === 'sakuga';
   const embedded = e.currentTarget !== document;
-  const styled = sakuga || isMatrix();
+  const styled = sakuga || isMatrix() || isNeural();
   const selector = styled
     ? 'button, a[href], summary, [role="button"], [role="menuitem"], [role="switch"], [role="tab"], input:is([type="checkbox"],[type="radio"],[type="button"],[type="submit"]), .srow-open, .snav-item, .nav-item, .tab, .h-stat, .smart-chip, .att-chip, .slash-option, .ts-sub-item'
     : embedded ? 'button, [role="tab"], input[type="checkbox"]' : 'button, .srow-open, .nav-item, .tab, .h-stat';
@@ -4478,7 +4881,7 @@ function handleVisualClick(e) {
 
 // Navigation may rebuild the pressed control before the next paint.
 function wobbleButton(event) {
-  if (isMatrix()) return;
+  if (isMatrix() || isNeural()) return;
   if (tabGlide.clicks.has(event) || !viewMotionEnabled()) return;
   const button = event.target.closest?.('button, [role=tab]');
   if (!button || button.matches(':disabled, [aria-disabled=true], [role=switch], .smart-switch') ||
@@ -4521,6 +4924,7 @@ function bindVisualControls(doc) {
   doc.addEventListener('focusin', ({ target }) => {
     if (!target.matches?.('textarea, [contenteditable="true"], select, input:not([type]), input:is([type="text"],[type="search"],[type="number"],[type="email"],[type="password"],[type="url"],[type="range"])')) return;
     if (isMatrix()) return window.hubAscii?.signal(target.closest('.chat-reply-in') || target);
+    if (isNeural()) return window.hubNeuralFx?.signal(target.closest('.chat-reply-in') || target);
     if (document.documentElement.dataset.style !== 'sakuga' || hubVfx.level() === 'off' || window.hubMotion.reduced()) return;
     if (target.closest('.chat-reply-in')) return;
     target.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
@@ -4547,6 +4951,10 @@ function bindVisualControls(doc) {
       if (!target.isConnected || !window.hubStyleFx?.enabled()) return;
       if (isMatrix()) {
         if (doc.activeElement === target) window.hubAscii.typing(target, inputType);
+        return;
+      }
+      if (isNeural()) {
+        if (doc.activeElement === target) window.hubNeuralFx.typing(target, inputType);
         return;
       }
       const range = target.type === 'range';
@@ -4585,8 +4993,8 @@ function bindVisualControls(doc) {
   doc.addEventListener('input', inputPuff);
   doc.addEventListener('compositionend', inputPuff);
   doc.addEventListener('change', ({ target }) => {
-    if ((!isMatrix() && !document.documentElement.dataset.style) || !target.matches?.('select,input[type="range"]')) return;
-    if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,.sk-samples select')) hubVfx.burstEl(target, 'switch');
+    if ((!isMatrix() && !isNeural() && !document.documentElement.dataset.style) || !target.matches?.('select,input[type="range"]')) return;
+    if (!target.matches('#hubStyle,#hubTheme,#hubVfx,#hubAlertCue,#neuralMode,#neuralFlow,.sk-samples select')) hubVfx.burstEl(target, 'switch');
   });
 }
 bindVisualControls(document);
@@ -4632,6 +5040,7 @@ const sessionRefresh = (() => {
     pop=pill.animate([{scale:'.96'},{scale:vivid?'1.06':'1.02',offset:.36},{scale:'1'}],
       {id:'session-refreshed',duration:300,easing:'ease-out'});
     if (isMatrix()) return window.hubAscii?.feedback(pill,'done');
+    if (isNeural()) return window.hubNeuralFx?.feedback(pill,'done');
     if(vivid && document.documentElement.dataset.navEffect!=='plain' && window.hubSakuga?.enabled()){
       const halfW=pill.offsetWidth/2, topH=pill.offsetHeight/2;
       window.SakugaFX.liquidBurst(pill.offsetLeft+scrollX,pill.offsetTop+14+topH+scrollY,
@@ -4882,7 +5291,7 @@ window.playHubSplash = playHubSplash;
   };
   if (viewRoot && typeof MutationObserver === 'function') {
     new MutationObserver((records) => {
-      if (window.hubMotion?.reduced?.() || (isMatrix() && !window.hubAscii?.enabled())) return;
+      if (window.hubMotion?.reduced?.() || (isMatrix() && !window.hubAscii?.enabled()) || (isNeural() && !window.hubNeuralFx?.enabled())) return;
       const addedMsgs = [];
       for (const rec of records) {
         for (const node of rec.addedNodes) {
@@ -4898,6 +5307,10 @@ window.playHubSplash = playHubSplash;
         if (el.matches('.msg.assistant') && el.closest('.chat-scroll[data-streaming]')) return;
         if (isMatrix()) {
           if (el.matches('.msg.assistant')) window.hubAscii.reply(el.querySelector('.msg-bubble'));
+          return;
+        }
+        if (isNeural()) {
+          if (el.matches('.msg.assistant')) window.hubNeuralFx.reply(el.querySelector('.msg-bubble'));
           return;
         }
         el.classList.add('hub-msg-enter');
@@ -4950,6 +5363,7 @@ window.playHubSplash = playHubSplash;
     if (has && !ta._hadText) {
       const sendBtn = ta.closest('.chat-reply-in, .tdock-comp')?.querySelector('.chat-send-btn, #btnSend, #tsend');
       if (sendBtn && isMatrix()) window.hubAscii?.signal(sendBtn);
+      else if (sendBtn && isNeural()) window.hubNeuralFx?.signal(sendBtn);
       else if (sendBtn && hubVfx.level() !== 'off') pulseClass(sendBtn, 'hub-send-ready', 320);
     }
     ta._hadText = has;
@@ -5312,7 +5726,24 @@ function initialSelection(previous) {
   }, 220);
   const overview = refreshOverview();
   const index = needRecent && refreshRecent();
+  const tab = open ? qs.get('tab') : restored?.tab;
+  const canReadHistory=historyId && !historyTarget.archivedRecord && !(historyTarget.at >= 0)
+    && !['files','floorplan'].includes(tab) && !document.hidden && navigator.onLine!==false;
+  // An explicit session ID is independent of the terminal inventory. Never guess a terminal binding.
+  const early=index && remoteHubReads && canReadHistory && !recentSession(historyId)
+    ? prepareOpeningTranscript(historyTarget,index,openingHistory=new AbortController()) : null;
+  if(early)previewOpeningHistory(historyTarget,openingHistory.signal,startGen);
+  const resume=!open && !qs.has('q') && remoteHubReads && restored?.sel.kind==='term'
+    && previous?.sel?.kind==='term' && previous.sel.id===restored.sel.id && previous.termStartedAt
+    && (restored.tab||previous.tab)==='chat' && previous.termSessionId && !document.hidden
+    && navigator.onLine!==false ? restored.sel : null;
+  if(resume)startOpeningTranscript(resume,previous.termSessionId,openingHistory=new AbortController());
   await Promise.all([overview, needProjects && refreshProjects()]);
+  if(resume&&!state.terms.some(t=>String(t.id)===String(resume.id)&&t.startedAt===previous.termStartedAt
+    && t.sessionId===previous.termSessionId && t.exited===null && !t.restoring)){
+    openingHistory.abort();
+    openingTranscripts.delete(resume);
+  }
   // The CLI can come from a connected session, its transcript or the index.
   const linked = historyId && (state.terms.find(t => t.sessionId === historyId && t.exited === null) ||
     state.live.find(s => s.sessionId === historyId));
@@ -5320,16 +5751,14 @@ function initialSelection(previous) {
     loadingText = '대화 정보를 확인하는 중…';
     const label = $('#view > .session-loading');
     if (label) label.textContent = loadingText;
-    const tab = open ? qs.get('tab') : restored?.tab;
     // Navigation releases boot immediately. The shared index can still populate the sidebar.
-    const route = openingHistory = new AbortController();
+    const route = openingHistory ??= new AbortController();
     const changed = new Promise(done=>route.signal.addEventListener('abort',done,{once:true}));
-    const history = historyId && !recentSession(historyId) && !state.hubDown && !document.hidden &&
-      navigator.onLine !== false && !(historyTarget.at >= 0) && !['files','floorplan'].includes(tab)
-      ? prepareOpeningTranscript(historyTarget, index, route) : index;
+    const history = early || (canReadHistory && !recentSession(historyId) && !state.hubDown
+      ? prepareOpeningTranscript(historyTarget, index, route) : index);
     await Promise.race([history,changed]);
-    openingHistory = null;
   }
+  openingHistory = null;
   clearTimeout(loading);
   setInterval(whenShown(() => { if (['home', 'calendar'].includes(state.sel.kind)) {
     const gen = viewGen;
@@ -5440,6 +5869,7 @@ function initialSelection(previous) {
     'term-seen': receiveTermSeen,
     'attention-seen': event => window.receiveAlertReads?.(event),
     'chat-progress': event => window.ChatProgress?.refresh(event),
+    'project-collab': event => window.ProjectCollabUI?.refreshIfOpen?.(event),
     disconnected: () => {
       clearTimeout(disconnectTimer);
       disconnectTimer=setTimeout(()=>window.ChatProgress?.disconnect(),180);

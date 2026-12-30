@@ -25,7 +25,9 @@ function projectTimeRow({ t, times }, start, end) {
 
 function projectTaskTimingHTML(t) {
   if (!t.timeline?.length) return '';
-  const tests = [['사전 테스트', t.testTimes?.before], ['통합 테스트', t.testTimes?.integration]].map(([name, test]) => {
+  const tests = [['사전 테스트', t.testTimes?.before], ['통합 테스트', t.testTimes?.integration],
+    ['통합 동작 테스트', t.testTimes?.integrationBehavior],
+    ['통합 변경 검사 (git diff --check)', t.testTimes?.integrationDiff]].map(([name, test]) => {
     if (!test) return '';
     const result = !test.finishedAt ? '실행 중' : test.ran === false ? '미실행' : test.ok ? '통과' : '실패';
     const elapsed = test.finishedAt && test.ran ? ' · ' + fmtPlanElapsed(test.finishedAt - test.startedAt) : '';

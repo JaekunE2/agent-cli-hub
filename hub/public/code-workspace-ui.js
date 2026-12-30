@@ -75,11 +75,13 @@
     const sel = state?.sel || {};
     if (sel.kind === 'term') {
       const t = (state.terms || []).find((x) => String(x.id) === String(sel.id));
-      if (t?.cwd) return t.cwd;
+      if (t?.cwd || t?.codeRoot) return t.cwd || t.codeRoot;
+      if (window.HUB_RELAY_NATIVE) return '';
     }
     if (sel.kind === 'projects' && sel.id) {
       const p = (state.projects || []).find((x) => String(x.id) === String(sel.id));
-      if (p?.cwd) return p.cwd;
+      if (p?.cwd || p?.codeRoot) return p.cwd || p.codeRoot;
+      if (window.HUB_RELAY_NATIVE) return '';
     }
     if (sel.kind === 'recent' && sel.id) {
       const r = recentSession(sel.id) || sel.archivedRecord;
@@ -259,8 +261,14 @@
 
     const treeEl = host.querySelector('[data-cw-tree]');
     const rootPathEl = host.querySelector('[data-cw-root-path]');
+    const displayPath = path => path.replace(/^hub-git\/[a-f0-9]{32}(?=\/|$)/, '작업 폴더');
+    const showLabel = root => {
+      rootPathEl.dataset.root = root;
+      rootPathEl.textContent = displayPath(root);
+      host.querySelector('[data-cw-change-root]').hidden = !!window.HUB_RELAY_NATIVE;
+    };
     const showRoot = root => {
-      rootPathEl.textContent = root;
+      showLabel(root);
       window.showEditOverlaps?.(host.querySelector('[data-cw-overlaps]'), curCwd, root);
     };
     const filesPane = host.querySelector('[data-cw-files-pane]');
@@ -329,7 +337,7 @@
 
     const renderTabs = () => {
       tabsEl.innerHTML = [...tabs.values()].map(tab => `<span class="cw-file-tab">
-        <button type="button" class="btn-sm${tab === curFile ? ' primary' : ''}" aria-pressed="${tab === curFile}" data-cw-switch="${esc(tab.abs)}" title="${esc(tab.abs)}">${esc(base(tab.path))}${tab.saving ? ' …' : tab.failed ? ' !' : unsaved(tab) ? ' ●' : ''}</button>
+        <button type="button" class="btn-sm${tab === curFile ? ' primary' : ''}" aria-pressed="${tab === curFile}" data-cw-switch="${esc(tab.abs)}" title="${esc(displayPath(tab.abs))}">${esc(base(tab.path))}${tab.saving ? ' …' : tab.failed ? ' !' : unsaved(tab) ? ' ●' : ''}</button>
         <button type="button" class="ghost btn-sm" data-cw-close-tab="${esc(tab.abs)}" ${tab.saving || tab.restoring ? 'disabled' : ''} aria-label="${esc(base(tab.path))} · ${closeLabel}">${window.UI_ICO.close}</button>
       </span>`).join('');
     };
@@ -454,7 +462,7 @@
             ${open ? renderTreeHTML(it.path, depth + 1) : ''}
           </div>`;
         }
-        const isSel = curFile?.root === rootPathEl.textContent && curFile.path === it.path;
+        const isSel = curFile?.root === rootPathEl.dataset.root && curFile.path === it.path;
         return `<div class="cw-tree-item"><button type="button" class="cw-row cw-file${isSel ? ' on' : ''}" draggable="true" style="padding-left:${pad + 12}px" data-cw-open="${esc(it.path)}" title="${esc(it.path)}">
           <span class="cw-fname">${esc(it.name)}</span>
         </button><button type="button" class="ghost btn-sm" data-cw-menu aria-haspopup="menu" aria-label="${esc(it.name)} · ${actionsLabel}">${window.UI_ICO.more}</button></div>`;
@@ -463,7 +471,7 @@
 
     const paintTree = async () => {
       if (!curCwd) { treeEl.innerHTML = '<div class="ums">작업 폴더가 지정되지 않았습니다.</div>'; return; }
-      if (!dirCache.has('')) rootPathEl.textContent = curCwd;
+      if (!dirCache.has('')) showLabel(curCwd);
       const cache = dirCache;
       if (!dirCache.has('') && !failed.has('')) await loadDir('');
       if (!treeEl.isConnected || cache!==dirCache) return;
@@ -514,7 +522,7 @@
       showEditor(!!tab);
       if (!tab) findBar.hidden = true;
       pathEl.textContent = tab?.path || '파일을 선택하세요';
-      pathEl.title = tab?.abs || '';
+      pathEl.title = displayPath(tab?.abs || '');
       ta.disabled = !tab;
       if (ta.value !== (tab?.value || '')) ta.value = tab?.value || '';
       selectionEl.hidden = true;
@@ -529,7 +537,7 @@
         tabsEl.scrollLeft=Math.min(x,Math.max(tabsEl.scrollLeft,right));
       });
       treeEl.querySelectorAll('.cw-file.on').forEach(el => el.classList.remove('on'));
-      if (tab?.root === rootPathEl.textContent) treeEl.querySelector(`.cw-file[data-cw-open="${CSS.escape(tab.path)}"]`)?.classList.add('on');
+      if (tab?.root === rootPathEl.dataset.root) treeEl.querySelector(`.cw-file[data-cw-open="${CSS.escape(tab.path)}"]`)?.classList.add('on');
       lineBadge.hidden = true;
       traceMark=null;
       if (goLine?.line) {
@@ -795,11 +803,11 @@
     const fileOperation = async (action, source = '') => {
       if (!curCwd) return;
       const cwd = curCwd;
-      const root = rootPathEl.textContent;
+      const root = rootPathEl.dataset.root;
       const affected = [...tabs.values()].filter(tab => tab.root === root && (tab.path === source || tab.path.startsWith(source + '/')));
       if (affected.some(tab => unsaved(tab) || tab.restoring)) return toast('먼저 수정 중인 파일을 저장하세요.');
       const name = action === 'trash'
-        ? (await confirmHubAction({title:'백업 폴더로 이동',target:workspacePath(root,source),detail:'Hub 백업으로 옮깁니다. 이동 직후 알림에서 되돌릴 수 있습니다.',action:'이동'}) ? source : null)
+        ? (await confirmHubAction({title:'백업 폴더로 이동',target:displayPath(workspacePath(root,source)),detail:'Hub 백업으로 옮깁니다. 이동 직후 알림에서 되돌릴 수 있습니다.',action:'이동'}) ? source : null)
         : await chooseCodePath(root, action, source);
       if (!host.isConnected || curCwd !== cwd) return;
       if (!name?.trim()) return;

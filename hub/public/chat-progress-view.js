@@ -8,7 +8,7 @@ const progressLabels = {
 };
 // A final reply can end the turn without certifying 100% task completion.
 function progressDisplayStatus(row) {
-  if(row?.channel==='goal'){
+  if(isGoalRound(row)){
     if(row.continuing)return 'continuing';
     if(row.status==='stopped' && ['paused','blocked'].includes(row.reason))return row.reason;
   }
@@ -96,9 +96,7 @@ function progressEstimate(row, status, planned=[]) {
   if(shown && shown.finish>last.at && phase!=='analysis' && phase!=='design') return {...shown,at:last.at};
 }
 // The first window is a rough pace estimate, never a measured completion time.
-function progressWindow(row,status,recent=[],archived=[]) {
-  if(status!=='running' || !row || row.confirming || row.endedAt || !Number.isFinite(row.startedAt)) return;
-  const goal=row.channel==='goal';
+function previousWorkTimes(row,goal,recent,archived){
   const candidates=recent.filter(r=>r.status==='done' && !r.previousAttempts?.length && !r.partialWaits)
     .map(r=>({...r,waitMs:r.waits?progressWorkingRow(r).startedAt-r.startedAt:undefined,
       phase:r.history?.[0]?.message?.match(/^\[([\w-]+)\]/)?.[1].toLowerCase()}))
@@ -110,6 +108,16 @@ function progressWindow(row,status,recent=[],archived=[]) {
   const similar=measured.filter(r=>phase && r.phase===phase);
   const samples=(similar.length>=3?similar:measured.length?measured:candidates)
     .slice(0,7).map(r=>r.endedAt-r.startedAt-(r.waitMs??0)).sort((a,b)=>a-b);
+  return {samples,measured:measured.length>0};
+}
+function progressWindow(row,status,recent=[],archived=[]) {
+  const held=isGoalRound(row) && ['continuing','paused','blocked'].includes(status);
+  if(!held && (status!=='running' || row?.endedAt) || !row || row.confirming || !Number.isFinite(row.startedAt)) return;
+  const goal=isGoalRound(row);
+  const rounds=goal && row.roundTimes?.filter(ms=>Number.isFinite(ms)&&ms>0).slice(-7);
+  // A single round shorter than the tool update interval is too noisy to use.
+  const useRounds=rounds?.length>=2 || rounds?.[0]>=10000;
+  const {samples,measured}=useRounds ? {samples:rounds.sort((a,b)=>a-b)} : previousWorkTimes(row,goal,recent,archived);
   row=progressWorkingRow(row);
   const start=row.startedAt;
   let range;
@@ -125,12 +133,12 @@ function progressWindow(row,status,recent=[],archived=[]) {
     }
     range={from,finish,at,changedAt:at,source};
   }
-  if(goal && samples.length<2)return;
+  if(goal && !useRounds && samples.length<2)return;
   if(samples.length) {
     const mid=(samples.length-1)/2;
     const typicalMs=(samples[Math.floor(mid)]+samples[Math.ceil(mid)])/2;
     project(start,typicalMs,'history');
-    if(goal)return range && {...range,source:'reference',sampleCount:samples.length,typicalMs};
+    if(goal)return range && {...range,source:'reference',rounds:useRounds,sampleCount:samples.length,typicalMs};
   }
   let base={at:start,percent:0}, prev=base;
   for(const item of row.history || []) {
@@ -149,20 +157,37 @@ function progressWindow(row,status,recent=[],archived=[]) {
   }
   if(range?.source==='history'){
     range.sampleCount=samples.length;
-    range.lowConfidence=!measured.length || samples.length<3 || samples.at(-1)>samples[0]*3;
+    range.lowConfidence=!measured || samples.length<3 || samples.at(-1)>samples[0]*3;
   }
   return range;
 }
+function isGoalRound(row){
+  return row?.channel==='goal' || (row?.channel==='terminal' && row.iteration>0);
+}
+function goalObservation(row){
+  const calls=row.pageActivity || row;
+  return calls.activityAt || calls.bins?.at(-1)?.at || row.history?.at(-1)?.at;
+}
 function smartReading(row,status,reference){
-  const goal=row?.channel==='goal';
+  const reading=progressReading(row,status,reference);
+  if(!row?.iteration || !['goal','terminal'].includes(row.channel))return reading;
+  const en=globalThis.document?.documentElement?.lang==='en';
+  const round=en?'Run '+row.iteration:row.iteration+'회차';
+  const label=reading.label.replace('시간 추정 ',en?'Est. ':'추정 ');
+  return {...reading,label:label?round+' · '+label:round};
+}
+function progressReading(row,status,reference){
+  const goal=isGoalRound(row);
   if(goal && status==='done')return {number:100,label:'100%'};
-  if(goal && ['continuing','paused','blocked'].includes(status)){
-    const en=globalThis.document?.documentElement?.lang==='en';
-    return {number:null,activity:true,label:row.iteration ? (en?'Run '+row.iteration:row.iteration+'회차') : ''};
+  const held=goal && ['continuing','paused','blocked'].includes(status);
+  // A status-only report in the same Goal run must not erase measured progress.
+  if(goal && (held || status==='running') && row.percent==null){
+    const last=row.history?.findLast(r=>Number.isInteger(r.percent) && r.percent>=0 && r.percent<100);
+    if(last)return {number:last.percent,label:(globalThis.document?.documentElement?.lang==='en'?'Last report ':'최근 보고 ')+last.percent+'%'};
   }
   if(Number.isInteger(row?.percent) && row.percent>=0 && row.percent<=100)return {number:row.percent,label:'AI 추정 '+row.percent+'%'};
   const plan=row?.steps||row?.activity?.plan;
-  if(status==='running' && !row?.confirming && plan?.total>0 && plan.done>=0 && plan.done<=plan.total){
+  if((held || status==='running') && !row?.confirming && plan?.total>0 && plan.done>=0 && plan.done<=plan.total){
     const number=Math.floor(100*plan.done/plan.total);
     return {number,label:'계획 '+plan.done+'/'+plan.total+' · '+number+'%',plan};
   }
@@ -176,21 +201,23 @@ function smartReading(row,status,reference){
       return {number:null,activity:true,label:en?total+(count===1?' report':' reports'):'보고 '+total+'건',
         title:en?phase[2]+' in progress':phase[1]+' 진행 중'};
     }
-    if(goal && row.iteration>1){
-      return {number:null,activity:true,label:en?'Run '+row.iteration:row.iteration+'회차',
-        title:en?'Goal in progress':'목표 작업 중'};
-    }
   }
-  if(goal && status==='running' && !row.confirming && !row.endedAt){
+  if(goal && !row.confirming && (held || status==='running' && !row.endedAt)){
     // Only advance on a new observation. Median time is the midpoint, never a deadline.
-    const elapsed=row.activityAt-row.startedAt;
+    const at=goalObservation(row);
+    if(row.iteration && status==='running' && !at && !(row.pageActivity?.tools ?? row.tools))
+      return {number:0,label:globalThis.document?.documentElement?.lang==='en'?'Started 0%':'시작 0%',starting:true};
+    const elapsed=at-row.startedAt;
     if(reference?.source==='reference' && reference.typicalMs>0 && Number.isFinite(elapsed) && elapsed>0){
-      const number=Math.min(99,Math.floor(100*elapsed/(elapsed+reference.typicalMs)));
+      const number=Math.min(99,Math.max(1,Math.floor(100*elapsed/(elapsed+reference.typicalMs))));
       const seconds=Math.round(reference.typicalMs/1000);
       const duration=Math.floor(seconds/60)+'분 '+seconds%60+'초';
-      const basis='최근 완료 '+reference.sampleCount+'건의 소요 시간 중앙값('+duration+')을 50%로 두고 마지막 도구 활동 시점까지 추정합니다.';
+      const basis=(reference.rounds?'최근 '+reference.sampleCount+'회차':'최근 완료 '+reference.sampleCount+'건')+'의 소요 시간 중앙값('+duration+')을 50%로 두고 마지막 도구 활동 시점까지 추정합니다.';
       return {number,label:'시간 추정 '+number+'%',basis};
     }
+    const tools=row.pageActivity?.tools ?? row.tools;
+    if(tools>0)return {number:null,label:globalThis.document?.documentElement?.lang==='en'?tools+' calls':'도구 '+tools+'회'};
+    if(held)return {number:null,activity:true,label:''};
     return {number:null,label:'산정 중'};
   }
   return {number:null,label:''};
@@ -464,8 +491,9 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     const entry=row.history?.at(-1);
     const last=entry?.at || row.startedAt;
     if(host.dataset.status==='running' && reading.basis){
-      const stale=Date.now()-Math.max(outputAt(row),last)>=120000;
-      noteText='최근 완료 '+estimate.sampleCount+'건 기준 · '+(stale?'최근 활동 미확인':'마지막 도구 활동 '+clock(row.activityAt));
+      const activityAt=goalObservation(row);
+      const stale=Date.now()-Math.max(activityAt||0,outputAt(row),last)>=120000;
+      noteText=(estimate.rounds?'최근 '+estimate.sampleCount+'회차':'최근 완료 '+estimate.sampleCount+'건')+' 기준 · '+(stale?'최근 활동 미확인':'마지막 도구 활동 '+clock(activityAt));
     }else if(host.dataset.status==='running' && !entry && reading.plan){
       noteText='계획 '+reading.plan.total+'단계 중 '+reading.plan.done+'단계 완료';
     }else if(host.dataset.status==='running' && !row.confirming && Date.now()-last>=60000){
@@ -566,8 +594,10 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     if(chart.hidden===showChart)chart.hidden=!showChart;
     const past=!log.hidden && recent!==groups[0];
     if(past)olderTimeline=timelineFor(recent,olderTimeline);
-    const items=(past?olderTimeline:currentTimeline).items;
-    setProgressText(get('.smart-count'),reading.activity && !select.value ? '' : items.length ? '기록 '+items.length : '진행 기록');
+    else if(!log.hidden && !currentTimeline)currentTimeline=timelineFor(recent);
+    const items=(past?olderTimeline:currentTimeline)?.items;
+    const count=items?.length ?? 1+(row.bins?.length||0);
+    setProgressText(get('.smart-count'),reading.activity && !select.value ? '' : count ? '기록 '+count : '진행 기록');
     if(log.hidden)return;
     const selected = recent===groups[0] && row ? row : recent?.[0];
     log.smartRecent=data.recent;
@@ -582,7 +612,9 @@ window.createProgressView = (host,readTerminal=()=>null) => {
         month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'
       }):status==='answered'?progressLabels.answered:'현재 작업';
       const short=compact && !i ? '' : first?.message ? progressText(first.message) : '';
-      return [label+(short?' · '+(compact ? short.slice(0,22)+(short.length>22?'…':'') : short):''),i?group[0].requestId:''];
+      const limit=compact?22:48;
+      const chars=Array.from(short);
+      return [label+(short?' · '+chars.slice(0,limit).join('')+(chars.length>limit?'…':''):''),i?group[0].requestId:''];
     });
     const signature=JSON.stringify(options);
     if(choices!==signature){
@@ -645,7 +677,7 @@ window.createProgressView = (host,readTerminal=()=>null) => {
       chart.querySelector('i').replaceChildren();
       setProgressText(chart.lastChild,'');
     }
-    const meterLabel=reading.basis?'시간 기준 추정 진행률':reading.plan?'계획 완료 비율':'AI 작업 진행률';
+    const meterLabel=reading.starting?'회차 시작':reading.basis?'시간 기준 추정 진행률':reading.plan?'계획 완료 비율':'AI 작업 진행률';
     if(meter.title!==(reading.basis||''))meter.title=reading.basis||'';
     if(meter.getAttribute('aria-label')!==meterLabel)meter.setAttribute('aria-label',meterLabel);
     if(prior!==(status || 'idle')) host.dataset.status=status || 'idle';
@@ -680,8 +712,10 @@ window.createProgressView = (host,readTerminal=()=>null) => {
       const activeGroup=groups.findIndex(group=>group.some(entry=>entry.requestId===row.requestId));
       if (activeGroup>0) groups.unshift(...groups.splice(activeGroup,1));
     }
-    currentTimeline=timelineFor(groups[0],currentTimeline);
-    const latest=currentTimeline.items[0];
+    // A collapsed Goal with no reports shows only its start and minute count.
+    const defer=log.hidden && row?.channel==='goal' && !row.history?.length && !row.previousAttempts?.length;
+    currentTimeline=defer?null:timelineFor(groups[0],currentTimeline);
+    const latest=currentTimeline?.items[0];
     const message=row?.message;
     const reason=message && latest?.run.request===row.requestId && latest.message===message?latest.reason:'';
     const prefix=reason?reason+' · ':'';

@@ -1,0 +1,41 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async shared=>require('./native-structured-review-fixture.cjs')(shared,async ctx=>{
+  const {api}=shared;
+  const {termId,expectedStartedAt,sessionId,history,received,queue,until}=ctx;
+  const state=()=>api(null,200,{},{} ,'delegation/state');
+  await api({mode:'confirm',allowedAgents:['claude'],maxCallsPerSession:8,maxCallsPerDay:100},200,{},{} ,'delegation/config');
+  const message={id:termId,text:'initial request',expectedStartedAt,submit:true,queueIfBusy:true,
+    ...(sessionId&&{expectedSessionId:sessionId})};
+  const send=(b)=>api({...message,...b},200,{},{} ,'term/send');
+  await send({deliveryId:'pending-base-fixture'});
+  await until(()=>received().length===1,'test PTY received primary');
+  const later={cooperate:'auto',text:'Claude fixture final-only',afterTurn:true};
+  const change=(row,action)=>api({id:row.id,termId,expectedStartedAt,startedAt:expectedStartedAt,
+    expectedState:'queued',revision:row.revision,action},200,{},{} ,'term/chat-queue');
+  const skipped=await send({...later,deliveryId:'pending-skip-fixture'});
+  a.equal(skipped.queued,true);
+  const pending=(await queue()).items[0];
+  a.equal(skipped.queueId,pending.id);
+  const result=await change(pending,'skip');
+  a.equal(result.receipts[0].revision,1);
+  a.equal(result.receipts[0].state,'skipped');
+  await new Promise(r=>setTimeout(r,475));
+  a.equal((await history()).length,0);
+  a.equal((await state()).approvals.length,0);
+  const accepted=await send({...later,deliveryId:'pending-receive-fixture'});
+  a.equal(accepted.queued,true);
+  a.equal(accepted.coopNote,undefined);
+  const item=(await queue()).items[0];
+  a.equal(item.id,accepted.queueId);
+  a.equal((await state()).approvals.length,0);
+  const sent=await change(item,'send-now');
+  a.equal(sent.receipts[0].state,'confirmed');
+  const approval=await until(async()=> (await state()).approvals[0],'pending approval');
+  a.equal(approval.agent,'claude');
+  await api({id:approval.id,approved:false},200,{},{} ,'delegation/approve');
+  const denied=await until(async()=> (await history()).find(r=>r.cooperation),'explicitly denied');
+  a.equal(denied.status,'error');
+  a.equal((await queue()).items.length,0);
+  a.equal(received().length,2);
+});

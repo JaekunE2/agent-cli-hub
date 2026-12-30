@@ -1,0 +1,47 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async function inspect(get,headers,hub,lang){
+  const url='/api/shared-library';
+  const post=(body,extra={})=>get(url,{method:'POST',headers:{...headers,'content-type':'application/json',...extra},body:JSON.stringify(body)});
+  const list=async()=>{const r=await post({action:'list'});a.equal(r.status,200);return r.json()};
+  a.equal((await get(url,{headers:{},method:'POST',body:'{}'})).status,401);
+  const state=await list(),binding=state.binding;
+  a.equal(state.local,true);a.equal(state.recall,false);
+  a.equal(state.root,path.join(hub,'data','Hub Wiki'));
+  const forwarded=await post({binding,action:'recall',enabled:true},{'x-forwarded-for':'192.0.2.3'});
+  a.ok([400,403].includes(forwarded.status));
+  const registered=await post({binding,action:'vaults'});
+  a.equal(registered.status,200);
+  const {vaults}=await registered.json();
+  a.deepEqual(vaults.map(p=>path.basename(p)),['Test Vault']);
+  const remote=await post({binding,action:'vaults'},{'x-forwarded-for':'192.0.2.3'});
+  a.ok([400,403].includes(remote.status));
+  const file=path.join(state.root,'hub-check.md');
+  if(lang==='ko'){
+    a.deepEqual(state.pages,[]);
+    const r=await post({action:'save',binding,title:'hub-check',text:'[[개념/조석|바닷물]]'});
+    a.equal(r.status,200);
+    const source=await post({action:'save',binding,category:'raw',title:'sample',text:'[[hub-check]] ^[Field guide]'});
+    a.equal(source.status,200);
+    a.equal((await post({action:'save',binding,id:'raw/sample.md',text:'no'})).status,400);
+    fs.mkdirSync(path.join(state.root,'개념'));
+    fs.writeFileSync(path.join(state.root,'개념','조석.md'),'# 조석\n[해양](./해양.md)\n[근거](https://example.org/file.md)');
+    fs.writeFileSync(path.join(state.root,'개념','해양.md'),'[[조석]]');
+  }
+  const {pages}=await list();
+  a.equal(pages.length,4);
+  const sample=pages.find(p=>p.id==='raw/sample.md');
+  a.ok(!sample.revision&&!sample.noSource&&!sample.unlisted);
+  a.deepEqual(sample.out,['hub-check.md']);
+  a.match(fs.readFileSync(path.join(state.root,'index.md'),'utf8'),/\[\[raw\/sample\]\]/);
+  const tide=pages.find(p=>p.id==='개념/조석.md');
+  a.deepEqual(tide.broken,[]);
+  a.deepEqual(tide.out,['개념/해양.md']);
+  a.ok(tide.back.includes('hub-check.md'));
+  a.equal(fs.readFileSync(file,'utf8'),'[[개념/조석|바닷물]]');
+  const board=await (await get('/api/chbook/config')).json();
+  a.equal(board.url,'');
+  const relay=await (await get('/api/relay/status')).json();
+  a.equal(relay.enabled,false);a.equal(relay.relayUrl,'');
+  console.log('Shared vault, external Markdown, links and offline defaults passed',lang);
+};

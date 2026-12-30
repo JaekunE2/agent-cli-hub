@@ -831,7 +831,7 @@
   }
 
   function mountDotsFloat() {
-    if (window.__dotsFloatMounted || document.getElementById('dotsFloat')) return;
+    if (window.__dotsFloatMounted || document.getElementById('dotsFloat') || localStorage.getItem('dots.float') === 'off') return;
     window.__dotsFloatMounted = true;
     Promise.all([api('/api/dots/status').catch(()=>null),api('/api/apps').catch(()=>null)]).then(([st,apps]) => {
       const relay = apps?.apps?.some(a=>a.aiRelay||a.id==='ai-relay');

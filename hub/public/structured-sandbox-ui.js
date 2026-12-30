@@ -80,7 +80,9 @@ async function openSandboxDialog(opener, chatId) {
       ['로컬 LLM 도구 실행 위치', 'Hub PC · Windows Sandbox 격리 미적용'],
       ['작업 폴더', info.host.cwd],
       ['파일 도구 접근 범위', info.host.fullFolderAccess ? '로컬 드라이브 전체' : ['세션 작업 폴더', ...info.host.workspaceDirs].join(' · ')],
-      ['명령 · 삭제', '명령 ' + (info.host.autoApproveCommands ? '자동 승인' : '수동 승인') + ' · 삭제 ' + (info.host.autoApproveDeletes ? '자동 승인' : '수동 승인')],
+      ['명령 · 삭제', info.host.readOnly ? '실행 및 삭제 차단' :
+        '명령 ' + (info.host.allowHostCommands === false ? '차단' : info.host.autoApproveCommands ? '자동 승인' : '수동 승인') +
+        ' · 삭제 ' + (info.host.allowFileChanges === false ? '차단' : info.host.autoApproveDeletes ? '자동 승인' : '수동 승인')],
     ] : [];
     const header=document.createElement('strong');
     header.id='sandbox-headline';

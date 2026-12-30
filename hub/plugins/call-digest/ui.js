@@ -12,7 +12,7 @@ async function viewCalls(sel) {
       const r = await fetch(`/api/calls/upload?date=${date}&name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'x-token': TOKEN }, body: f }).then((x) => x.json()).catch((er) => ({ error: er.message }));
       toast(r.error ? `${f.name}: ${r.error}` : `${f.name} → ${r.saved}`, 5000);
     }
-    viewCalls();
+    if (gen === viewGen && state.sel.kind === 'calls') viewCalls();
   };
   const v = $('#view');
   v.innerHTML = '<div class="empty" style="padding:20px">불러오는 중…</div>';
@@ -37,28 +37,35 @@ async function viewCalls(sel) {
 async function paintDay(gen) {
   const box = $('#cdDay'); if (!box) return;
   const d = await api(`/api/calls/day?date=${encodeURIComponent(CD.date)}`).catch((e) => ({ error: e.message }));
-  if (gen !== viewGen) return;
+  if (gen !== viewGen || !box.isConnected) return;
   if (d.error) { box.innerHTML = `<div class="err">${esc(d.error)}</div>`; return; }
+  CD.action = {date:d.date,provider:d.provider,pipeline:d.pipeline,share:d.share,canRun:d.canRun!==false};
   const recs = (d.recordings || []).map((x) => {
     const m = x.meta || {};
     const head = [m.time, m.counterpart, m.durationSec != null ? `${Math.round(m.durationSec / 60)}분` : null].filter(Boolean).join(' · ');
     return `<div class="crow"><span class="ct">${esc(head || x.name)}</span> ${x.transcript ? `<button class="btn-sm" data-tr="${esc(x.transcript)}">녹취록</button>` : '<span class="badge">녹취 전</span>'}</div>`;
   }).join('') || '<div class="empty">이 날의 녹음이 없습니다</div>';
   const run = d.run ? `<div class="empty" style="padding:0">마지막 실행: ${esc(new Date(d.run.at).toLocaleString())} · ${esc(d.run.status)}${d.run.error ? ` · <span style="color:var(--danger)">${esc(d.run.error)}</span>` : ''}</div>` : '';
-  box.innerHTML = `<div class="rcard"><div class="row" style="justify-content:space-between"><b>${esc(d.date)}</b><button class="primary btn-sm" data-rerun>이 날 다시 처리</button></div>${run}
+  box.innerHTML = `<div class="rcard"><div class="row" style="justify-content:space-between"><b>${esc(d.date)}</b>${CD.action.canRun ? '<button class="primary btn-sm" data-rerun>이 날 다시 처리</button>' : ''}</div>${run}
       <h4>녹음</h4>${recs}
       <h4>요약</h4><div class="md">${d.summary ? (typeof md === 'function' ? md(d.summary) : `<pre>${esc(d.summary)}</pre>`) : '<div class="empty">아직 요약이 없습니다</div>'}</div>
       ${d.log ? `<details><summary>실행 기록</summary><pre style="white-space:pre-wrap">${esc(d.log)}</pre></details>` : ''}</div>`;
 }
 async function showTranscript(name) {
-  const r = await fetch(`/api/calls/transcript?date=${encodeURIComponent(CD.date)}&name=${encodeURIComponent(name)}&t=${encodeURIComponent(TOKEN)}`);
-  const text = r.ok ? await r.text() : '녹취록을 열 수 없습니다';
+  const date=CD.date, gen=viewGen;
+  const r = await fetch(`/api/calls/transcript?date=${encodeURIComponent(date)}&name=${encodeURIComponent(name)}`,{headers:{'x-token':TOKEN},cache:'no-store'}).catch(()=>null);
+  const text = r?.ok ? await r.text() : '녹취록을 열 수 없습니다';
+  if (viewGen!==gen || CD.date!==date) return;
   openDrawer({ title: name, bodyHTML: `<pre style="white-space:pre-wrap;line-height:1.5">${esc(text)}</pre>`, width: 620 });
 }
 async function rerunDay() {
-  if (!await confirmHubMessage(`${CD.date} 통화를 다시 처리할까요? (녹취·요약)`)) return;
+  const target=CD.action, gen=viewGen;
+  if (!target?.canRun || target.date!==CD.date) return;
+  const via=target.pipeline?'설정된 파이프라인':target.provider==='gpt'?'녹취 후 GPT에 전송해 요약':target.provider==='none'?'녹취':'녹취 후 설정된 로컬 모델로 요약';
+  if (!await confirmHubMessage(`${target.date} 통화를 다시 처리할까요?\n${via}${target.share?' · 결과를 설정된 드라이브에 저장':''}`)) return;
+  if (gen!==viewGen || target!==CD.action || target.date!==CD.date) return;
   const r = await api(`/api/calls/run?date=${encodeURIComponent(CD.date)}`, { method: 'POST', body: {} }).catch((e) => ({ error: e.message }));
-  toast(r.error || `${CD.date} 처리를 시작했습니다`, 5000);
+  toast(r.error || `${target.date} 처리를 시작했습니다`, 5000);
   setTimeout(() => { if (state.sel.kind === 'calls') viewCalls(); }, 1500);
 }
 HubPlugins.register({

@@ -196,7 +196,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
         for (const row of compare ? candidates : [{}]) {
           try {
             const data = await previewRequest({ ...scope, op, ...more, candidate: row.id });
-            runs.push({ ...data, label: row.label || '실행 화면' });
+            runs.push({ ...data, candidate: row.id, label: row.label || '실행 화면' });
           } catch (error) { errors.push([row.label, error.message].filter(Boolean).join(' · ')); }
         }
       } else {
@@ -207,7 +207,7 @@ function openPreviewLab(scope, candidates = [], screen, saveSteps, options = {})
             if(op==='recipe') recorded=data;
             else if (op === 'close') {
               runs.splice(runs.indexOf(run),1);
-              if (data.video) await downloadPreview(host,run.id,videos);
+              if (data.video) await downloadPreview(host,run.id,videos,{...scope,candidate:run.candidate});
             } else if (data.results) {
               const group = document.createElement('section');
               group.dataset.candidate = run.label;

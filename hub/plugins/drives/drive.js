@@ -3,12 +3,12 @@
 // bar uses to mention a drive file. Talks to /api/netdrive/* (proxied to the GX10 drive server).
 'use strict';
 const DRIVE = { cwd: '', q: '' };
-const dApi = (op, qs = {}, body, id = 'gx10') => api(`/api/netdrive/${op}?${new URLSearchParams({ ...qs, ...(id !== 'gx10' ? { d: id } : {}) })}`, body ? { method: 'POST', body } : {});
+const dApi = (op, qs = {}, body, id = DRIVE.id || 'gx10') => api(`/api/netdrive/${op}?${new URLSearchParams({ ...qs, ...(id !== 'gx10' ? { d: id } : {}) })}`, body ? { method: 'POST', body, requireOk: true } : { requireOk: true });
 // drives: the GX10 drive (config driveUrl, through a tunnel) + config "drives" from the overview (e.g. nas = team share Z:, files local to this PC)
 const driveList = () => [...(state.drive !== false ? [{ id: 'gx10', label: 'GX10 드라이브', local: null }] : []), ...(state.drives || [])];
 const driveById = (id) => driveList().find((d) => d.id === (id || 'gx10')) || { id: 'gx10', label: 'GX10 드라이브', local: null };
 const driveLocal = (d, rel) => d.local.replace(/[\\/]+$/, '') + '\\' + rel.replace(/\//g, '\\');
-const dUrl = (rel, dl) => `/api/netdrive/file?path=${encodeURIComponent(rel)}${dl ? '&dl=1' : ''}&t=${encodeURIComponent(TOKEN)}`;
+const dUrl = (rel, dl) => `/api/netdrive/file?d=${encodeURIComponent(DRIVE.id || 'gx10')}&path=${encodeURIComponent(rel)}${dl ? '&dl=1' : ''}&t=${encodeURIComponent(TOKEN)}`;
 const dJoin = (a, b) => (a ? a + '/' : '') + b;
 const dIcon = (e) => e.dir ? '📁' : /\.(png|jpe?g|gif|webp|svg)$/i.test(e.name) ? '🖼' : /\.(mp4|webm|mov)$/i.test(e.name) ? '🎬' : /\.pdf$/i.test(e.name) ? '📕' : /\.(zip|7z|tar|gz)$/i.test(e.name) ? '🗜' : '📄';
 const dSize = (n) => n == null ? '' : fmtSize(n);
@@ -19,7 +19,8 @@ function driveSideHTML() {
 
 // the dashboard embeds the drive server's own page (same UI as the phone app, PC layout on wide screens)
 function viewDrive() {
-  const id = state.sel.id || 'gx10', dv = driveById(id), gen = viewGen;
+  const id = state.sel.id || driveList()[0]?.id || 'gx10', dv = driveById(id), gen = viewGen;
+  if (state.nativeDrives) return nativeDrive(dv);
   const src = `/drive${id === 'gx10' ? '' : '-' + id}/${encodeURIComponent(TOKEN)}/?host=ccd`;
   setBar(`<h2>${id === 'gx10' ? '📁' : '🗄'} ${esc(dv.label)}</h2><span id="dvSt" class="empty"></span><span class="sp"></span>${dv.local ? `<button id="dvRe" title="드라이브 문자 연결(net use)과 드라이브 서버를 확인하고 필요하면 다시 연결">다시 연결</button>` : ''}<a class="btnlike" href="${src}" target="_blank" rel="noopener" title="새 탭에서 크게">새 탭</a>`);
   $('#bar').onclick = async (e) => {
@@ -42,10 +43,66 @@ function viewDrive() {
 }
 // "세션에 보내기" from the embedded drive page (the drive is the one on screen)
 window.addEventListener('message', (e) => {
-  if (e.origin === location.origin && e.data && e.data.ccdDrive === 'send' && typeof e.data.path === 'string') sendDriveFileDialog(e.data.path, state.sel.kind === 'drive' ? state.sel.id || 'gx10' : 'gx10');
+  if (!window.HUB_RELAY_NATIVE && e.origin === location.origin && e.data && e.data.ccdDrive === 'send' && typeof e.data.path === 'string') sendDriveFileDialog(e.data.path, state.sel.kind === 'drive' ? state.sel.id || 'gx10' : 'gx10');
 });
 
+function nativeDrive(dv) {
+  if (DRIVE.id !== dv.id) Object.assign(DRIVE, {id:dv.id,cwd:'',q:''});
+  setBar(`<select id="dServer" aria-label="드라이브">${driveList().map(d=>`<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('')}</select>
+    <input id="dQ" type="search" aria-label="현재 폴더 검색" placeholder="현재 폴더 검색" style="min-width:0;flex:1">
+    <input id="dFiles" type="file" multiple hidden><button id="dUpload">올리기</button>
+    <button id="dNew">새 폴더</button>${dv.local && !window.HUB_RELAY_NATIVE ? '<button id="dReconnect">다시 연결</button>' : ''}<button id="dReload" aria-label="새로고침">↻</button>`);
+  const selector = $('#dServer'), search = $('#dQ'), files = $('#dFiles');
+  selector.value = dv.id; selector.onchange = () => select({kind:'drive',id:selector.value});
+  search.value = DRIVE.q;
+  search.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing) { DRIVE.q = search.value.trim(); paintDrive(); }
+  };
+  search.oninput = () => { if (!search.value && DRIVE.q) { DRIVE.q = ''; paintDrive(); } };
+  $('#dReload').onclick = () => paintDrive();
+  const v = $('#view');
+  v.innerHTML = '<div class="empty">파일을 불러오는 중…</div>';
+  v.onclick = driveClick;
+  v.ondragover = e => e.preventDefault();
+  v.ondrop = e => { e.preventDefault(); driveUpload(e.dataTransfer.files); };
+  if (window.HUB_RELAY_NATIVE) {
+    for (const el of [files, $('#dUpload'), $('#dNew')]) el.remove();
+    return paintDrive();
+  }
+  const reconnect = $('#dReconnect');
+  if (reconnect) reconnect.onclick = async () => {
+    const id = dv.id;
+    const send = body => api('/api/drive-reconnect', {method:'POST',body:{...body,id},requireOk:true});
+    reconnect.disabled = true;
+    try {
+      const details = await send({preview:true});
+      const steps = [details.letter && details.unc && `${details.letter} → ${details.unc}`, details.start].filter(Boolean);
+      if (!steps.length) return toast('설정된 공유 드라이브나 시작 프로그램이 없습니다.',4000);
+      if (!reconnect.isConnected || !await confirmHubMessage('필요할 때만 연결하거나 시작할까요?\n'+steps.join('\n'))) return;
+      if (!reconnect.isConnected || state.sel.kind !== 'drive' || id !== DRIVE.id) return;
+      const result = await send({...details, confirmed:true});
+      toast(result.steps?.join(' · ') || '이미 연결되어 있습니다.',5000);
+      setTimeout(() => { if (reconnect.isConnected && DRIVE.id === id && state.sel.kind === 'drive') paintDrive(); },2000);
+    } catch (e) { toast(e.message,6000); }
+    finally { reconnect.disabled=false; }
+  };
+  $('#dUpload').onclick = () => files.click();
+  files.onchange = () => { driveUpload(files.files); files.value = ''; };
+  $('#dNew').onclick = async () => {
+    const dir = DRIVE.cwd;
+    const name = await promptHubInput({title:'새 폴더 이름'});
+    if (!name || DRIVE.id !== dv.id || DRIVE.cwd !== dir || state.sel.kind !== 'drive') return;
+    try {
+      await dApi('mkdir',{}, {path:dJoin(dir,name)},dv.id);
+      if (state.sel.kind === 'drive') paintDrive();
+    } catch (e) { toast(e.message,6000); }
+  };
+  return paintDrive();
+}
+
 async function paintDrive() {
+  const serial = DRIVE.serial = (DRIVE.serial || 0) + 1;
+  const current = () => state.sel.kind === 'drive' && DRIVE.serial === serial;
   const v = $('#view');
   const parts = DRIVE.cwd ? DRIVE.cwd.split('/') : [];
   let acc = '', crumb = '<button class="linkbtn" data-dgo="">드라이브</button>';
@@ -53,52 +110,56 @@ async function paintDrive() {
   let d;
   try {
     d = DRIVE.q ? await dApi('search', { q: DRIVE.q, path: DRIVE.cwd }) : await dApi('list', { path: DRIVE.cwd });
-  } catch (er) { v.innerHTML = `<div class="err">${esc(er.message)}</div>`; return; }
-  if (state.sel.kind !== 'drive') return;
+  } catch (er) { if (!current()) return; v.innerHTML = `<div class="err">${esc(er.message)}</div>`; return; }
+  if (!current()) return;
   const ents = DRIVE.q ? d.entries.map((e) => ({ ...e, name: e.path, full: e.path })) : d.entries.map((e) => ({ ...e, full: dJoin(DRIVE.cwd, e.name) }));
-  const info = await dApi('info').catch(() => null);
   v.innerHTML = `<div class="rwrap"><div class="rcard"><div class="row" style="gap:4px;flex-wrap:wrap">${crumb}${DRIVE.q ? ` <span class="empty">· “${esc(DRIVE.q)}” 검색 결과</span>` : ''}</div>
-    ${ents.length ? ents.map((e) => `<div class="ofile drow" data-p="${esc(e.full)}" data-dir="${e.dir ? 1 : ''}">
-        <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span data-dopen="1" style="cursor:pointer">${dIcon(e)} ${esc(e.name)}</span></span>
+    ${ents.length ? ents.map((e) => `<div class="ofile drow" style="flex-wrap:wrap" data-p="${esc(e.full)}" data-dir="${e.dir ? 1 : ''}">
+        <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><button class="linkbtn" data-dopen="1" style="max-width:100%;overflow:hidden;text-overflow:ellipsis">${dIcon(e)} ${esc(e.name)}</button></span>
         <span class="empty" style="padding:0 6px;white-space:nowrap">${e.dir ? '' : dSize(e.size)} · ${relTime(e.mtime)}</span>
-        <span class="row" style="gap:4px;flex:none">${e.dir ? '' : `<a class="btnlike" href="${dUrl(e.full, true)}" download>받기</a><button data-dact="send" title="이 파일을 PC로 받아 그 경로를 세션 입력칸에 넣습니다">세션에 보내기</button>`}<button data-dact="mv">이름·이동</button><button data-dact="rm">삭제</button></span></div>`).join('')
-      : `<div class="empty" style="padding:16px">${DRIVE.q ? '검색 결과 없음' : '빈 폴더 — 올리기 버튼이나 파일을 끌어 놓아 올리세요'}</div>`}
-    </div><div class="empty" style="padding:4px 2px">에이전트: <span class="mono">ccd drive</span>${info?.free != null ? ` · 남은 공간 ${fmtSize(info.free)}` : ''}</div></div>`;
+        <span class="row" style="gap:4px;flex-wrap:wrap">${e.dir ? '' : `<a class="btnlike" href="${dUrl(e.full, true)}" download>받기</a><button data-dact="send" title="이 파일을 PC로 받아 그 경로를 세션 입력칸에 넣습니다">세션에 보내기</button>`}<button data-dact="mv">이름·이동</button><button data-dact="rm">삭제</button></span></div>`).join('')
+      : `<div class="empty" style="padding:16px">${DRIVE.q ? '검색 결과 없음' : window.HUB_RELAY_NATIVE ? '빈 폴더' : '빈 폴더 — 올리기 버튼이나 파일을 끌어 놓아 올리세요'}</div>`}
+    </div><div class="empty" style="padding:4px 2px">에이전트: <span class="mono">ccd drive</span></div></div>`;
+  if (window.HUB_RELAY_NATIVE) v.querySelectorAll('[data-dact]').forEach(el=>el.remove());
 }
 
 async function driveClick(e) {
   const go = e.target.closest('[data-dgo]');
   if (go) { DRIVE.cwd = go.dataset.dgo; DRIVE.q = ''; const q = $('#dQ'); if (q) q.value = ''; return paintDrive(); }
   const row = e.target.closest('.drow'); if (!row) return;
-  const p = row.dataset.p;
+  const p = row.dataset.p, id = DRIVE.id, serial = DRIVE.serial;
+  const current = () => state.sel.kind === 'drive' && serial === DRIVE.serial;
   if (e.target.closest('[data-dopen]')) {
-    if (row.dataset.dir) { DRIVE.cwd = p; DRIVE.q = ''; const q = $('#dQ'); if (q) q.value = ''; return paintDrive(); }
-    return void window.open(dUrl(p), '_blank');
+    if (row.dataset.dir === '1') { DRIVE.cwd = p; DRIVE.q = ''; const q = $('#dQ'); if (q) q.value = ''; return paintDrive(); }
+    return void window.open(dUrl(p), '_blank', 'noopener');
   }
+  if (window.HUB_RELAY_NATIVE) return;
   const act = e.target.closest('[data-dact]')?.dataset.dact;
   try {
-    if (act === 'rm' && await confirmHubMessage(`${p} 을(를) 휴지통으로 옮길까요? (드라이브 웹의 🗑에서 복원)`)) { await dApi('delete', {}, { path: p }); paintDrive(); }
-    if (act === 'mv') { const to = await promptHubInput({title:'새 이름 또는 옮길 경로 (드라이브 기준, 폴더면 그 안으로)', value:p}); if (to && to !== p) { await dApi('move', {}, { from: p, to }); paintDrive(); } }
-    if (act === 'send') sendDriveFileDialog(p);
+    if (act === 'rm' && await confirmHubMessage(`${p} 을(를) 휴지통으로 옮길까요? (드라이브 웹의 🗑에서 복원)`)) { if (!current()) return; await dApi('delete', {}, { path: p }, id); if (current()) paintDrive(); }
+    if (act === 'mv') { const to = await promptHubInput({title:'새 이름 또는 옮길 경로 (드라이브 기준, 폴더면 그 안으로)', value:p}); if (to && to !== p) { if (!current()) return; await dApi('move', {}, { from: p, to }, id); if (current()) paintDrive(); } }
+    if (act === 'send') sendDriveFileDialog(p,id);
   } catch (er) { toast(er.message, 6000); }
 }
 
 function driveUpload(files) {
   files = [...files]; if (!files.length) return;
-  let i = 0;
+  const id = DRIVE.id || 'gx10', folder = DRIVE.cwd;
+  let i = 0, done = 0;
   const n = toast('', 600_000);
   const next = () => {
-    if (i >= files.length) { n.remove(); toast(`${files.length}개 올림`); return state.sel.kind === 'drive' && paintDrive(); }
+    if (i >= files.length) { n.remove(); toast(`${files.length}개 중 ${done}개 올림`); return state.sel.kind === 'drive' && paintDrive(); }
     const f = files[i++];
-    const target = dJoin(DRIVE.cwd, f.name);
+    const target = dJoin(folder, f.name);
     const put = (overwrite) => {
       const x = new XMLHttpRequest();
-      x.open('PUT', `/api/netdrive/file?path=${encodeURIComponent(target)}${overwrite ? '&overwrite=1' : ''}`);
+      x.open('PUT', `/api/netdrive/file?d=${encodeURIComponent(id)}&path=${encodeURIComponent(target)}${overwrite ? '&overwrite=1' : ''}`);
       x.setRequestHeader('x-token', TOKEN);
       x.upload.onprogress = (ev) => { n.textContent = `올리는 중 ${i}/${files.length} ${f.name} — ${fmtSize(ev.loaded)} / ${fmtSize(f.size)}`; };
       x.onload = async () => {
         if (x.status === 409 && !overwrite) { if (await confirmHubMessage(`${f.name} 이(가) 이미 있습니다. 덮어쓸까요?`)) return put(true); return next(); }
         if (x.status >= 300) toast(`${f.name}: 올리기 실패 (${x.status})`, 6000);
+        if (x.status >= 200 && x.status < 300) done++;
         next();
       };
       x.onerror = () => { toast(`${f.name}: 연결 오류`, 6000); next(); };
@@ -116,11 +177,11 @@ const DRIVE_HINT = ' (gx10-drive 스킬로 불러오기)';
 function driveRef(rel) { return 'drive:' + (/[\s"']/.test(rel) ? `"${rel.replace(/"/g, '\\"')}"` : rel); }
 function driveMention(rel, existing) { return driveRef(rel) + (/gx10-drive/.test(existing || '') ? '' : DRIVE_HINT); }
 // a drive whose files are on this PC (team share Z:) is mentioned by its plain path — sessions open it directly
-function driveMentionFor(rel, id, existing) { const dv = driveById(id); return dv.local ? quotePath(driveLocal(dv, rel)) : driveMention(rel, existing); }
+function driveMentionFor(rel, id, existing) { const dv = driveById(id); return dv.local ? quotePath(driveLocal(dv, rel)) : dv.id === 'gx10' ? driveMention(rel, existing) : `${driveRef(rel)} (--drive ${dv.id})`; }
 
 async function sendDriveFileDialog(rel, id = 'gx10') {
   const dv = driveById(id);
-  const targets = state.terms.filter((t) => t.exited === null).map((t) => ({ id: t.id, label: termLabel(t) }));
+  const targets = state.terms.filter((t) => t.exited === null).map((t) => ({ id: t.id, label: termLabel(t), startedAt:t.startedAt, sessionId:t.sessionId }));
   const d = document.createElement('div');
   d.className = 'dlg';
   d.innerHTML = `<div class="box"><h3>세션에 보내기</h3>
@@ -137,13 +198,20 @@ async function sendDriveFileDialog(rel, id = 'gx10') {
     $('#sOk', d).disabled = true;
     let ref = driveMentionFor(rel, id);
     if (!dv.local && $('#sF', d).checked) {
-      const f = await api('/api/drive-fetch', { method: 'POST', body: { path: rel } });
+      const f = await api('/api/drive-fetch', { method: 'POST', body: { path: rel, d: id } });
       if (f.error) { $('#sOk', d).disabled = false; return toast(f.error, 6000); }
       ref = quotePath(f.local);
     }
     const msg = $('#sM', d).value.trim();
     const text = (msg ? msg + ' ' : '') + ref + (msg ? '' : ' ');
-    const r = await api('/api/term/send', { method: 'POST', body: { id: $('#sT', d).value, text, submit: !!msg } });
+    const target = targets.find(t => String(t.id) === $('#sT', d).value);
+    if (!target || !d.isConnected) return;
+    const r = await api('/api/term/send', { method: 'POST', body: {
+      id:target.id, text, submit:!!msg, expectedStartedAt:target.startedAt,
+      expectedSessionId:target.sessionId || undefined, waitForReady:!!msg,
+      deliveryId:msg ? crypto.randomUUID?.() : undefined,
+    } }).catch(error => ({error:error.message}));
+    if (r.error) { $('#sOk', d).disabled = false; return toast(r.error,6000); }
     d.remove();
     toast(r.error ? r.error : msg ? '세션에 보냈습니다' : '드라이브 경로를 세션 입력칸에 넣었습니다');
   };

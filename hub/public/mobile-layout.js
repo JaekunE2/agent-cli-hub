@@ -61,6 +61,7 @@
     });
     return [
       copy ? action(copy) : {label:'복사',onClick:()=>copyText(bubble.innerText)},
+      {label:'공용 위키에 학습',icon:ICO.file,onClick:()=>openSharedLibrary({learn:true,draft:{title:'',text:bubble.innerText}})},
       {label:'텍스트 선택',onClick:()=>window.getSelection()?.selectAllChildren(bubble)},
       ...buttons.filter(b=>b!==copy).map(action)
     ];
@@ -153,7 +154,7 @@
     }
   },{passive:true});
   document.addEventListener('contextmenu',e=>{
-    if (e.defaultPrevented || (!hold && e.pointerType!=='touch' && !mobile.matches)) return;
+    if (e.defaultPrevented || (!hold && e.pointerType!=='touch' && !mobile.matches && !e.target.closest('.msg .msg-bubble'))) return;
     const direct=!hold;
     if (direct) {
       const anchor=chatAnchor(e.target);

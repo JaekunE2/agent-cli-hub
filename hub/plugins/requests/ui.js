@@ -44,6 +44,12 @@ async function viewRequests() {
     ${ghLine}
     ${r.items.map(item).join('')||'<div class="empty">요청이 없습니다</div>'}
   </div>`;
+  $('#rqFilter').onchange = (e) => { reqFilter = e.target.value; viewRequests(); };
+  if (window.HUB_RELAY_NATIVE) {
+    v.onclick = null;
+    v.querySelectorAll('#rqForm, #rqSync, [data-act]').forEach(el=>el.remove());
+    return;
+  }
   const form=$('#rqForm',v), title=$('#rqTitle',v), text=$('#rqText',v), type=$('#rqType',v), result=$('#rqResult',v);
   type.value=rqDraft.type;
   title.value=rqDraft.title;
@@ -62,7 +68,6 @@ async function viewRequests() {
   };
   summarize();
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
-  $('#rqFilter').onchange = (e) => { reqFilter = e.target.value; viewRequests(); };
   if ($('#rqSync')) $('#rqSync').onclick = async () => {
     const x = await post('/api/plugins/requests/sync', {});
     toast(x.error || (x.changed?.length ? `GitHub: ${[...new Set(x.changed)].join(', ')}` : 'GitHub: 새 이슈 없음'), 4000);

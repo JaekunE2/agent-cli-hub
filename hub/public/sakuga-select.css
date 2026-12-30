@@ -410,3 +410,50 @@
     outline-offset:-2px!important
   }
 }
+
+/* Shared Neural palette and controls for the Hub and embedded apps. */
+:root:is([data-theme=neural],[data-hub-neural]) {
+  color-scheme:dark;
+  --nx-bg:#090f1b;--nx-side:#0c1423;--nx-panel:#111e30;--nx-well:#192b40;
+  --nx-fg:#ebf5ff;--nx-muted:#9eb6cf;--nx-dim:#7d97b3;
+  --nx-accent:#69eed2;--nx-on:#06131c;--nx-link:#86caff;
+  --nx-blue:#699fff;--nx-violet:#c686ff;
+  --nx-line:rgba(134,202,255,.15);--nx-rule:rgba(105,238,210,.34);
+  --nx-sel:rgba(105,238,210,.14);--nx-glow:rgba(105,238,210,.32);
+  --neural-blue:var(--nx-blue);--neural-violet:var(--nx-violet);
+  --neural-band:linear-gradient(105deg,var(--nx-accent),var(--nx-link),var(--nx-violet));
+  --bg:var(--nx-bg);--side-bg:var(--nx-side);--panel:var(--nx-panel);--panel2:var(--nx-well);
+  --surface:var(--nx-panel);--surface-2:var(--nx-well);--popover:var(--nx-panel);
+  --text:var(--nx-fg);--muted:var(--nx-muted);--soft:var(--nx-dim);
+  --accent:var(--nx-accent);--accent-fill:var(--nx-accent);--on-accent:var(--nx-on);
+  --accent-soft:var(--nx-sel);--line:var(--nx-line);--line-strong:var(--nx-rule);
+  --sel:var(--nx-sel);--control-hover:var(--nx-sel);
+  --screen:#070d18;--screen-text:#e5f2ff;
+  --diag-paper:#090f1b;--diag-paper-2:#0c1423;--diag-node:#111e30;
+  --diag-ink:#ebf5ff;--diag-ink-strong:#ffffff;--diag-accent:var(--nx-accent);--diag-link:var(--nx-link);
+  --diag-muted:var(--nx-muted);--diag-soft:var(--nx-dim);--diag-rule:var(--nx-line);--diag-accent-tint:var(--nx-sel);
+  --focus-ring:0 0 0 2px color-mix(in srgb,var(--nx-accent) 68%,transparent);
+  accent-color:var(--nx-accent);scrollbar-color:var(--nx-rule) var(--nx-side);
+  & body{background-color:var(--nx-bg);color:var(--nx-fg)}
+  & ::selection{color:var(--nx-on);background:var(--nx-accent)}
+  & :is(button,a,input,summary,select,textarea,[tabindex],[role=button]):focus-visible{
+    outline:2px solid var(--nx-accent);outline-offset:2px
+  }
+  & :is(input:is([type=text],[type=search],[type=number],[type=url],[type=password],[type=email]),input:not([type]),select,textarea):not([class*=xterm-]){
+    caret-color:var(--nx-accent);border-color:var(--nx-rule);color:var(--nx-fg)
+  }
+  & :is(input,textarea)::placeholder{color:var(--nx-dim);opacity:1}
+  & :is(progress,meter,input[type=range]){accent-color:var(--nx-accent)}
+  & select option{color:var(--nx-fg);background:var(--nx-panel)}
+  & :is(.toast-item,.more-menu,[role=menu],dialog){background-color:var(--nx-panel);color:var(--nx-fg);border-color:var(--nx-rule)}
+  & .toast-host .toast-item{border-inline-start:3px solid var(--nx-accent)}
+}
+:root:is([data-theme=neural],[data-hub-neural]) :where(body:not([data-hub-shell])){
+  & :is(.workspace,.app-shell,.app-layout,.relay-shell,.chat-list,.chat-area,.chat-panel){background-color:var(--nx-bg);color:var(--nx-fg)}
+  & :is(.sidebar,.topbar,.toolbar,.tab-bar,.tabs,.app-header,.bottom-bar){background-color:var(--nx-side);color:var(--nx-fg);border-color:var(--nx-line)}
+  & :is(.panel,.card,.chat-box,.bubble,.msg-bubble,.composer,.chat-input,.settings-box,dialog){
+    background-color:var(--nx-panel);color:var(--nx-fg);border-color:var(--nx-line)
+  }
+  & :is(.tab.active,button[role=tab][aria-selected=true],.tabs button.on){background:var(--nx-accent);color:var(--nx-on)}
+  & :is(input[type=search],input[type=text],select,textarea){background-color:var(--nx-panel);color:var(--nx-fg);border-color:var(--nx-rule)}
+}

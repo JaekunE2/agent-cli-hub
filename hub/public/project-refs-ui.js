@@ -15,12 +15,14 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
   const query = new URLSearchParams(scope);
   const cacheKey = query.toString();
   const cached = _pjRefsCache.get(cacheKey);
+  let maxMb = 25;
   if (!cached) host.innerHTML = '<div class="empty">산출물을 불러오는 중…</div>';
 
   const authTok = () => (typeof TOKEN !== 'undefined' ? TOKEN : (window.TOKEN || ''));
   const fileUrl = (name) => hubAuthUrl(`/api/projects/refs/file?${query}&name=${encodeURIComponent(name)}&_t=${Date.now()}`);
 
   const uploadFileObj = async (file) => {
+    if (file.size > maxMb * 1024 * 1024) throw new Error(`파일 크기는 ${maxMb}MB 이하여야 합니다.`);
     const b64 = await new Promise((resolve, reject) => {
       const fr = new FileReader();
       fr.onload = () => resolve(String(fr.result || ''));
@@ -38,6 +40,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
   const paint = (data, savedNote = false) => {
     if (gen !== viewGen || !host.isConnected) return;
     const dir = data?.dir || '';
+    if (data?.maxFileMb) maxMb = data.maxFileMb === 4 ? 4 : 25;
     const previous = !savedNote && host.querySelector('[data-ref-note]');
     const tasks = (project.tasks || []).filter(task => task.stage !== 'planned' || task.termId || task.sessionId || task.attempt);
     const label = scope.version ? 'v' + scope.version : '기본 작업';
@@ -51,12 +54,12 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
           return `<div class="pj-ref-card">
             ${thumb}
             <div class="pj-ref-info">
-              <div class="pj-ref-name" title="${esc(f.path)}">${esc(f.name)}</div>
+              <div class="pj-ref-name" title="${esc(f.path || f.name)}">${esc(f.name)}</div>
               <div class="pj-ref-meta">${index<25?'목록 전달 대상 · 본문 미확인':'목록 제외'} · ${formatRefBytes(f.size)} · ${new Date(f.mtime).toLocaleString(uiLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
             </div>
             <div class="pj-ref-acts">
               <button type="button" class="ghost icon-btn btn-sm" data-ref-pin="${esc(f.name)}" aria-pressed="${!!f.pinned}" title="${f.pinned?'고정 해제':'계획 자료로 고정'}">${f.pinned?'★':'☆'}</button>
-              <button type="button" class="ghost icon-btn btn-sm" data-ref-copy="${esc(f.path)}" title="절대 경로 복사">${ico.copy || ''}</button>
+              ${f.path ? `<button type="button" class="ghost icon-btn btn-sm" data-ref-copy="${esc(f.path)}" title="절대 경로 복사">${ico.copy || ''}</button>` : ''}
               ${f.isImage || f.ext === '.pdf'
                 ? `<a class="ghost icon-btn btn-sm" href="${fileUrl(f.name)}" target="_blank" rel="noopener" title="새 창에서 보기">${ico.external || ''}</a>`
                 : `<button type="button" class="ghost icon-btn btn-sm" data-ref-view="${esc(f.name)}" data-ref-ext="${esc(f.ext)}" title="미리보기">${ico.eye || ico.external || ''}</button>`}
@@ -86,7 +89,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
       <div class="pj-refs-drop" id="refDrop">
         <input type="file" id="refFileInput" multiple style="display:none">
         <button type="button" class="primary btn-sm" id="refPickBtn">${ico.plus || ''} 파일 · 이미지 업로드</button>
-        <span class="ums" style="margin:0"><span class="pj-refs-drag">또는 여기에 파일을 끌어다 놓으세요 </span>(최대 25MB)</span>
+        <span class="ums" style="margin:0"><span class="pj-refs-drag">또는 여기에 파일을 끌어다 놓으세요 </span>(최대 ${maxMb}MB)</span>
       </div>
       <details class="pj-refs-note" data-ref-note>
         <summary>+ 텍스트 · 마크다운 레퍼런스 직접 작성</summary>
@@ -140,7 +143,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
         });
       };
     });
-    _pjRefsCache.set(cacheKey, data);
+    if (data !== cached) _pjRefsCache.set(cacheKey, { ...data, maxFileMb: maxMb });
     $('#refCopyDir', host).onclick = () => copyText(dir);
     $('#refOpenDir', host)?.addEventListener('click', () => {
       api('/api/fs/open-dir', { method: 'POST', body: { path: dir } }).catch((e) => toast(e.message, 4000, 'danger'));
@@ -226,7 +229,7 @@ async function projectRefsView(project, gen, host = $('#projectContent')) {
   try {
     const r = await api(`/api/projects/refs?${query}`);
     if (r?.error) throw new Error(r.error);
-    const sig = (d) => JSON.stringify((d?.files || []).map((f) => [f.name, f.size, f.mtime]));
+    const sig = (d) => JSON.stringify([d?.maxFileMb, d?.dir, (d?.files || []).map((f) => [f.name, f.size, f.mtime, f.pinned])]);
     if (_pjRefsCache.get(cacheKey) !== cached) return;
     if (!cached || sig(cached) !== sig(r)) paint(r);
   } catch (e) {

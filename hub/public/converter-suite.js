@@ -1,9 +1,9 @@
 const tr=(ko,en)=>document.documentElement.lang==='en'?en:ko;
-export async function launch(kind,host,files,port,quick){
+export async function launch(kind,host,files,port,quick,tools){
   const file=files[0];
-  if(kind==='filee'){
-    const {show}=await import('./filee-panel.js');
-    const release=show(host,files,port,quick);
+  if(kind==='filee'||kind==='tools'){
+    const {show,organize}=await import('./filee-panel.js');
+    const release=kind==='tools'?organize(host,files,port,tools):show(host,files,port,quick,tools);
     if(!host.isConnected)return release();
     const observer=new MutationObserver(()=>{
       if(!host.isConnected){observer.disconnect();release()}
@@ -187,8 +187,8 @@ export function tabs(view,status,quick,file,bind,sourceBar){
     body.append(host);
     host.textContent=tr('도구 준비 중…','Loading tools…');
     try{
-      if(kind==='quick'||kind==='tools')await quick(host,files,port,kind==='tools'?'panel':'start');
-      else await launch(kind,host,files,port,quick);
+      if(kind==='quick'||kind==='tools'&&!status.organize)await quick(host,files,port,kind==='tools'?'panel':'start');
+      else await launch(kind,host,files,port,quick,status.organize);
     }catch{host.textContent=tr('도구를 열 수 없습니다. 허브 연결을 확인하세요.','Check your Hub connection.')}
   }
   init();

@@ -149,12 +149,12 @@ function bindSessionGit(area,note,request,snapshot,refresh) {
   };
 }
 
-function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevision) {
+function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevision, binding) {
   const panel = parent.querySelector('[data-session-git]');
   if (!panel) return;
   const note = panel.querySelector('p'), area = panel.querySelector('div');
   const request = data => api('/api/git/session',{method:'POST',requireOk:true,
-    body:{term:String(term.id),startedAt:term.startedAt,root,targetRevision,...data}});
+    body:{term:String(term.id),startedAt:term.startedAt,root,targetRevision,...binding,...data}});
   panel.ontoggle = async () => {
     if (!panel.open || panel.dataset.busy) return;
     panel.dataset.busy = '1';
@@ -176,7 +176,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           '<button type="button" class="btn-sm" data-git-op="'+id+'">'+name+'</button>').join('')+'</div>');
       }
       const conflicts=info.conflicts || [];
-      if (origin?.lab) showSessionLab(panel,scope,request,origin.base,head);
+      if ((!binding || !window.HUB_RELAY_NATIVE) && origin?.lab) showSessionLab(panel,scope,request,origin.base,head);
       if (info.rebase || conflicts.length) {
         note.textContent=[info.rebase?'리베이스 진행 중':'충돌 해결', '충돌 '+conflicts.length+'건',shared?'공유 폴더 · 다른 세션 확인 필요':''].filter(Boolean).join(' · ');
         if (shared) return;
@@ -196,10 +196,12 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         }
         if (info.rebase) row(null,[...(!conflicts.length?[['continue','리베이스 계속']]:[]),['abort','리베이스 취소']]);
       } else {
+      if(info.occupied) note.textContent='병합 또는 다른 Git 작업을 먼저 마무리하세요.';
+      else if(info.protected&&dirty) note.textContent+=' · 보호 파일이 있어 전체 임시 보관이 제한됩니다.';
       row(info.remotes || ['origin'],[['fetch','원격 가져오기']]);
-      if (!shared&&!dirty&&branch) row(null,[['pull','현재 브랜치 당겨오기']]);
-      if (!shared && dirty) row(null,[['stash','변경 임시 보관']]);
-      if (!shared && !dirty) {
+      if (!shared&&!info.occupied&&!dirty&&branch&&(!binding||info.pullFrom)) row(null,[['pull','현재 브랜치 당겨오기']]);
+      if (!shared && dirty && !info.occupied && !info.protected) row(null,[['stash','변경 임시 보관']]);
+      if (!shared && !dirty && !info.occupied) {
         row(null,[['create','생성 후 전환']]);
         row(local.filter(b=>b!==branch),[['switch','전환'],...(branch?[['merge','빠른 병합'],['rebase','리베이스']]:[])]);
         row(info.tracking?.filter(b=>!local.includes(b.slice(b.indexOf('/')+1))) || remote.filter(b=>!local.includes(b)),[['track','원격 브랜치 추적']]);
@@ -207,7 +209,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         row(saves,[['apply','보관본 적용']]);
       }
       }
-      bindSessionGit(area,note,request,{branch,head},async()=>{
+      bindSessionGit(area,note,request,{branch,head,stateKey:info.stateKey},async()=>{
         await refresh();
         const next=parent.querySelector('[data-session-git]');
         if (next) next.open=true;
@@ -598,7 +600,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
   async function mountGitReviewPanel(host, { projectId = '', cwd = '', compact = false, initialTab = 'changes', sessionKey = '', repoDirs = null } = {}) {
     if (!host) return;
     let activeTab = ['graph','worktrees'].includes(initialTab) ? initialTab : 'changes';
-    let activeCwd = cwd;
+    let activeCwd = cwd, saving = false;
     let selectedFile = null, messageDraft = '', wrapDiff = false, reading = 0, readAt = 0;
     try { wrapDiff = localStorage.getItem('hub.git.wrapDiff') === 'true'; } catch {}
     let postPushCleanup = null;
@@ -625,7 +627,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       } catch {}
     };
     const showTarget=root=>{
-      if (!owner || owner.exited!==null || owner.remoteRun) return;
+      if (window.HUB_RELAY_NATIVE || !owner || owner.exited!==null || owner.remoteRun) return;
       mountGitTarget(host,owner,info,activeCwd,root,async(folder,reset)=>{
         const result=await api('/api/git/target',{method:'POST',requireOk:true,
           body:{...ownerKey,revision:info.revision,cwd:folder,reset}});
@@ -709,10 +711,13 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       try {
         const draft = await api(`/api/git/pr/draft?${querySuffix()}`, { requireOk: true });
         if (!d.isConnected) return;
-        st.textContent = '';
+        const native=!!reviewedTarget.pushKey;
+        if (native && (draft.branch!==reviewedTarget.expectedBranch || draft.root!==reviewedTarget.expectedRoot))
+          throw new Error('Git 대상이 변경되었습니다. 변경 항목을 새로 확인하세요.');
+        st.textContent = native && draft.dirtyCount ? '현재 변경 파일을 모두 스테이지하고 커밋합니다.' : '';
         wrapEl.innerHTML = `<form data-pr-form style="display:flex;flex-direction:column;gap:8px">
           <div class="ums">브랜치 <code>${esc(draft.branch || branchName)}</code> → 대상 <code>${esc(draft.base)}</code>${draft.dirtyCount ? ` · 미커밋 ${draft.dirtyCount}건` : ''}</div>
-          ${draft.dirtyCount ? `<label style="display:flex;flex-direction:column;gap:4px"><span class="ums">커밋 메시지 (미커밋 파일 함께 커밋)</span><input type="text" class="btn-sm" name="commitMessage" placeholder="비워두면 미커밋 파일 제외"></label>` : ''}
+          ${draft.dirtyCount ? `<label style="display:flex;flex-direction:column;gap:4px"><span class="ums">커밋 메시지 (미커밋 파일 함께 커밋)</span><input type="text" class="btn-sm" name="commitMessage" ${native?'required placeholder="커밋 메시지를 입력하세요"':'placeholder="비워두면 미커밋 파일 제외"'}></label>` : ''}
           <label style="display:flex;flex-direction:column;gap:4px"><span class="ums">PR 제목</span><input type="text" class="btn-sm" name="title" required value="${esc(draft.title || '')}"></label>
           <label style="display:flex;flex-direction:column;gap:4px"><span class="ums">PR 본문</span><textarea class="btn-sm" name="body" rows="8" style="font-family:var(--mono);resize:vertical">${esc(draft.body || '')}</textarea></label>
           <div class="row" style="gap:10px;flex-wrap:wrap">
@@ -734,6 +739,10 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           out.textContent = 'PR 생성 중…';
           try {
             const fd = new FormData(form);
+            if (native && draft.dirtyCount && !await confirmHubAction({
+              title:'전체 변경 커밋 후 PR 생성',target:draft.branch+' · '+draft.dirtyCount+'개',
+              detail:'검토한 변경 파일을 모두 스테이지하고 커밋합니다.'+(fd.get('autoPush')?' 커밋을 원격에 푸시합니다.':''),
+              action:'커밋 및 PR 생성'})) {out.textContent='';return}
             const res = await api('/api/git/pr/create', {
               method: 'POST', requireOk: true,
               body: {
@@ -765,12 +774,16 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
 
     const querySuffix = () => {
       const qs = new URLSearchParams();
-      if (owner) qs.set('ownerTerm',owner.id);
+      if (owner) {
+        qs.set('ownerTerm',owner.id);
+        if (owner.startedAt) qs.set('ownerStarted',owner.startedAt);
+      }
       if (projectId) qs.set('id', projectId);
       if (activeCwd) qs.set('cwd', activeCwd);
       return qs.toString();
     };
-    const bodyBase = () => ({ ...(owner ? {ownerTerm:String(owner.id),ownerStarted:owner.startedAt,targetRevision:info.revision,expectedRoot,...reviewed,
+    const bodyBase = () => ({ ...(owner ? {ownerTerm:String(owner.id),ownerStarted:owner.startedAt,targetRevision:info.revision}:{}),
+      ...(owner || reviewed.review ? {expectedRoot,...reviewed,
       sharedConfirmed:!!host.querySelector('[data-gr-share]')?.checked} : {}), ...(projectId ? { id: projectId } : {}), ...(activeCwd ? { cwd: activeCwd } : {}) });
 
     function syncRepoPicker() {
@@ -857,7 +870,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       if (!snapshot) { readAt = Date.now(); history = null; }
       if (!snapshot && !projectId && activeCwd) window.HUB_UX?.rememberGit?.(activeCwd, r);
       expectedRoot=r.root;
-      reviewed={expectedBranch:r.branch,expectedHead:r.commits?.[0]?.hash,expectedRemote:r.origin?.base || '',expectedPush:r.pushTarget || ''};
+      reviewed={...(r.nativeGit?{review:r.review,pushKey:r.pushKey,treeKey:r.treeKey}:{}),expectedBranch:r.branch,expectedHead:r.commits?.[0]?.hash,expectedRemote:r.origin?.base || '',expectedPush:r.pushTarget || ''};
       const reference = !!scope && normPath(activeCwd) !== normPath(info.cwd);
       host.dataset.gitPainted = '1';
       const draftKey = JSON.stringify([scope?.key || projectId, r.root || activeCwd, r.branch]);
@@ -879,7 +892,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       const untracked = r.untracked || [];
       const totalChanges = new Set([...staged, ...unstaged, ...untracked].map((f) => f.path)).size;
       const repo = info.repos?.find(entry=>normPath(entry.root)===normPath(r.root));
-      const target = r.pushTarget || (r.upstream ? 'Git 기본 원격 · 추적 ' + r.upstream : 'origin/' + (r.branch || 'HEAD'));
+      const target = r.nativeGit && !r.pushKey ? (r.upstream || '원격 미연결') : r.pushTarget || (r.upstream ? 'Git 기본 원격 · 추적 ' + r.upstream : 'origin/' + (r.branch || 'HEAD'));
       const hasBranch = r.branch && !/^(HEAD(?: |$)|No commits yet on |Initial commit on )/.test(r.branch);
       const remote = r.origin?.base, lab = !!r.origin?.lab;
       const link = (path, label) => `<a class="pg-remote" href="${esc(remote + path)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
@@ -889,17 +902,17 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       const fileRow = (f, opts) => {
         const key = `${opts.staged ? 's' : opts.untracked ? 'u' : 'w'}:${f.path}`;
         const isSel = selectedFile?.key === key;
-        const editBtn = window.HUB_CODE ? `<button type="button" class="ghost btn-sm" data-gr-edit="${esc(f.path)}">편집</button>` : '';
+        const editBtn = !r.readOnly && (!r.nativeGit || (r.canEdit!==false && r.root && f.status!=='D' && !f.binary)) && window.HUB_CODE ? `<button type="button" class="ghost btn-sm" data-gr-edit="${esc(f.path)}">편집</button>` : '';
         const stageBtn = opts.staged
           ? `<button type="button" class="ghost btn-sm" data-gr-unstage="${esc(f.path)}" aria-label="${esc(f.path)} 스테이지 취소" title="스테이지 취소">${compact ? '−' : '언스테이지'}</button>`
-          : `<button type="button" class="ghost btn-sm" data-gr-stage="${esc(f.path)}" aria-label="${esc(f.path)} 스테이지" title="커밋에 추가">${compact ? '+' : '스테이지'}</button>`;
+          : `<button type="button" class="ghost btn-sm" data-gr-stage="${esc(f.path)}" ${f.seal?'data-gr-seal="'+esc(f.seal)+'"':''} aria-label="${esc(f.path)} 스테이지" title="커밋에 추가">${compact ? '+' : '스테이지'}</button>`;
         return `<div class="pg-file-row${isSel ? ' on' : ''}">
           <button type="button" class="pg-file-btn${isSel ? ' on' : ''}" data-gr-file="${esc(f.path)}" data-gr-staged="${opts.staged ? '1' : '0'}" data-gr-untracked="${opts.untracked ? '1' : '0'}" data-gr-key="${esc(key)}">
             <span class="pg-st st-${esc(f.status === '?' ? 'u' : f.status.toLowerCase())}">${esc(f.status)}</span>
             <code class="pg-fpath" title="${esc(f.path)}">${esc(f.path)}</code>
             ${hubLineCounts(f)}
           </button>
-          <div class="pg-file-acts">${editBtn}${stageBtn}</div>
+          ${r.readOnly||f.protected||r.nativeGit&&!opts.staged&&!f.seal?'':'<div class="pg-file-acts">'+editBtn+stageBtn+'</div>'}
         </div>`;
       };
 
@@ -941,7 +954,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         </div>
         <div class="pg-top pg-actions">
           ${(unstaged.length + untracked.length) > 0 ? '<button type="button" class="btn-sm" data-gr-stage-all>전체 스테이지</button>' : ''}
-          <button type="button" class="btn-sm" data-gr-tab="worktrees">워크트리 · 폴더 관리</button>
+          ${r.nativeGit?'':'<button type="button" class="btn-sm" data-gr-tab="worktrees">워크트리 · 폴더 관리</button>'}
         </div>
         ${compact ? '' : commitBarHtml}
         ${postPushCleanup ? `<div class="pg-push-cleanup" role="status">
@@ -963,8 +976,9 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
 
       const nonMainWts = wtDetails.filter((w) => !w.isMain);
       const safePaths = nonMainWts.filter(wt => wt.safety === 'safe').map(wt => wt.path);
+      const wtPathLabel=path=>path?.startsWith('hub-git/')?wtDetails.find(w=>w.path===path)?.name||'연결된 작업 폴더':path;
       const worktreesHtml = `<div class="pg-card">
-        <div class="ums" style="overflow-wrap:anywhere">현재 작업 폴더 · <code>${esc(r.root)}</code></div>
+        <div class="ums" style="overflow-wrap:anywhere">현재 작업 폴더 · <code>${esc(wtPathLabel(r.root))}</code></div>
         <div class="pg-top">
           <h3 tabindex="-1" data-gr-tool-heading>Git 워크트리 (${wtDetails.length})</h3>
           <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -983,9 +997,9 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
                 ${wt.head && !wt.branch?.endsWith('@'+wt.head) ? `<code title="HEAD">${esc(wt.head)}</code>` : ''}
                 <strong>${esc(wt.name)}</strong>
               </div>
-              <div class="ums" title="${esc(wt.path)}">${esc(wt.path)}${wt.reasons?.length ? ` · ${esc(wt.reasons.join(', '))}` : ''}</div>
+              <div class="ums" title="${esc(wtPathLabel(wt.path))}">${esc(wtPathLabel(wt.path))}${wt.reasons?.length ? ` · ${esc(wt.reasons.join(', '))}` : ''}</div>
             </div>
-            ${wt.isMain ? '' : wt.locked || wt.unknown ? '<span class="badge">정리 불가</span>' : (wt.hasActiveTerm
+            ${wt.isMain ? '' : wt.locked || wt.unknown || r.nativeGit && wt.safety !== 'safe' ? '<span class="badge">정리 불가</span>' : (wt.hasActiveTerm
               ? '<span class="badge">사용 중</span>'
               : `<button type="button" class="btn-sm${wt.safety === 'protected' ? ' danger ghost' : ' ghost'}" data-gr-wt-rm="${esc(wt.path)}" data-gr-wt-force="${wt.safety === 'protected' ? '1' : '0'}">${wt.safety === 'protected' ? '강제 삭제' : '정리'}</button>`)}
           </div>`).join('')}
@@ -1002,7 +1016,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             </span>
             ${r.commits?.[0]?.hash ? `<button type="button" class="btn-sm ghost mono" data-gr-copy="commit" title="전체 커밋 해시 복사" aria-label="전체 커밋 해시 복사">${esc(r.commits[0].short)} ${ICO.copy}</button>` : ''}
             <button type="button" class="btn-sm ghost" data-gr-refresh title="새로고침" aria-label="새로고침">${UI_ICO.refresh}</button>
-            ${owner && !owner.remoteRun && owner.exited===null ? '' : `<code class="ums">${esc(r.root || activeCwd)}</code>`}
+            ${window.HUB_RELAY_NATIVE || (owner && !owner.remoteRun && owner.exited===null) ? '' : `<code class="ums">${esc(r.root || activeCwd)}</code>`}
             <span class="ums pg-upstream">→ ${esc(target)}${r.upstream ? ` (↑${r.ahead || 0} ↓${r.behind || 0})` : ''}</span>
           </div>
           <div class="row pg-links">
@@ -1017,13 +1031,14 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             <div class="seg" role="tablist" data-keyboard-tabs aria-label="Git 보기">
               <button type="button" role="tab" class="${activeTab === 'changes' ? 'on' : ''}" data-gr-tab="changes" aria-selected="${activeTab === 'changes'}">변경 항목 <span class="seg-cnt">${totalChanges}</span></button>
               <button type="button" role="tab" class="${activeTab==='graph'?'on':''}" data-gr-tab="graph" aria-selected="${activeTab==='graph'}">커밋 그래프</button>
+              ${r.treeOps&&!reference?`<button type="button" role="tab" class="${activeTab==='worktrees'?'on':''}" data-gr-tab="worktrees" aria-selected="${activeTab==='worktrees'}">워크트리</button>`:''}
             </div>
 
         </div>
-        ${activeTab==='graph' ? '' : reference ? '<div class="ums" role="status">미리보기 중에는 파일을 변경할 수 없습니다.</div>' :
-          owner && r.shared ? `<label class="row"><input type="checkbox" data-gr-share>다른 세션 ${Number(r.shared)}개와 파일·스테이징을 공유합니다. 이 화면에서 공유 변경 허용</label>` : ''}
-        ${activeTab==='changes' && owner && !reference && r.origin !== undefined && r.commits?.length ?
-          `<details data-session-git class="pg-card"><summary>브랜치 · 동기화 · 임시 보관${lab?' · GitLab':''}</summary>
+        ${r.readOnly ? '<div class="ums" role="status">Git 읽기 전용 · 변경 내용과 커밋을 확인할 수 있습니다.</div>' : activeTab==='graph' ? '' : reference ? '<div class="ums" role="status">미리보기 중에는 파일을 변경할 수 없습니다.</div>' :
+          (owner || r.nativeGit) && r.shared ? `<label class="row"><input type="checkbox" data-gr-share>다른 세션 ${Number(r.shared)}개와 파일·스테이징을 공유합니다. 이 화면에서 공유 변경 허용</label>` : ''}
+        ${activeTab==='changes' && owner && !reference && (r.branchOps || !r.nativeGit && r.origin !== undefined) && r.commits?.length ?
+          `<details data-session-git class="pg-card"><summary>브랜치 · 동기화 · 임시 보관${lab&&(!r.nativeGit || r.canCheckCi&&!window.HUB_RELAY_NATIVE)?' · GitLab':''}</summary>
           <p class="ums" role="status"></p><div></div></details>` : ''}
         ${activeTab==='changes' ? '<details class="pg-more"><summary>더보기</summary></details>' : ''}
         <div data-gr-overlaps role="status" hidden></div>
@@ -1036,14 +1051,33 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       const writes='[data-gr-edit],[data-gr-stage],[data-gr-unstage],[data-gr-stage-all],[data-gr-revert],[data-gr-commit],[data-gr-pr-create],[data-gr-push],[data-gr-prune-safe],[data-gr-wt-rm],[data-gr-post-push-rm],[data-gr-hunk-act]';
       host.querySelector('.pg-wrap').addEventListener('click',event=>{
         if (!event.target.closest(writes)) return;
-        if (!reference && (!owner || !r.shared || host.querySelector('[data-gr-share]')?.checked)) return;
+        if (!reference && (!owner && !r.nativeGit || !r.shared || host.querySelector('[data-gr-share]')?.checked)) return;
         event.stopPropagation();
         toast(reference?'참조 폴더는 읽기 전용입니다.':'위에서 공유 작업 폴더를 먼저 확인하세요.');
       },true);
       if (reference) host.querySelectorAll(writes).forEach(el=>el.disabled=true);
       if (repo) repo.count=totalChanges;
-      showTarget(r.root);
-      if (compact && activeTab==='changes') {
+      if (!window.HUB_RELAY_NATIVE) showTarget(r.root);
+      if (r.readOnly || r.nativeGit) {
+        if (!r.pushKey || r.readOnly) host.querySelector('.pg-push')?.remove();
+        host.querySelector('.pg-more')?.remove();
+        if (!r.canCreatePr || reference || r.readOnly || window.HUB_RELAY_NATIVE || (totalChanges && !r.review?.all))
+          host.querySelector('[data-gr-pr-create]')?.remove();
+        if (!r.canCheckCi) host.querySelector('[data-gr-ci]')?.remove();
+        if (!r.treeOps) host.querySelector('[data-gr-tab=worktrees]')?.remove();
+        if (r.readOnly) host.querySelectorAll('.pg-commit-bar,.pg-actions').forEach(el=>el.remove());
+        if (r.nativeGit && !r.review?.all) host.querySelector('[data-gr-stage-all]')?.remove();
+        const commit=host.querySelector('[data-gr-commit]');
+        if (commit && (!r.review?.canCommit||(!staged.length&&!r.review?.all))) {
+          commit.disabled=true;
+          commit.title='보호된 파일이나 큰 변경이 포함되어 있습니다. 파일을 개별로 스테이지하세요.';
+        }
+        const links=host.querySelector('.pg-links');
+        if (links&&!links.children.length) links.remove();
+        const revert=host.querySelector('.pg-revert');
+        if (revert) revert.hidden=true;
+      }
+      if (!r.nativeGit && !r.readOnly && compact && activeTab==='changes') {
         const more = host.querySelector('.pg-more');
         const links = host.querySelector('.pg-links');
         const branch = host.querySelector('.pg-branch');
@@ -1073,12 +1107,15 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           }
           if (tree) host.querySelectorAll('.pg-files').forEach(arrangeFiles);
         }
-        more.append(host.querySelector('.pg-actions'));
-        host.querySelector('.pg-review').append(more);
+        if (r.nativeGit) host.querySelector('.pg-actions')?.remove();
+        if (more) {
+          more.append(host.querySelector('.pg-actions'));
+          host.querySelector('.pg-review').append(more);
+        }
       }
-      if (owner) mountSessionGit(host, owner, r.root, render, scope, r.origin,info.revision);
+      if (owner && (r.branchOps || !r.nativeGit) && !r.readOnly) mountSessionGit(host, owner, r.root, render, scope, r.origin,info.revision,r.branchOps?bodyBase():null);
       if (overlap) host.querySelector('[data-gr-overlaps]').replaceWith(overlap);
-      else showEditOverlaps(host.querySelector('[data-gr-overlaps]'), activeCwd || r.root, r.root);
+      else if ((!r.nativeGit && !r.readOnly) || r.shared > (owner ? 0 : 1)) showEditOverlaps(host.querySelector('[data-gr-overlaps]'), activeCwd || r.root, r.root);
       if (activeTab === 'graph') {
         const graph=host.querySelector('[data-gr-graph]');
         const key=r.root;
@@ -1172,11 +1209,20 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           const dr = await api(`/api/git/diff?${qs}`);
           if (!diffPre.isConnected || diffPre._loading !== request) return;
           if (dr.error) throw new Error(dr.error);
-          revert.disabled = false;
+          const working=(untrackedFlag?untracked:unstaged).find(f=>f.path===file);
+          const tracked=staged.find(f=>f.path===file);
+          const canRestore=r.backups&&!reference&&!working?.from&&!tracked?.from&&!working?.protected&&!tracked?.protected&&
+            (!working||working.seal)&&!['A','R','C'].includes(tracked?.status)&&r.commits?.[0]?.hash;
+          revert.disabled=!!(r.readOnly||r.nativeGit&&!canRestore);
+          if(r.nativeGit)revert.parentElement.hidden=revert.disabled;
+          revert.dataset.seal=working?.seal||'';
           const lines = String(dr.diff || '(변경 내용 없음)').split('\n');
           diffFile.insertAdjacentHTML('beforeend', ' ' + diffCounts(lines));
           const hunkRanges = [];
-          if (!untrackedFlag && dr.version) {
+          const entry=(stagedFlag?staged:unstaged).find(f=>f.path===file);
+          const range=r.ranges && !dr.truncated && entry?.status==='M' && !entry.from && !entry.binary &&
+            !entry.protected && (stagedFlag || entry.seal) && !/^\\ /m.test(dr.diff);
+          if ((!r.nativeGit || range) && !r.readOnly && !untrackedFlag && dr.version) {
             for (let i = 0; i < lines.length; i++) {
               if (lines[i].startsWith('@@ ')) {
                 let end = i + 1;
@@ -1190,12 +1236,12 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
             if (hr && hr.end >= hr.start) {
               const label = stagedFlag ? 'Hunk 언스테이지' : 'Hunk 스테이지';
               const action = stagedFlag ? 'unstage' : 'stage';
-              const control=(act,text)=>`<button type="button" class="btn-sm ghost" data-gr-hunk-act="${act}" data-gr-hunk-start="${hr.start}" data-gr-hunk-end="${hr.end}" data-gr-hunk-file="${esc(file)}" data-gr-hunk-ver="${esc(dr.version)}">${text}</button>`;
-              return `<div class="${diffLineClass(line)}" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><span>${esc(line)}</span>${reference?'':control(action,label)+(stagedFlag?'':control('revert','구간 되돌리기'))}</div>`;
+              const control=(act,text)=>`<button type="button" class="btn-sm ghost" data-gr-hunk-act="${act}" data-gr-hunk-start="${hr.start}" data-gr-hunk-end="${hr.end}" data-gr-hunk-file="${esc(file)}" data-gr-hunk-ver="${esc(dr.version)}" data-gr-hunk-seal="${esc(entry?.seal||'')}">${text}</button>`;
+              return `<div class="${diffLineClass(line)}" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><span>${esc(line)}</span>${reference?'':control(action,label)+(stagedFlag||r.canEdit===false?'':control('revert','구간 되돌리기'))}</div>`;
             }
             return `<div class="${diffLineClass(line)}">${esc(line)}</div>`;
           }).join('');
-          if (typeof mountDiffComments === 'function') mountDiffComments(diffPre, { lines, file, staged:stagedFlag, version:dr.version, untracked:untrackedFlag, scope:bodyBase(), render, readOnly:reference, noteKey:draftKey, target:scope ? selection : null });
+          if (!r.nativeGit && !r.readOnly && typeof mountDiffComments === 'function') mountDiffComments(diffPre, { lines, file, staged:stagedFlag, version:dr.version, untracked:untrackedFlag, scope:bodyBase(), render, readOnly:reference, noteKey:draftKey, target:scope ? selection : null });
         } catch (err) {
           if (diffPre._loading === request) diffPre.textContent = err.message;
         }
@@ -1264,6 +1310,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
               ...bodyBase(),
               file: hunkBtn.dataset.grHunkFile,
               version: hunkBtn.dataset.grHunkVer,
+              expectedFile: hunkBtn.dataset.grHunkSeal || undefined,
               action,
               start: Number(hunkBtn.dataset.grHunkStart),
               end: Number(hunkBtn.dataset.grHunkEnd),
@@ -1321,18 +1368,19 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           const stageAll = staged.length === 0;
           const target = bodyBase();
           if (stageAll && r.review && !r.review.all) return toast('전체 변경 내용을 확인할 수 없습니다. 커밋할 파일을 먼저 스테이지하세요.');
-          if (stageAll && !await confirmHubAction({ title: '전체 파일 스테이지 후 커밋', target: `${r.root || activeCwd} · ${r.branch} · 변경 ${totalChanges}개`, detail: '스테이징된 파일이 없어 모든 변경 파일을 포함해 커밋합니다.', action: '전체 커밋' })) return;
+          if (stageAll && !await confirmHubAction({ title: '전체 파일 스테이지 후 커밋', target: `${window.HUB_RELAY_NATIVE ? "현재 저장소" : r.root || activeCwd} · ${r.branch} · 변경 ${totalChanges}개`, detail: '스테이징된 파일이 없어 모든 변경 파일을 포함해 커밋합니다.', action: '전체 커밋' })) return;
           const res = await api('/api/git/commit', { method: 'POST', body: { ...target, message, stageAll, review:r.review, expectedStaged:stageAll ? undefined : staged.map(f=>f.path) }, requireOk: true });
           saveDraft('');
           toast(`커밋 완료: ${res.hash || ''}`);
           return render();
         }
         if (e.target.closest('[data-gr-push]')) {
-          if (!await confirmHubAction({title:'원격 저장소로 푸시',target:`${r.root || activeCwd} · ${r.branch} → ${target}`,detail:'이 브랜치에서 커밋된 변경을 전송합니다. 작업 폴더의 미커밋 변경은 포함되지 않습니다.',action:'푸시'})) return;
-          const res = await api('/api/git/push', { method: 'POST', body: bodyBase(), requireOk: true });
+          const approved=bodyBase();
+          if (!await confirmHubAction({title:'원격 저장소로 푸시',target:`${window.HUB_RELAY_NATIVE ? "현재 저장소" : r.root || activeCwd} · ${r.branch} → ${target}`,detail:'이 브랜치에서 커밋된 변경을 전송합니다. 작업 폴더의 미커밋 변경은 포함되지 않습니다.',action:'푸시'})) return;
+          const res = await api('/api/git/push', { method: 'POST', body: approved, requireOk: true });
           const curWt = wtDetails.find((w) => !w.isMain && !w.locked && !w.unknown && normPath(w.path) === normPath(r.root || activeCwd));
           postPushCleanup = curWt ? { path: curWt.path, branch: curWt.branch || r.branch, hasActiveTerm: !!curWt.hasActiveTerm, force: curWt.safety === 'protected' } : null;
-          toast(`푸시 완료: ${res.branch || ''}`);
+          toast(`푸시 완료 · ${res.target || res.branch || r.branch}${res.tracked===false?' · 추적 브랜치 연결 필요':''}`);
           return render();
         }
         if (e.target.closest('[data-gr-post-push-dismiss]')) {
@@ -1356,7 +1404,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         }
         const stageBtn = e.target.closest('[data-gr-stage]');
         if (stageBtn) {
-          await api('/api/git/stage', { method: 'POST', body: { ...bodyBase(), file: stageBtn.dataset.grStage }, requireOk: true });
+          await api('/api/git/stage', { method: 'POST', body: { ...bodyBase(), file: stageBtn.dataset.grStage, expectedFile:stageBtn.dataset.grSeal }, requireOk: true });
           toast(`스테이징됨: ${stageBtn.dataset.grStage}`);
           return render();
         }
@@ -1372,15 +1420,15 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           const isUntracked = revBtn.dataset.grUntracked === '1';
           if (!await confirmHubAction({title:isUntracked ? '추적하지 않는 파일 삭제' : '파일 되돌리기',target:f,
             detail:isUntracked ? '자동 백업 후 선택한 파일 하나를 삭제합니다.' : '자동 백업 후 스테이지된 변경과 작업 폴더의 변경을 모두 HEAD 상태로 되돌립니다.',action:isUntracked ? '삭제' : '되돌리기'})) return;
-          await api('/api/git/revert-file', { method: 'POST', body: { ...bodyBase(), file: f, untracked: isUntracked }, requireOk: true });
+          await api('/api/git/revert-file', { method: 'POST', body: { ...bodyBase(), file: f, untracked: isUntracked, expectedFile:revBtn.dataset.seal||undefined }, requireOk: true });
           selectedFile = null;
           toast(`되돌리기 완료 (자동 백업 저장됨): ${f}`);
           return render();
         }
         if (e.target.closest('[data-gr-prune-safe]')) {
-          if (!safePaths.length || !await confirmHubAction({ title: '정리 가능한 워크트리 일괄 삭제', target: `${safePaths.length}개 폴더`, detail: safePaths.slice(0, 5).join(', '), action: '일괄 삭제' })) return;
+          if (!safePaths.length || !await confirmHubAction({ title: '정리 가능한 워크트리 일괄 삭제', target: `${safePaths.length}개 폴더`, detail: safePaths.slice(0, 5).map(wtPathLabel).join(', '), action: '일괄 삭제' })) return;
           const res = await api('/api/git/worktree/prune-safe', { method: 'POST', body: { ...bodyBase(), paths: safePaths }, requireOk: true });
-          if (res.failed?.length) toast(res.failed.map(item => item.path + ' · ' + item.error).join('\n'), 7500, 'danger');
+          if (res.failed?.length) toast(res.failed.map(item => wtPathLabel(item.path) + ' · ' + item.error).join('\n'), 7500, 'danger');
           else toast(`정리 완료 ${res.removedCount || 0}개 · 유지 ${safePaths.length - (res.removedCount || 0)}개`);
           return render();
         }
@@ -1390,21 +1438,36 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           const force = wtRmBtn.dataset.grWtForce === '1';
           if (!await confirmHubAction({
             title: force ? '보호된 워크트리 강제 삭제' : '워크트리 정리',
-            target: wtPath,
+            target: wtPathLabel(wtPath),
             detail: force ? '미커밋 또는 미병합 커밋이 손실될 수 있습니다.' : '선택한 워크트리 폴더를 정리합니다.',
             action: force ? '강제 삭제' : '정리',
           })) return;
           await api('/api/git/worktree/remove', { method: 'POST', body: { ...bodyBase(), path: wtPath, force }, requireOk: true });
-          toast(`워크트리 정리 완료: ${base(wtPath)}`);
+          toast(`워크트리 정리 완료: ${base(wtPathLabel(wtPath))}`);
           return render();
         }
       };
-      host.onclick = e => { handleAction(e).catch(error => toast(error.message, 5000, 'danger')); };
+      host.onclick = async e => {
+        const button=e.target.closest(writes+',[data-gr-draft-msg]');
+        if (button && (button.disabled || saving)) return;
+        if (button) {
+          saving=true;
+          button.disabled=true;
+        }
+        try { await handleAction(e); }
+        catch (error) { toast(error.message,5000,'danger'); }
+        finally {
+          if (button) {
+            saving=false;
+            if (button.isConnected) button.disabled=false;
+          }
+        }
+      };
     };
 
     const effectiveSessionKey = sessionKey || (typeof state !== 'undefined' && state?.sel && ['term', 'recent', 'console'].includes(state.sel.kind) ? `${state.sel.kind}:${state.sel.id}` : '');
     host.innerHTML = '<div class="empty" role="status">Git 상태를 불러오는 중…</div>';
-    if (!repoChoices.length && effectiveSessionKey && !projectId) {
+    if (!repoChoices.length && effectiveSessionKey && !projectId && !window.HUB_RELAY_NATIVE && state.services?.hub?.runtime!=='rust') {
       api(`/api/sessions/${encodeURIComponent(effectiveSessionKey)}/folders`).then((info) => {
         const refs = Array.isArray(info?.referenceDirs) ? info.referenceDirs : [];
         if (!refs.length || !host.isConnected) return;

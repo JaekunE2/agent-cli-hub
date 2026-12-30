@@ -1,4 +1,4 @@
-import {lineage,pageLink,indexHTML,renderArticle} from './wiki-nav.js';
+import {lineage,pageLink,indexHTML,outline,renderArticle} from './wiki-nav.js';
 import {bodyHTML,footerHTML} from './wiki-layout.js';
 import {wikiEditor} from './wiki-editor.js';
 import {wikiDrafts} from './wiki-draft.js';
@@ -12,7 +12,7 @@ export function showWiki(group,parent,project=false) {
   const url=(project?'/api/project-wiki?id=':'/api/session-groups/wiki?id=')+encodeURIComponent(group.id);
   const drafts=wikiDrafts((project?'project:':'')+group.id);
   let pages=[], trash=[], history=[], page, editing=false, saving=false, timer;
-  const d=openDrawer({title:group.name+(project?' · 프로젝트 위키':' · 그룹 위키'),width:900,focus:true,parent,
+  const d=openDrawer({title:group.name+(project?' · 프로젝트 위키':' · 그룹 위키'),width:1060,focus:true,parent,
     bodyHTML,footerHTML,beforeClose:leave,onClose:()=>{stopSearch();window.removeEventListener('pagehide',persist)}});
   window.addEventListener('pagehide',persist);
   const q=s=>$(s,d);
@@ -40,14 +40,32 @@ export function showWiki(group,parent,project=false) {
       detail:'초안을 저장하지 못했습니다. 닫으면 변경 사항이 사라집니다.',action:'버리기'});
   }
   function changed() {
+    q('[data-template]').disabled=!!body.value;
     save.disabled=saving || !dirty() || !title.value.trim() || body.value.length>20000;
     status.textContent=body.value.length>20000?'문서 본문은 20,000자 이내로 입력하세요.':
       dirty()?'저장 안 됨':'';
     clearTimeout(timer);
     timer=setTimeout(persist,350);
   }
+  const star=q('[data-star]'),toc=q('.wiki-toc'),links=q('[data-crosslink]');
+  const storage='wiki-stars:'+url;
+  const prefs={list:'all',folded:new Set(),stars:new Set()};
+  try{prefs.stars=new Set(JSON.parse(localStorage.getItem(storage)))}catch{}
+  function paintStar(){
+    const on=prefs.stars.has(page.id);
+    star.textContent=on?'★':'☆';
+    star.setAttribute('aria-pressed',String(on));
+    star.title=on?'즐겨찾기 해제':'즐겨찾기 추가';
+  }
+  star.onclick=()=>{
+    const set=prefs.stars;
+    if(set.has(page.id))set.delete(page.id);else set.add(page.id);
+    try{localStorage.setItem(storage,JSON.stringify([...set]))}catch{status.textContent='이 창에서만 유지됩니다.'}
+    paintStar();
+    search.oninput();
+  };
   function tree(matches) {
-    q('nav').innerHTML=indexHTML(pages,page.id,search.value,matches);
+    q('nav').innerHTML=indexHTML(pages,page.id,search.value,matches,prefs);
     const list=drafts.list().filter(p=>!editing || p.key!==(page.id || page.draftKey));
     q('.wiki-drafts').innerHTML=list.map(p=>
       `<button class="ghost btn-sm" data-draft="${esc(p.key)}">초안 · ${esc(p.title || '새 문서')}</button>`).join('');
@@ -83,6 +101,11 @@ export function showWiki(group,parent,project=false) {
     versions.replaceChildren();
     menu.open=!matchMedia('(max-width: 680px)').matches || (firstView && pages.length>1 && !edit);
     q('summary').textContent='문서 목록 · '+pages.length;
+    q('.wiki-common').hidden=edit;
+    star.hidden=edit;
+    paintStar();
+    toc.replaceChildren();
+    lineage(page,pages).slice(0,-1).forEach(p=>prefs.folded.delete(p.id));
     search.value='';
     tree();
     path.innerHTML=lineage(page,pages).slice(0,-1).map(p=>pageLink(p)).join(' / ');
@@ -97,10 +120,12 @@ export function showWiki(group,parent,project=false) {
       owner.replaceChildren(...pages.filter(p=>!lineage(p,pages).includes(page)).map(p=>new Option(p.title,p.id)));
       owner.value=data.parent || '';
       if(!home && !owner.value)owner.value='home';
+      links.replaceChildren(new Option('문서 연결',''),...pages.filter(p=>p.id!==page.id&&!/[\[\]]/.test(p.title)).map(p=>new Option(p.title,p.title)));
       editor.load(data);
       changed();
     } else {
       renderArticle(article,page.body,pages,page);
+      outline(toc,article);
       const stale=page.updatedAt>0 && Date.now()-page.updatedAt>=90*86400000;
       const related=document.createElement('section');
       related.className='wiki-related';
@@ -180,7 +205,9 @@ export function showWiki(group,parent,project=false) {
     q('.wiki-heading h2').textContent='휴지통';
     path.innerHTML=pageLink(page);
     list.hidden=false;
-    add.hidden=mode.hidden=remove.hidden=use.hidden=undo.hidden=article.hidden=versions.hidden=q('[data-history]').hidden=true;
+    toc.replaceChildren();
+    q('.wiki-common').hidden=true;
+    star.hidden=add.hidden=mode.hidden=remove.hidden=use.hidden=undo.hidden=article.hidden=versions.hidden=q('[data-history]').hidden=true;
     status.textContent='';
     bin.textContent='문서로 돌아가기';
     renderTrash(list,trash,request);
@@ -224,6 +251,21 @@ export function showWiki(group,parent,project=false) {
   };
   title.oninput=owner.onchange=changed;
   layout.onclick=async e=>{
+    const filter=e.target.closest('[data-list]');
+    if(filter){
+      prefs.list=filter.dataset.list;
+      for(const b of layout.querySelectorAll('[data-list]'))b.setAttribute('aria-pressed',String(b===filter));
+      search.oninput();
+      return;
+    }
+    const fold=e.target.closest('[data-fold]');
+    if(fold){
+      const id=fold.dataset.fold;
+      if(!prefs.folded.delete(id))prefs.folded.add(id);
+      tree();
+      Array.from(layout.querySelectorAll('[data-fold]')).find(b=>b.dataset.fold===id)?.focus();
+      return;
+    }
     const btn=e.target.closest('[data-page],[data-create],[data-draft]');
     if(!btn)return;
     if(!await leave())return;
@@ -271,11 +313,38 @@ export function showWiki(group,parent,project=false) {
       request({action:'delete',id:page.id,updatedAt:page.updatedAt});
   };
   d.onkeydown=e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!layout.hidden){
+      e.preventDefault();menu.open=true;search.focus();search.select();return;
+    }
     if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='s'){
       e.preventDefault();
       if(editing && !saving)save.click();
     }
   };
+  q('[data-library]').onclick=()=>{
+    let content=page.body;
+    if(page.format==='html'){
+      const copy=article.cloneNode(true);
+      copy.querySelectorAll('.wiki-related').forEach(el=>el.remove());
+      content=copy.textContent;
+    }
+    const draft={title:page.title,text:content?content+'\n\n출처: '+group.name+' / '+page.title:''};
+    openSharedLibrary({draft,stage:canUse()?text=>insertEvidence(text):null});
+  };
+  function insertEvidence(text){
+    if(!canUse()){toast('원래 대화를 다시 열어 주세요.');return false}
+    if(project){
+      const field=leader();
+      const next=[field.value,text].filter(Boolean).join('\n\n');
+      if(field.disabled||field.readOnly||(field.maxLength>0&&next.length>field.maxLength)){
+        toast('요청 입력창 상태와 길이를 확인하세요.');return false;
+      }
+      if($('#projectLeaderPanel')?.hidden)$('#projectLeader')?.click();
+      if(!field.getClientRects().length)$('[data-main-mode]')?.click();
+      field.value=next;field.dispatchEvent(new Event('input',{bubbles:true}));
+    }else composer._stageChatDraft(text,'');
+    d.close(true);setSidebarOpen(false);
+  }
   use.onclick=()=>{
     if(!canUse())return toast(project?'프로젝트를 다시 열어 주세요.':'현재 세션이 이 그룹에 속하지 않습니다.');
     const related=article.querySelectorAll('.wiki-related');

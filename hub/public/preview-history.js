@@ -85,7 +85,7 @@ function previewHistory(host,scope,videos,resume) {
         views.append(button('이 기록 삭제',async()=>{
           if(await confirmHubMessage('선택한 검증 기록을 삭제할까요? 다른 기록과 공유하지 않는 영상도 함께 삭제됩니다.'))return load('remove-report',row);
         }));
-        if(row.video) await downloadPreview(host,row.videoId || row.id,videos);
+        if(row.video) await downloadPreview(host,row.videoId || row.id,videos,scope);
       }
     } catch(e) {
       if(generation!==key)return;

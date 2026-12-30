@@ -1,0 +1,56 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async({socket,term,until,pty,check,cwd})=>{
+  const frames=[];
+  const capture=raw=>{
+    const m=JSON.parse(raw);
+    if(m.sockId==='changes')frames.push(m);
+  };
+  const sent=type=>frames.filter(m=>m.data?.startsWith('event: '+type+'\ndata: '));
+  const send=(type,payload={})=>socket.send(JSON.stringify({type,sockId:'changes',...payload}));
+  socket.on('message',capture);
+  try{
+    send('ws_open',{role:'readonly',path:'/ws/events'});
+    await until(()=>sent('ready').length);
+    assert.equal(JSON.parse(sent('ready')[0].data.split('data: ')[1]).transcript,true);
+    const id='00000000-1111-2222-3333-000000000001';
+    await check('readonly','GET','/api/transcript?id='+id,200);
+    const path=cwd+'/.codex/sessions/2026/12/01/rollout-test-'+id+'.jsonl';
+    require('node:fs').appendFileSync(path,'{"type":"private-content"}\n');
+    await until(()=>sent('transcript').length);
+    assert.deepEqual(JSON.parse(sent('transcript')[0].data.split('data: ')[1]),{sessionId:id});
+    assert(!JSON.stringify(frames).includes('private-content'));
+    await require('./native-relay-overview.cjs')(check,term);
+    const screen=await check('readonly','GET','/api/term/read?id=live',200);
+    assert(screen.ok&&screen.lines.join('').includes('ready'));
+    assert(!('cwd' in screen)&&!('pid' in screen));
+    const list=async()=> (await check('readonly','GET','/api/overview',200)).attention;
+    const items=await list();
+    assert.equal(items.length,1);
+    assert(!JSON.stringify(items).includes('private-'));
+    const ids=items.map(a=>a.ackId);
+    await check('readonly','POST','/api/attention/seen',403,{ids});
+    assert.deepEqual(await list(),items);
+    await check('full','POST','/api/attention/seen',200,{ids});
+    await until(()=>sent('attention-seen').length);
+    assert.deepEqual(JSON.parse(sent('attention-seen')[0].data.split('data: ')[1]).ids,ids);
+    assert.deepEqual(await list(),[]);
+    await until(()=>sent('term-seen').length);
+    assert.equal(JSON.parse(sent('term-seen')[0].data.split('data: ')[1]).all,true);
+    await new Promise(r=>setTimeout(r,500));
+    frames.length=0;
+    await Promise.all(Array.from({length:15},(_,i)=>pty('/meta',{meta:{title:'private-'+i}})));
+    await until(()=>sent('overview').length);
+    assert.equal(sent('overview')[0].data,'event: overview\ndata: {}\n\n');
+    assert(!JSON.stringify(frames).includes('private-'));
+    assert.match((await check('readonly','GET','/api/overview',200)).terms[0].title,/^private-/);
+    await new Promise(r=>setTimeout(r,500));
+    assert.equal(sent('overview').length,1);
+    send('ws_msg',{data:'{"type":"input","data":"denied"}'});
+    await until(()=>frames.some(m=>m.type==='ws_close'&&m.code===1008));
+    send('ws_open',{role:'full',path:'/ws/events?test=1'});
+    await until(()=>sent('ready').length);
+    send('ws_close');
+    console.log('Relay push: ready, read sync, coalesced metadata, input rejection and reconnect passed');
+  }finally{socket.off('message',capture)}
+};

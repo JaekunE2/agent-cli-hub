@@ -1,0 +1,56 @@
+use super::{Source,files,reader,parse::Info};
+use std::{sync::{Mutex,Arc},time::{Instant,Duration},collections::HashMap};
+#[derive(Clone)]
+pub struct List{pub files:Arc<Vec<Source>>,by_id:Arc<HashMap<String,usize>>,at:Instant}
+impl List{
+    pub(crate) fn cached_time(&self,id:&str)->Option<u64>{
+        let source=self.files.get(*self.by_id.get(id)?)?;
+        source.mtime.duration_since(std::time::UNIX_EPOCH).ok().map(|d|d.as_millis() as u64)
+    }
+}
+static LIST:Mutex<Option<List>>=Mutex::new(None);
+pub(crate) fn cached()->Option<List>{LIST.try_lock().ok()?.clone()}
+pub fn list(force:bool)->Option<List>{
+    static DISCOVER:Mutex<()>=Mutex::new(());
+    let requested=Instant::now();
+    let cached=||LIST.lock().ok()?.as_ref()
+        .filter(|d|d.at>=requested||!force&&d.at.elapsed()<Duration::from_secs(3)).cloned();
+    if let Some(data)=cached(){return Some(data)}
+    // Open transcripts can keep using their known source during a refresh.
+    let _scan=DISCOVER.lock().ok()?;
+    if let Some(data)=cached(){return Some(data)}
+    let files=Arc::new(files::discover());
+    let by_id=Arc::new(files.iter().enumerate().map(|(i,s)|(s.id.clone(),i)).collect());
+    let data=List{files,by_id,at:Instant::now()};
+    *LIST.lock().ok()?=Some(data.clone());
+    Some(data)
+}
+// A proven new launch can arrive between normal catalog refreshes.
+static BOUND:Mutex<std::collections::VecDeque<Source>>=Mutex::new(std::collections::VecDeque::new());
+pub(super) fn remember(src:Source){
+    if let Ok(mut rows)=BOUND.lock(){
+        rows.retain(|s|s.id!=src.id);
+        rows.push_front(src);
+        rows.truncate(128);
+    }
+}
+// Repeated polls for one open conversation never need a directory walk.
+pub fn lookup(id:&str)->Option<Source>{
+    if let Some(s)=BOUND.lock().ok()?.iter().find(|src|src.id==id){return Some(s.clone())}
+    let resolve=|l:&List|l.files.get(*l.by_id.get(id)?).cloned();
+    if let Some(src)=LIST.lock().ok()?.as_ref().and_then(resolve){return Some(src)}
+    resolve(&list(false)?)
+}
+// Recheck the selected file, including sessions cached at first bind, without rescanning the tree.
+pub(crate) fn current(id:&str)->Option<Source>{
+    let mut src=lookup(id)?;
+    src.mtime=src.file()?.metadata().ok()?.modified().ok()?;
+    Some(src)
+}
+mod previews;
+pub fn preview(src:&Source)->Option<Info>{
+    let mut summary=previews::get(src)?;
+    super::agy::enrich(src,&mut summary);
+    Some(summary)
+}
+

@@ -1,0 +1,30 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({api,wait,create,state,dir})=>{
+  const {id}=await api(create,201);
+  const sub=path.join(create.cwd,'docs');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(path.join(sub,'example.md'),'test sample');
+  fs.writeFileSync(path.join(sub,'.env'),'do-not-forward');
+  fs.writeFileSync(path.join(sub,'private.key'),'do-not-forward');
+  let revision=0;
+  const run=async(name,args)=>{
+    const text='tool:|'+name+'|'+JSON.stringify(args);
+    await api({action:'send',id,revision,text},202);
+    const result=await wait(id,v=>v.status==='done'||v.status==='failed');
+    a.equal(result.status,'done',result.error);
+    revision=result.revision;
+    return JSON.parse(state.calls.at(-1).messages.at(-1).content);
+  };
+  a.deepEqual((await run('glob',{pattern:'**/*.md'})).files.sort(),['docs/example.md','note.md']);
+  a.deepEqual((await run('find',{name:'example'})).files,['docs/example.md']);
+  const search=await run('search',{pattern:'sample',directory:'docs',file_pattern:'*.md'});
+  a.equal(search.matches[0].text,'test sample');
+  const files=(await run('read_files',{files:['docs/.env','docs/example.md'],max_lines:'999'})).files;
+  a.ok(files[0].error);a.equal(files[1].text,'test sample');
+  a.doesNotMatch(JSON.stringify(state.calls),/do-not-forward/);
+  await require('./native-structured-history.cjs')({api,dir,create,wait,run});
+  fs.writeFileSync(path.join(dir,'data','projects.json'),JSON.stringify({hidden:[id]}));
+  await api(null,404,{id});
+  a.equal((await api(null,200,{agent:'local'})).chats.some(c=>c.id===id),false);
+};

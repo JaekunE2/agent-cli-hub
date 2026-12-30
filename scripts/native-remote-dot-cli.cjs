@@ -1,0 +1,25 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async(exec,cli,cwd,env,calls)=>{
+  const run=async(...args)=>JSON.parse((await exec(cli,['dot',...args,'--json'],{cwd,env,windowsHide:true})).stdout.trim());
+  const last=()=>calls.at(-1);
+  await run('status');
+  a.equal(last()[2],'/api/dots/status');
+  await run('read','Cursor','-n','4');
+  a.deepEqual(last()[1],{dotId:'fixture-dot',limit:4});
+  await a.rejects(run('read','missing'));
+  await run('sessions','--mode','ask');
+  a.deepEqual(last()[1],{mode:'ask'});
+  await run('unshare','t:9');
+  a.deepEqual(last()[1],{term:'t:9',on:false});
+  await run('deny','d2');
+  a.deepEqual(last()[1],{id:'D2',ok:false});
+  await run('send','fixture','--session','t:8','--reply-back');
+  a.deepEqual(last()[1],{message:'fixture',replyTermId:'8'});
+  await run('ask','notes','--session','t:3','--handoff');
+  a.equal(last()[2],'/api/dots/handoff-session');
+  a.deepEqual(last()[1],{note:'notes',termId:'3',replyBack:true});
+  await run('guide');
+  a.equal(last()[2],'/api/dots/guide');
+};
+module.exports.response={ok:true,guide:'fixture',dots:[{id:'fixture-dot',name:'Cursor'}]};

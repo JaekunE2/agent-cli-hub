@@ -1,0 +1,35 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+const id=n=>String(n).padStart(32,'0');
+module.exports=async({h,post,card,wait,work,overview,key,dir})=>{
+  const {project:p}=await post('',{name:'Follow up',agent:'codex',cwd:work,termIds:[],planFirst:true,
+    tasks:[card('a',{writePaths:[]}),card('b',{stage:'review'})]});
+  const request={action:'register',projectId:p.id,prompt:'등록만\n두 번째 줄',requestId:id(1)};
+  const run=(b={},s)=>post('/improvement',{...request,...b},s);
+  const board=async()=>(await (await h.api('projects')).json()).projects.find(v=>v.id===p.id);
+  await run({taskId:'a'},400);
+  await run({prompt:key},400);
+  await run({requestId:'x'},400);
+  const [one,two]=await Promise.all([run(),run()]);
+  a.deepEqual(one,two);a.equal(one.state,'registered');a.equal(one.digest,undefined);
+  await run({prompt:'바뀐 입력'},409);
+  const saved=await board(),item=saved.tasks.find(v=>v.id===request.requestId);
+  a.equal(item.autoExclude,true);a.equal(item.stage,'planned');a.equal(saved.tasks.length,3);
+  a.equal(item.title,'등록만');a.equal(item.detail,request.prompt);
+  const b={action:'run',prompt:'followup-marker',requestId:id(2)};
+  await run(b,409);
+  await run({...b,taskId:'b'},409);
+  await run({...b,taskId:'a',sameScopeRevision:p.revision},409);
+  const scoped={...b,taskId:'a',sameScopeRevision:saved.revision};
+  const result=await run(scoped);
+  a.equal(result.state,'queued',result.error);
+  a.deepEqual(await run(scoped),result);
+  const file=work+'/'+result.termId+'.inputs';
+  await wait(()=>fs.existsSync(file)&&fs.statSync(file).size);
+  const lines=fs.readFileSync(file,'utf8').trim().split('\n');
+  a.equal(lines.length,1);
+  a.match(require('./native-project-unwrap.cjs')(dir,JSON.parse(lines[0])),/followup-marker.*읽기 전용/s);
+  a.equal((await overview()).terms.length,1);
+  a.equal((await board()).tasks[0].detail,'check only');
+  console.log('PASS request replay, registered-only, version/plan approval, receipt and scoped dispatch once');
+};

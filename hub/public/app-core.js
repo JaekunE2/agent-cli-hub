@@ -7,9 +7,17 @@ if (window.LOCAL_TOKEN && TOKEN !== window.LOCAL_TOKEN) { TOKEN = window.LOCAL_T
 if (qs.get('t')) { qs.delete('t'); history.replaceState(null, '', location.pathname + (qs.toString() ? '?' + qs : '') + location.hash); }
 let hubCookieReady = !window.QUICK_TUNNEL && !!window.LOCAL_TOKEN;
 const hubRelayPrefix = window.HUB_RELAY_BASE?.replace(/\/+$/, '') || location.pathname.match(/^\/h\/[a-z0-9-]+(?=\/|$)/i)?.[0] || '';
-window.hubWebAppBase = (id) => `${hubRelayPrefix}/app-${encodeURIComponent(id)}/${hubRelayPrefix ? 'relay-session' : encodeURIComponent(TOKEN)}`;
+window.hubWebAppUnavailable = () => window.HUB_RELAY_READONLY
+  ? '읽기 전용 기기에서는 앱을 열 수 없습니다. 허브 PC에서 이 기기에 전체 권한을 허용하세요.'
+  : '허브 PC의 config.json에서 해당 webApps 항목에 HTTPS remoteUrl을 등록하고 허브를 다시 시작하세요. 전체 권한 기기에서 열 수 있습니다.';
+window.hubWebAppBase = (id) => window.HUB_NATIVE_WEB_APPS
+  ? (window.HUB_RELAY_NATIVE ? (window.hubApprovedAppUrl?.(id) || hubRelayPrefix + '/api/webapps/unavailable') : `/api/webapps/${encodeURIComponent(id)}/view`)
+  : `${hubRelayPrefix}/app-${encodeURIComponent(id)}/${hubRelayPrefix ? 'relay-session' : encodeURIComponent(TOKEN)}`;
 window.hubAuthUrl = (u) => {
   if (!u || typeof u !== 'string') return u || '';
+  if (window.HUB_NATIVE_WEB_APPS && !u.startsWith('/api/')) {
+    try { if (new URL(u,location.href).origin !== location.origin) return u; } catch { return ''; }
+  }
   if (hubRelayPrefix && u.startsWith('/api/')) return hubRelayPrefix + u;
   if (!window.QUICK_TUNNEL && hubCookieReady) return u;
   const tok = typeof TOKEN === 'string' ? TOKEN : '';
@@ -61,6 +69,9 @@ function hubLazyView(path,names) {
     };
     window[name]=open;
   }
+}
+for (const entry of document.querySelectorAll('meta[name="hub-view"]')) {
+  hubLazyView(entry.dataset.src, entry.content.split(' '));
 }
 function termDraftKey(id) {
   const started=state.terms.find(t=>String(t.id)===String(id))?.startedAt;
@@ -152,6 +163,7 @@ const actionNames = {
   '/api/term/hibernate':'세션 보류', '/api/term/wake':'세션 다시 열기', '/api/term/close':'세션 종료',
   '/api/term/remote-reattach':'원격 세션 다시 연결', '/api/term/discard-unused':'미사용 세션 정리',
   '/api/git/checkpoint/restore':'체크포인트 복원', '/api/git/commit':'Git 커밋',
+  '/api/git/stage':'Git 스테이징', '/api/git/unstage':'Git 스테이징 취소',
   '/api/git/pr/create':'PR 생성', '/api/git/commit-message':'커밋 메시지 생성',
   '/api/projects/start':'프로젝트 시작', '/api/projects/plan/cancel':'계획 취소',
   '/api/apps/import':'앱 가져오기', '/api/artifacts/open-native':'산출물 열기',
@@ -250,6 +262,10 @@ async function requestProjectJob(path,opts) {
 }
 
 async function api(path, opts) {
+  if (window.HUB_RELAY_READONLY && (opts?.method && !['GET','HEAD'].includes(opts.method) ||
+      window.HUB_RELAY_NATIVE && /^\/api\/(?:apps|converter-kit|projects\/cli-options|switch\/candidates|delegation\/(?:config|state)|usage|gpu|calendar|schedules|research|agy\/(?:quota|benefits))(?:\?|$)/.test(path))) {
+    throw Object.assign(Error('읽기 전용 기기에서는 사용할 수 없습니다.'), {status:403, delivery:'not-sent'});
+  }
   const queued=window.HUB_RELAY && state.features?.projectRequests && opts?.method==='POST' &&
     /^\/api\/projects\/(start|plan|leader|subtasks)$/.test(path);
   const run = () => trackHubAction(path, opts, () => queued?requestProjectJob(path,opts):requestHub(path, opts));
@@ -261,7 +277,7 @@ async function api(path, opts) {
     try { return await run(); } finally { hubReads.clear(); }
   }
   if (!sharedSnapshot.test(path) || (opts && Object.keys(opts).some(k=>k!=='requireOk'))) return run();
-  const key = (opts?.requireOk ? 'strict ' : '') + path;
+  const key = (opts?.requireOk || path==='/api/gpu' ? 'strict ' : '') + path;
   const current = hubReads.get(key);
   if (current) return current.then(value=>structuredClone(value));
   const task = trackHubAction(path, opts, () => requestSnapshot(path, {
@@ -788,7 +804,8 @@ function serverRecoveryRows(info) {
     row('이전 프로세스 종료 코드',r.exitCode || '확인되지 않음')+
     (r.readyAt ? row('API·터미널 복구',((r.readyAt-r.lostAt)/1000).toFixed(1)+' s') : '') : '') +
     (r.disconnectedAt ? row('터미널 연결 끊김',time(r.disconnectedAt)) : '')+
-    row('Node · Hub / PTY',r.node+' / '+(r.ptyNode || '미확인'))+
+    (r.reattachedAt ? row('터미널 다시 연결',time(r.reattachedAt)) : '')+
+    row('실행 환경 · Hub / PTY',(r.runtime || r.node || '미확인')+' / '+(r.ptyRuntime || r.ptyNode || '미확인'))+
     (last ? row('최근 오류 · '+last.tag+' × '+last.count,time(last.at)) : '')+
     (hint ? row(last.code,hint) : '');
 }
@@ -927,6 +944,7 @@ function applyProjectBoard(r) {
     if (!row.summaryOnly) projectBoardReadAt.set(row, Date.now());
     return row;
   });
+  state.projectCapabilities = r.capabilities || {};
   if (r.defaultCwd) state.defaultProjectCwd = r.defaultCwd;
   if (r.harness) state.projectHarness = r.harness;
 }
@@ -1036,8 +1054,13 @@ function markTermSeen(t) {
 window.hubLocalProxyUrl = function hubLocalProxyUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   const isLocalHost = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
-  if (isLocalHost || !s) return s;
+  const nativeRelay=window.HUB_NATIVE_WEB_APPS&&window.HUB_RELAY_NATIVE;
+  if ((!nativeRelay&&isLocalHost) || !s) return s;
   const m = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d{4,5})(\/.*|\?.*|#.*)?$/i.exec(s);
+  if (window.HUB_NATIVE_WEB_APPS) {
+    if (!m) return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/?#]|$)/i.test(s) ? '' : s;
+    return nativeRelay && window.HUB_RELAY_READONLY===false ? window.hubApprovedAppUrl?.('', Number(m[1])) || '' : '';
+  }
   if (!m) return s;
   const port = Number(m[1]);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return s;
@@ -1073,7 +1096,7 @@ function openLocalProxyModal(rawUrl, proxiedUrl) {
     <button type="button" class="ghost icon-btn btn-sm" data-lp-close aria-label="닫기">${ICO.close}</button>
   </div>
   <div style="flex:1;min-height:0;display:flex;justify-content:center;background:var(--bg-alt,var(--bg));overflow:auto">
-    <iframe src="${esc(proxiedUrl)}" title="${esc(rawUrl)}" style="flex:none;width:100%;max-width:100%;height:100%;border:0;background:var(--bg);transition:width .16s ease"></iframe>
+    <iframe referrerpolicy="no-referrer" ${window.HUB_RELAY_NATIVE?'credentialless sandbox="allow-scripts allow-forms allow-downloads"':''} src="${esc(proxiedUrl)}" title="${esc(rawUrl)}" style="flex:none;width:100%;max-width:100%;height:100%;border:0;background:var(--bg);transition:width .16s ease"></iframe>
   </div>`;
   document.body.append(d);
 
@@ -1120,6 +1143,17 @@ if (typeof document !== 'undefined') {
     const raw = a.getAttribute('href') || '';
     if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{4,5}/i.test(raw)) return;
     const proxied = window.hubLocalProxyUrl(raw);
+    if (window.HUB_NATIVE_WEB_APPS && window.HUB_RELAY_NATIVE) {
+      e.preventDefault();
+      const open = () => {
+        const url = window.hubLocalProxyUrl(raw);
+        if (url && url !== raw) openLocalProxyModal(url, url);
+        else toast(window.hubWebAppUnavailable(), 6500);
+      };
+      if (proxied || window.HUB_RELAY_READONLY) open();
+      else Promise.resolve(window.hubLoadWebApps?.()).then(open);
+      return;
+    }
     if (!proxied || proxied === raw) return;
     e.preventDefault();
     openLocalProxyModal(raw, proxied);
@@ -1400,7 +1434,7 @@ async function readOpeningPage(path,opts) {
   const history=path.startsWith('/api/transcript?');
   const controller=new AbortController();
   const signal=AbortSignal.any([opts.signal,controller.signal]);
-  let timer, started=0, pending=0;
+  let timer, started=0, pending=0, previous;
   try {
     return await new Promise((resolve,reject)=>{
       signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
@@ -1414,11 +1448,13 @@ async function readOpeningPage(path,opts) {
       async function read() {
         if (signal.aborted) return;
         const retriedAt = history && started===1 ? performance.now() : 0;
+        if(remoteHubReads)previous?.abort();
+        const attempt=previous=new AbortController();
         started++;
         pending++;
         try {
-          const data=await requestHub(path,{...opts,signal,cache:'no-store',requireOk:true});
-          if (signal.aborted) return;
+          const data=await requestHub(path,{...opts,signal:AbortSignal.any([signal,attempt.signal]),cache:'no-store',requireOk:true});
+          if (attempt.signal.aborted||signal.aborted) return;
           if (history) {
             if (data?.hidden) return resolve(data);
             if (data?.error && pending>1) { pending--; return; }
@@ -1429,6 +1465,7 @@ async function readOpeningPage(path,opts) {
         } catch (error) {
           if (signal.aborted) return;
           pending--;
+          if(attempt.signal.aborted)return;
           if (error.status>=400 && error.status<500) return reject(error);
           if (pending) return;
           if (started===2 || navigator.onLine===false) return reject(error);
@@ -1436,7 +1473,7 @@ async function readOpeningPage(path,opts) {
           timer=setTimeout(retry,500);
         }
       }
-      timer=setTimeout(retry,remoteHubReads?2200:1500);
+      timer=setTimeout(retry,remoteHubReads?3500:1500);
       void read();
     });
   } finally {
@@ -1447,6 +1484,16 @@ async function readOpeningPage(path,opts) {
 const rowSnapshots=new Map();
 async function requestSnapshot(path,opts) {
   const feed=path.split('?')[0];
+  if(feed==='/api/gpu'){
+    const readGpu=()=>requestHub(path,{...opts,requireOk:true});
+    try{return await readGpu();}catch(error){
+      if(!window.HUB_RELAY||opts.signal?.aborted||navigator.onLine===false||
+          !(error.name==='TypeError'||[502,503,504].includes(error.status)))throw error;
+      await new Promise(resolve=>setTimeout(resolve,450));
+      if(opts.signal?.aborted||navigator.onLine===false||document.hidden)throw error;
+      return readGpu();
+    }
+  }
   const read=!booted && opts.requireOk && feed==='/api/overview' ? readOpeningPage : requestHub;
   if (!remoteHubReads || path.includes('summary=1')) return read(path,opts);
   const keys=feed==='/api/git/history'?['branches','commits']:
@@ -1539,7 +1586,7 @@ async function refreshOverview() {
       const prev = selected(previousTerms), next = selected(state.terms);
       let rebound = false;
       if (next && (prev?.sessionId !== next.sessionId || prev?.startedAt !== next.startedAt ||
-          prev?.agent !== next.agent || prev?.account?.id !== next.account?.id || prev?.restoring !== next.restoring)) {
+          prev?.linkedTerm?.id !== next.linkedTerm?.id || prev?.agent !== next.agent || prev?.account?.id !== next.account?.id || prev?.restoring !== next.restoring)) {
         rebound = $('.chat-scroll', $('#view'))?._syncChatSession?.(next);
         $('.chat-comp-host', $('#view'))?._syncSendTarget?.();
         window.ChatProgress?.syncTerm?.(next,prev);
@@ -2027,6 +2074,7 @@ function termStateOf(t) {
   return value;
 }
 function liveTermState(t) {
+  if (t.linkedTerm) return 'idle';
   if (t.directBusy || isDirectCallRunning(t.sessionId, t.id)) return 'busy';
   const s = t.pid && state.live.find((x) => consoleOf(x.pid)?.pids.includes(t.pid));
   const st = s ? s.status : t.status;
@@ -2056,6 +2104,8 @@ function termStatusMeta(t, now = Date.now()) {
   const st = termStateOf(t);
   if (t.hibernation) return { state: 'exited', dormant: false, label: '절전 중', shortLabel: '절전', badgeClass: 'dormant', dot: 'dormant', title: '저장된 대화에서 재개할 수 있습니다' };
   if (st === 'exited') return { state: 'exited', dormant: false, label: `종료됨 (${t.exited ?? '?'})`, shortLabel: '종료됨', badgeClass: '', dot: 'dead', title: '' };
+  if (t.linkedTerm) return {state:'idle',dormant:false,label:'↗ t:'+t.linkedTerm.id,shortLabel:'↗ t:'+t.linkedTerm.id,
+    badgeClass:'dormant',dot:'dormant',title:'같은 대화의 실행 터미널 · t:'+t.linkedTerm.id};
   if (t.startupHandling || t.startupBlock === 'hooks-running') return { state: 'busy', dormant: false, label: terminalStartupLabel(t), shortLabel: '준비 중', badgeClass: 'warn', dot: 'busy', title: terminalStartupLabel(t) };
   const prompt = t.responseKind === 'approval' ? '승인 필요' : t.responseKind === 'selection' ? '선택 필요' : '';
   const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput || !!prompt;
@@ -2098,6 +2148,18 @@ async function requestTermHibernation(t) {
   } catch (error) { toast(error.message, 5000, 'danger'); }
 }
 
+function showCleanupSkipped(reasons) {
+  if(!reasons.length)return;
+  openDrawer({title:'정리를 건너뛴 항목 '+reasons.length+'개',
+    bodyHTML:reasons.map(([id,reason])=>'<p><strong>'+esc(String(id))+'</strong> · '+esc(reason||'상태 변경으로 보호됨')+'</p>').join('')});
+}
+function sleepUnavailable(t){
+  if(!state.features?.hibernation)return '절전 기능 사용 불가';
+  if(!t.sessionId)return '재개할 대화 미확인';
+  if(t.directBusy||t.queuedChatCount)return '전송 또는 응답 대기';
+  return '현재 선택했거나 유휴 상태가 변경됨';
+}
+
 function openTerminalCleanup(afterCleanup) {
   const exited = state.terms.filter(t => t.exited !== null && !t.hibernation);
   const dormant = state.terms.filter(canOfferDormantCleanup);
@@ -2105,14 +2167,61 @@ function openTerminalCleanup(afterCleanup) {
   const d = openDrawer({
     title: '터미널 정리',
     bodyHTML: `<p>종료된 터미널 <strong data-clean-exited>${exited.length}</strong></p>
-      <label class="row"><input type="checkbox" data-clean-dormant disabled> 유휴 터미널도 종료 <strong>${dormant.length}</strong></label>
-      <p class="ums">1시간 이상 입출력이 없는 터미널을 종료합니다. 저장된 대화는 전체 목록에서 볼 수 있습니다.</p>
+      <label class="row"><input type="checkbox" data-clean-dormant disabled> 유휴 터미널 정리 <strong>${dormant.length}</strong></label>
+      <p class="ums">${dormantHoursSetting()}시간 이상 유휴인 Codex는 대화를 보존해 절전하고, 다른 유휴 터미널은 종료합니다. 활성 창·입력 초안·실행 중인 자식 작업은 건너뜁니다.</p>
+      <button type="button" class="btn-sm" data-measure>유휴 Codex CPU 측정</button>
+      <div data-samples aria-live="polite"></div>
       <p class="ums" role="alert" data-clean-blocked hidden>프로세스 목록을 확인할 수 없어 유휴 종료가 비활성화됐습니다. 허브 서버의 Python과 콘솔 설정을 확인하세요.</p>
       <p class="ums" role="status" data-clean-status></p>`,
     footerHTML: '<button type="button" data-drw-close>취소</button><button type="button" class="danger" data-clean-confirm>정리</button>',
     focus: true,
   });
   const include = $('[data-clean-dormant]', d), submit = $('[data-clean-confirm]', d);
+  const measure=$('[data-measure]',d),samples=$('[data-samples]',d);
+  measure.hidden=!dormant.some(t=>t.agent==='codex');
+  measure.onclick=async()=>{
+    measure.disabled=true;
+    try{
+      const totals=new Map();
+      for(let i=0;i<5;i++){
+        samples.textContent='Codex CPU 측정 중 · '+(i+1)+'/5';
+        const batch=await api('/api/term/cpu',{requireOk:true});
+        if(!d.isConnected)return;
+        for(const row of batch.rows){
+          const key=[row.id,row.pid,row.startedAt].join('/');
+          if(!i)totals.set(key,{...row,pct:0,count:0});
+          const sum=totals.get(key);
+          if(sum){sum.pct+=row.pct;sum.count++}
+        }
+      }
+      const rows=[...totals.values()].filter(r=>r.count===5).sort((a,b)=>b.pct-a.pct);
+      samples.textContent='Codex 본체 · 5회 평균 CPU 사용량 순';
+      for(const row of rows){
+        const find=()=>candidates().find(t=>t.agent==='codex'&&t.id===row.id&&t.pid===row.pid&&t.startedAt===row.startedAt);
+        const t=find();
+        if(!t)continue;
+        const line=document.createElement('div'),button=document.createElement('button');
+        line.style.overflowWrap='anywhere';
+        line.textContent=(row.pct/row.count).toFixed(1)+'% · t:'+t.id+' · '+termLabel(t)+' ';
+        button.className='btn-sm';
+        button.textContent=canOfferHibernation(t)?'절전':'보호됨';
+        button.disabled=!canOfferHibernation(t);
+        button.onclick=async()=>{
+          const current=find();
+          if(!current||current.sessionId!==t.sessionId)return;
+          button.disabled=true;
+          await requestTermHibernation(current);
+          button.disabled=!find();
+          if(button.disabled)button.textContent='대상 제외';
+          syncAvailability();
+        };
+        line.append(button);
+        samples.append(line);
+      }
+      if(!samples.childElementCount)samples.textContent='측정 가능한 유휴 Codex가 없습니다.';
+    }catch(e){samples.textContent=e.message}
+    finally{measure.disabled=false}
+  };
   const status = $('[data-clean-status]', d);
   const warning = $('[data-clean-blocked]', d);
   const candidates = () => dormant.filter(t => {
@@ -2147,19 +2256,26 @@ function openTerminalCleanup(afterCleanup) {
     if (include.checked && !include.disabled) targets.push(...candidates()
       .map(t => ({ id: t.id, startedAt: t.startedAt, cleanup: 'dormant' })));
     include.disabled = submit.disabled = true;
-    let cleaned = 0, skipped = 0;
+    let cleaned = 0, skipped = 0, slept = 0;
+    const reasons=[];
+    const skip=(body,reason)=>{skipped++;reasons.push(['t:'+body.id,reason])};
     for (const body of targets) {
       status.textContent = `정리 중 ${cleaned + skipped + 1}/${targets.length} · 완료 ${cleaned} · 건너뜀 ${skipped}`;
       let result;
-      try { result = await api('/api/term/cleanup', { method: 'POST', body }); }
+      const current=body.cleanup==='dormant'&&state.terms.find(t=>t.id===body.id);
+      if(body.cleanup==='dormant'&&!current){skip(body,'목록에서 사라짐');continue}
+      const sleep=current?.agent==='codex';
+      if(sleep&&!canOfferHibernation(current)){skip(body,sleepUnavailable(current));continue}
+      try { result = await api(sleep?'/api/term/hibernate':'/api/term/cleanup', { method: 'POST', body }); }
       catch (error) { return failed(error.message); }
       if (result.ok) {
         cleaned++;
+        if(sleep)slept++;
         const list = body.cleanup === 'exited' ? exited : dormant;
         const i = list.findIndex(t => t.id === body.id);
         if (i >= 0) list.splice(i, 1);
       }
-      else if (result.skipped) skipped++;
+      else if (result.skipped) skip(body,result.error);
       else {
         return failed(result.error === 'unknown api'
           ? 'Hub 서버를 다시 시작하면 터미널 정리를 사용할 수 있습니다.'
@@ -2168,8 +2284,9 @@ function openTerminalCleanup(afterCleanup) {
     }
     d.close();
     await refreshOverview();
-    toast(`터미널 ${cleaned}개를 정리했습니다${skipped ? ` · 건너뜀 ${skipped}개` : ''}`);
+    toast(`터미널 ${cleaned}개를 정리했습니다${slept ? ` · 절전 ${slept}개` : ''}${skipped ? ` · 건너뜀 ${skipped}개` : ''}`);
     afterCleanup?.();
+    showCleanupSkipped(reasons);
   };
 }
 const STATE_RANK = { busy: 0, idle: 1, exited: 2 };

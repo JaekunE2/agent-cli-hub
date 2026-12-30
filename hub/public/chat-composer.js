@@ -907,7 +907,9 @@ function mobileSessionItems(anchor) {
 
 function setSessionBar(identity, views, actions, subagents, folders) {
   const gitDir = subagents?.cwd || folders?.primaryCwd;
-  const gitButton = gitDir && !state.terms?.find(t=>String(t.id)===subagents?.termId)?.remoteRun
+  const gitTerm = state.terms?.find(t=>String(t.id)===String(subagents?.termId));
+  const relayGit = window.HUB_RELAY_NATIVE && state.features?.gitTargetReview && gitTerm?.exited===null && !gitTerm.operator;
+  const gitButton = (gitDir || relayGit) && !gitTerm?.remoteRun && !window.HUB_RELAY_READONLY
     ? `<button type="button" class="ghost btn-sm session-git" data-session-git-open title="Git 변경 검토 · 브랜치 · 그래프" aria-haspopup="dialog">${ICO.branch}Git</button>` : '';
   setBar(`<div class="session-head">${identity}<button type="button" class="ghost btn-sm" data-session-tokens hidden><b></b> 토큰<small hidden></small></button><div class="session-actions">${folderBadge(folders)}<button type="button" class="ghost btn-sm" data-session-wiki aria-haspopup="dialog" hidden><span>위키</span></button>${actions}</div></div>
     <div class="session-views">${views}${gitButton}<button type="button" class="ghost btn-sm session-mobile-views" data-session-views aria-haspopup="menu" aria-expanded="false" aria-label="보기" title="보기">${ICO.layers}</button></div>`);
@@ -1243,7 +1245,7 @@ function viewTranscript() {
   const gen = viewGen;
   const sid = state.sel.id;
   const live = state.live.find((x) => x.sessionId === sid);
-  const linkedTerm = state.terms.find((x) => x.exited === null && x.sessionId === sid) || null;
+  const linkedTerm = state.terms.find((x) => x.exited === null && !x.linkedTerm && x.sessionId === sid) || null;
   const r = recentSession(sid) || state.sel.archivedRecord || linkedTerm || live || openingTranscripts.get(state.sel)?.record;
   const sessionAgent = displayAgent(r, sid) || state.sel.sessionAgent;
   const linkedConPid = !linkedTerm && live && !isDesktopSession(live) ? consoleOf(live.pid)?.id : null;
@@ -1379,7 +1381,7 @@ function viewTranscript() {
   const ensureCodeMounted = () => {
     if (codeMounted || !dock) return;
     codeMounted = true;
-    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: cwdPath });
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: cwdPath || live?.codeRoot || (state.terms || []).find(t => t.sessionId === sid)?.codeRoot || '' });
   };
 
   dock = window.ACH_DOCK.createDockWorkspace({
@@ -1686,6 +1688,15 @@ function parseChatDirectRequest(text, currentAgent) {
 
 function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null, consolePid = null, consoleLink = null, agent = 'claude', cwd = '', liveDesktop = false, compact = false }) {
   if (!barHost) return;
+  if (window.HUB_RELAY_READONLY) {
+    const note=document.createElement('div');
+    note.className='chat-reply-bar compact';
+    note.setAttribute('role','status');
+    note.dataset.readOnlyChat='1';
+    note.textContent='읽기 전용 · 이 기기에서는 대화만 볼 수 있습니다.';
+    barHost.replaceChildren(note);
+    return;
+  }
   let activeTermId = termId ? String(termId) : null;
   const activeConsolePid = consolePid ? Number(consolePid) : null;
   const consoleTarget = activeConsolePid && (consoleLink?.address || consoleAddress(activeConsolePid, sid));
@@ -1702,7 +1713,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const byId = state.terms.find((x) => String(x.id) === activeTermId && x.exited === null);
       if (byId && sameConversation(byId)) return byId;
     }
-    if (sid) return state.terms.find((x) => x.exited === null && x.sessionId === sid) || null;
+    if (sid) return state.terms.find((x) => x.exited === null && !x.linkedTerm && x.sessionId === sid) || null;
     return null;
   };
 
@@ -2454,9 +2465,26 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const next = title ?? connEl.textContent.trim();
     if (connEl.title !== next) connEl.title = next;
   };
+  const linkedButton=document.createElement('button');
+  linkedButton.type='button';
+  linkedButton.className='btn-sm';
+  linkedButton.hidden=true;
+  linkedButton.onclick=()=>{
+    const source=findLiveTerm(), peer=source?.linkedTerm;
+    if(!peer || !state.terms.some(t=>t.id===peer.id && t.startedAt===peer.startedAt &&
+       t.exited===null && t.sessionId===source.sessionId && t.pid>0))return void refreshOverview();
+    select({kind:'term',id:peer.id},'chat');
+  };
+  barHost.prepend(linkedButton);
   const syncConn = () => {
     if (!barHost.isConnected) return;
     const lt = findLiveTerm();
+    const peer=lt?.linkedTerm;
+    if(linkedButton.hidden!==!peer)linkedButton.hidden=!peer;
+    if(peer){
+      const label='같은 대화 · 실행 터미널 열기 t:'+peer.id;
+      if(linkedButton.textContent!==label)linkedButton.textContent=label;
+    }
     const queueTerm = lt?.queuedChatState ? lt
       : state.terms.find(t => t.queuedChatState && (String(t.id) === activeTermId || (sid && t.sessionId === sid)))
         || lt || state.terms.find(t => String(t.id) === activeTermId);
@@ -2546,7 +2574,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const showGitChanges = barHost._openGit = async () => {
     const current = findLiveTerm();
     const targetCwd = current?.cwd || cwd;
-    if (!targetCwd) return;
+    if (!targetCwd && !(window.HUB_RELAY_NATIVE && state.features?.gitTargetReview && current)) return;
     if (typeof window.openSessionGit === 'function') return window.openSessionGit(targetCwd);
     try {
       const r = await api(`/api/session/git-summary?cwd=${encodeURIComponent(targetCwd)}&diff=1`, { requireOk: true });
@@ -3332,6 +3360,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         })))},
       mic && !mic.hidden && !mic.getClientRects().length && {label:mic.getAttribute('aria-label'),onClick:()=>mic.click()},
       noteGroup && { quick:true, label: '그룹 위키', icon: ICO.list, onClick: () => openGroupWiki(noteGroup.id) },
+      {quick:true,label:'공용 LLM 위키',icon:ICO.file,onClick:()=>openSharedLibrary({stage:text=>{
+        if(!barHost.isConnected||!repIn.isConnected){toast('원래 채팅을 다시 열어 주세요.');return false}
+        barHost._stageChatDraft(text,'');
+      }})},
       mobile && { quick:true, label:settingsBtn.getAttribute('aria-expanded') === 'true' ? '실행 설정 닫기' : '실행 설정',
         icon:ICO.settings, onClick:()=>settingsBtn.click() },
       mobile && coop && !coop.hidden && { quick:true, label:'AI 협업', onClick:()=>openMoreMenu(toolsBtn,
@@ -3678,6 +3710,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     keep.focus({preventScroll:true});
   }
   const sendReply = async (retry = false, areaReview = '', queuedItem = null, approvedGoal = null) => {
+    if(findLiveTerm()?.linkedTerm){
+      syncConn();
+      linkedButton.focus();
+      return toast('같은 대화의 실행 터미널을 여세요.');
+    }
     const previous = chatSendRecovery.get(recoveryKey);
     if (retry && previous?.consoleTarget && changedSession(previous)) return toast('대화가 바뀌었습니다. 원래 세션에서 다시 보내세요.');
     const failed = retry && previous?.destination ? previous : null;

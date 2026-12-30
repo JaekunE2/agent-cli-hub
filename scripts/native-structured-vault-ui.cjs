@@ -1,0 +1,27 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({dir,api})=>{
+  const root=path.join(dir,'vault-web');
+  fs.mkdirSync(root);
+  const route=(k='',body=null,query={},status=200,headers={})=>api(body,status,query,headers,'vault'+k);
+  const post=(k,b,status=200)=>route('/'+k,b,{},status);
+  const config=path.join(dir,'config.json');
+  fs.writeFileSync(config,JSON.stringify({...JSON.parse(fs.readFileSync(config)),unrelated:'keep'}));
+  await route('',null,{},401,{'x-token':'untrusted'});
+  await route('',null,{},403,{'x-real-ip':'192.0.2.2'});
+  await post('dir',{vaultDir:'../other'},400);
+  await post('dir',{vaultDir:path.join(dir,'missing')},404);
+  const {state}=await post('dir',{vaultDir:root});
+  a.equal(state.vaultDir,root);
+  a.equal(JSON.parse(fs.readFileSync(config)).unrelated,'keep');
+  a.equal((await post('autoload',{enabled:false})).state.autoLoad,false);
+  a.deepEqual(state.skills,[]);
+  await require('./native-structured-vault-mcp.cjs')({post,route,root});
+  await require('./native-structured-vault-docs.cjs')({post,route,root});
+  await require('./native-structured-vault-cli.cjs')({post,route,root,dir,api});
+  a.equal((await post('autoload',{enabled:true})).state.autoLoad,true);
+  await post('dir',{vaultDir:path.join(dir,'work')});
+  a.equal((await route()).skills.length,0);
+  await post('dir',{vaultDir:root});
+  a.ok((await route()).skills.some(v=>v.name==='draft'));
+};

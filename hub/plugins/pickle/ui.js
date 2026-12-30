@@ -478,6 +478,56 @@ function pkBindAccess($,S,post,refresh){
     refresh(true);
   };
 }
+function pkAndroidAccess(panel,post) {
+  panel.hidden=false;
+  const list=panel.querySelector('[role="status"]');
+  const endpoint='/api/plugins/pickle/android';
+  const names={off:'사용 안 함',local:'허브 PC만',remote:'피클 원격 포함'};
+  let busy=false;
+  async function load(){
+    if(busy||!panel.open)return;
+    busy=true;
+    list.textContent='기기 목록을 확인하는 중…';
+    try{
+      const {devices}=await api(endpoint+'/devices',{requireOk:true});
+      if(!panel.isConnected)return;
+      list.replaceChildren();
+      for(const d of devices){
+        const row=document.createElement('div');
+        row.className='row';
+        row.style.cssText='flex-wrap:wrap;align-items:center;gap:var(--space-2,.5rem)';
+        const label=document.createElement('span');
+        label.textContent=`${d.label} · ${d.target}`;
+        label.style.overflowWrap='anywhere';
+        const select=document.createElement('select');
+        select.setAttribute('aria-label',d.label+' 기기 접근 범위');
+        for(const [key,name] of Object.entries(names)){
+          if(key!=='remote'||d.remoteAllowed)select.add(new Option(name,key,false,key===d.scope));
+        }
+        select.onchange=async()=>{
+          const scope=select.value;
+          select.value=d.scope;
+          const ask=scope==='remote'?'피클에 로그인한 사용자가 기기 화면을 보고 조작할 수 있습니다. 허용할까요?':
+            scope==='local'?'이 PC의 허브에서 기기 화면을 보고 조작하도록 허용할까요?':'이 기기의 접근 권한을 해제할까요?';
+          select.disabled=true;
+          try{
+            if(!await confirmHubMessage(ask))return;
+            const r=await post(endpoint+'/approve',{id:d.id,stamp:d.stamp,scope,confirm:true});
+            if(r.error){toast(r.error,4000,'danger');return}
+            d.scope=select.value=scope;
+            toast('기기 접근 범위를 변경했습니다.',3000);
+          }finally{select.disabled=false}
+        };
+        row.append(label,select);
+        list.append(row);
+      }
+      if(!devices.length)list.textContent='등록된 기기가 없습니다.';
+    }catch{
+      list.textContent='기기 등록 정보를 확인한 뒤 다시 열어 주세요.';
+    }finally{busy=false}
+  }
+  panel.ontoggle=load;
+}
 function pkConnection(r,$=selector=>document.querySelector(selector),refresh=viewPickle) {
   const box = $('#pkConn');
   if (box.style.display !== 'none') { box.style.display = 'none'; return; }
@@ -499,6 +549,7 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
       </div>
       <button type="button" class="ghost btn-sm" id="pkConnClose">닫기</button>
     </div>
+    <details id="pkAndroidAccess" hidden><summary>Android 기기 접근</summary><div role="status" aria-live="polite"></div></details>
 
     <div style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);background:color-mix(in srgb,var(--panel2) 35%,var(--panel))">
       <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -546,6 +597,7 @@ function pkConnection(r,$=selector=>document.querySelector(selector),refresh=vie
     </details>
   </div>`;
   const post = (p, b) => api(p, { method: 'POST', body: b }).catch((e) => ({ error: e.message }));
+  if(r.nativeAndroid)pkAndroidAccess($('#pkAndroidAccess'),post);
   const reset = $('#pkResetPoll');
   if (reset) reset.onclick = async () => {
     const x = await post('/api/plugins/pickle/reset-poll', {});

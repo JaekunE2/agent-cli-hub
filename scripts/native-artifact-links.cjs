@@ -1,0 +1,34 @@
+'use strict';
+const a=require('node:assert/strict'),path=require('node:path');
+const {pathToFileURL}=require('node:url');
+module.exports=async({get,id,msg,save,cwd,h})=>{
+  const root=path.join(cwd,'output');
+  const dl=save('Downloads/최종 보고서 (1).pdf','download');
+  const installer=save('output/demo.apk','fixture');
+  const note=save('output/노트 (초안).md','hello');
+  const url=p=>pathToFileURL(p).href;
+  const restricted=['.env','credentials.md','id_rsa.md','node_modules/file.txt','.git/test.txt',
+    'project-prompts/test.md','secret/test.txt'].map(name=>save('output/'+name,'hidden'));
+  const outside=save('other/away.pdf','hidden');
+  const hard=path.join(root,'other.pdf');
+  require('node:fs').linkSync(outside,hard);
+  const all=[dl,installer,note,note,...restricted,hard,outside].map(p=>'[file]('+url(p)+')');
+  all.push('[bad](%2E%2E/other/away.pdf)','[relative](demo.apk)','[bad](https://host/test.pdf)');
+  const meta=JSON.stringify({type:'session_meta',payload:{source:'cli',cwd:root}})+'\n';
+  const log=n=>'.codex/sessions/2026/12/01/rollout-test-'+id(n)+'.jsonl';
+  const now=new Date().toISOString();
+  const say=(s,r)=>msg(s,r).replace('2026-12-01T10:00:00Z',now);
+  save(log(31),meta+say('request','user')+say(all.join('\n')));
+  save(log(32),meta+msg(all.join('\n')));
+  save(log(33),meta+say(all.join('\n'),'user'));
+  const names=async n=>(await get('artifacts?session='+id(n))).items.map(r=>r.name).sort();
+  a.deepEqual(await names(31),[installer,note,dl].map(p=>path.basename(p)).sort());
+  a.deepEqual(await names(32),['demo.apk',path.basename(note)].sort());
+  a.deepEqual(await names(33),[]);
+  const read=(n,p)=>h.api('artifact-file?session='+id(n)+'&path='+encodeURIComponent(p));
+  a.equal(await (await read(31,dl)).text(),'download');
+  a.match((await read(31,installer)).headers.get('content-disposition'),/^attachment/);
+  for(const p of [outside,hard,...restricted])a.equal((await read(31,p)).status,403);
+  a.equal((await read(32,dl)).status,403);
+  console.log('PASS assistant links, Downloads time scope, Korean paths, hardlinks and binary attachment');
+};

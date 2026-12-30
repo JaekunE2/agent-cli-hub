@@ -1,0 +1,30 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async function overview(check,term){
+  const get=(rows,role='readonly')=>check(role,'GET','/api/overview?rows='+rows,200);
+  const first=await get('new');
+  assert(first.rowRevision);
+  assert.equal(first.services,undefined);
+  assert.equal(first.features.manualUnread,false);
+  assert.equal(first.terms.length,1);
+  const [row]=first.terms;
+  assert.equal(row.id,term.id);
+  assert.equal(row.startedAt,term.startedAt);
+  assert.equal(row.sessionId,'sample');
+  for(const key of ['cwd','pid','args','meta','queuedChat'])assert(!Object.hasOwn(row,key));
+  const same=await get(first.rowRevision);
+  assert.equal(same.rowBase,first.rowRevision);
+  assert.deepEqual(same.terms,[0]);
+  const full=await get('unknown','full');
+  assert.equal(full.features.manualUnread,true);
+  assert.equal(full.terms[0].cwd,undefined);
+  for(const route of ['/api/term/seen','/api/term/unread'])
+    await check('readonly','POST',route,403,{all:true});
+  const seen=await check('full','POST','/api/term/seen',200,{all:true});
+  assert(seen.ok);
+  const changed=await get(first.rowRevision);
+  assert.equal(changed.rowBase,first.rowRevision);
+  assert.equal(changed.terms[0].id,term.id);
+  assert(changed.terms[0].seenAt>row.seenAt);
+  console.log('Relay session rows, delta, privacy and shared read state passed');
+};

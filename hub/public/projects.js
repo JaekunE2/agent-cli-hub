@@ -21,6 +21,7 @@ const projectViews = [
   ['floorplan', '코드 구조', '코드 구성과 주요 연결을 확인합니다.'],
   ['git', 'Git 현황', '브랜치 노선도와 변경분(Diff)을 읽기 전용으로 확인합니다.'],
   ['resources', '리소스 · 서버', '이 프로젝트가 사용하는 서버 · 데이터 · 프로그램 · 활성 세션과 GPU 작업을 묶어서 확인합니다.'],
+  ['collab', '팀 협업', '프로젝트 내 질문·답장·공지·담당·상태 구독·공동 검토와 실제 대화 그래프를 확인합니다.'],
   ['terms', '터미널 모아보기', '이 프로젝트에서 열린 터미널을 확인합니다.'],
 ];
 const newTaskId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
@@ -654,6 +655,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
   let messageActions = false;
   let isolatedBranches = false;
   let managedWorkspaces = false;
+  let workspaceApproval = false;
   let confirmTurns = false;
   let chatRevision = 0, snapshotRevision = -1, snapshotTag = '', loadError = false;
   let vaultRunCount = -1;
@@ -833,7 +835,9 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     if (!message?.text) return;
     if (button.dataset.scAction === 'copy') { void copyText(message.text); return; }
     if (button.dataset.scAction === 'isolate') {
-      const note = managedWorkspaces ? 'Git 폴더는 현재 커밋에서, 일반 폴더는 파일 복사본에서 격리 작업을 시작합니다.'
+      const note = workspaceApproval
+        ? '현재 커밋 또는 일반 폴더의 작업 파일을 별도 보관합니다. 비밀 파일과 설치 폴더는 제외되며 원본에는 자동 반영되지 않습니다.'
+        : managedWorkspaces ? 'Git 폴더는 현재 커밋에서, 일반 폴더는 파일 복사본에서 격리 작업을 시작합니다.'
         : '격리 분기는 Git 작업 폴더에서 사용할 수 있습니다.';
       projectDialog('격리 분기', `<p>${esc(note)}</p>`,
         async () => { if (!await branchChat(index, message, false, true)) return false; }, '', '격리 분기 만들기');
@@ -891,6 +895,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
       messageActions = r.messageActions === true;
       isolatedBranches = r.isolatedBranches === true;
       managedWorkspaces = r.managedWorkspaces === true;
+      workspaceApproval = r.workspaceApproval === true;
       confirmTurns = r.confirmTurns === true;
       requestReceipts = r.requestReceipts === true;
       if (pending && !submission && requestReceipts && Array.isArray(r.chats)) {
@@ -962,9 +967,28 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     if (e.target.closest('[data-sc-apply-branch]')) {
       const chat = curChat();
       if (!chat?.isolation) return;
-      projectDialog('격리 분기 커밋 적용', '<p>원본에서 이어지는 분기 커밋을 적용합니다. 원본과 분기의 변경을 먼저 커밋하고, 적용할 내용을 확인하세요.</p>', async () => {
+      let approval, note = '원본에서 이어지는 분기 커밋을 적용합니다. 원본과 분기의 변경을 먼저 커밋하고, 적용할 내용을 확인하세요.';
+      if (workspaceApproval) {
+        if (branching || submission || activeTurn) return;
+        branching = true;
+        paint();
+        try {
+          const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
+            projectId: p.id, taskId: task.id, chatId: chat.id, previewBranch: true,
+          } });
+          if (!d.isConnected || activeChatId !== chat.id) return;
+          const v = r.preview;
+          approval = r.approval;
+          note = `${v.branch} · ${v.head.slice(0, 10)} → ${v.commit.slice(0, 10)} · 변경 파일 ${v.files.length}개`;
+          if (v.files.length) note += ' · ' + v.files.slice(0, 5).join(', ') + (v.files.length > 5 ? ' …' : '');
+        } catch (error) {
+          toast(error.message, 5000, 'danger');
+          return;
+        } finally { branching = false; paint(); }
+      }
+      projectDialog('격리 분기 커밋 적용', `<p>${esc(note)}</p>`, async () => {
         const r = await api('/api/projects/task-chat', { method: 'POST', requireOk: true, body: {
-          projectId: p.id, taskId: task.id, chatId: chat.id, applyBranch: true,
+          projectId: p.id, taskId: task.id, chatId: chat.id, applyBranch: true, confirmWorkspace: approval,
         } });
         chatRevision++;
         chats = r.chats;
@@ -982,7 +1006,9 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     if (e.target.closest('[data-sc-close-workspace]')) {
       const chat = curChat();
       if (!chat?.isolation) return;
-      const note = chat.isolation.kind === 'copy'
+      const note = workspaceApproval
+        ? '이 폴더를 쓰는 모든 하위 대화를 읽기 전용으로 전환합니다. 기록과 파일은 기존 폴더에 보관합니다.'
+        : chat.isolation.kind === 'copy'
         ? '파일을 보관 폴더로 옮깁니다. 같은 폴더를 사용하는 모든 채팅의 기록은 남습니다.'
         : '미반영 변경이 없는 Git 작업 폴더를 정리합니다. 같은 폴더를 사용하는 모든 채팅의 기록은 남습니다.';
       projectDialog('격리 폴더 정리', `<p>${esc(note)}</p>`, async () => {
@@ -1538,7 +1564,7 @@ async function viewProjects() {
         !p.archivedAt ? { label: p.pausedAt?'자동 실행 재개':'새 자동 작업 일시정지',
           onClick:()=>changeProjectLifecycle(fullProject,p.pausedAt?'resume':'pause') } : null,
         { label:p.archivedAt?'보관에서 복원':'프로젝트 보관', onClick:()=>changeProjectLifecycle(fullProject,p.archivedAt?'restore':'archive') },
-        p.archivedAt ? { label: '프로젝트와 원본 대화 영구 삭제', icon: ico.trash || '', tone: 'danger', onClick: () => removeProject(fullProject, $('#projectMore')) } : null,
+        p.archivedAt ? { label: '프로젝트 삭제…', icon: ico.trash || '', tone: 'danger', onClick: () => removeProject(fullProject, $('#projectMore')) } : null,
       ]);
     };
     if (projectTab === 'design') projectDesign(p);
@@ -1558,6 +1584,7 @@ async function viewProjects() {
     else if (projectTab === 'git' && typeof projectGitView === 'function') projectGitView(p, gen);
     else if (projectTab === 'refs' && typeof projectRefsView === 'function') projectRefsView(p, gen);
     else if (projectTab === 'resources') projectResourcesView(fullProject);
+    else if (projectTab === 'collab' && window.ProjectCollabUI) window.ProjectCollabUI.render(fullProject, $('#projectContent'));
     else if (projectTab === 'terms') projectTerminals(p, gen);
     else projectBoard(p);
     if (state.sel.task) {
@@ -1623,18 +1650,39 @@ async function changeProjectLifecycle(p,action){
 
 async function removeProject(p, button) {
   const running=(state.terms||[]).filter(t=>(t.projectTask||t.meta?.projectTask)?.projectId===p.id && t.exited===null).length;
-  const counts=`카드 ${p.tasks.length}개 · 전용 터미널 실행 중 ${running}개 · 연결 대화 ${p.sessionIds?.length||0}개`;
-  const delMsg = document.documentElement.lang === 'en'
-    ? `Terminate dedicated CLI terminals for “${p.name}” and permanently delete the project wiki and linked CLI conversations? Running CLI jobs will stop; workspace files will be kept.`
-    : `“${p.name}”의 전용 CLI 터미널을 종료하고 프로젝트 위키와 연결된 원본 대화를 영구 삭제할까요? 진행 중인 CLI 작업은 중단됩니다. 작업 파일은 유지됩니다.`;
-  if (!await confirmHubMessage(counts+'\n'+delMsg)) return;
-  if (button) button.disabled = true;
-  try {
-    const r = await api('/api/projects', { method: 'DELETE', body: { id: p.id, revision: p.revision, stopRunning: true } });
-    if (r.error || !Number.isInteger(r.removed)) throw new Error(r.error || 'Project를 삭제할 수 없습니다.');
-    await Promise.all([refreshRecent(), refreshOverview(), typeof refreshProjects === 'function' ? refreshProjects() : Promise.resolve()]);
-    if (state.sel.kind === 'projects' && projectId === p.id) openProject('', 'design');
-    toast(`Project를 삭제했습니다. 원본 CLI 대화 ${r.removed}개를 삭제했습니다.`);
-  } catch (e) { toast(e.message, 5000, 'danger'); }
-  finally { if (button) button.disabled = false; }
+  const en=document.documentElement.lang==='en', count=p.sessionIds?.length||0;
+  const t=(ko,english)=>en?english:ko;
+  const label=(key,text,required=false)=>`<label class="row"><input type="checkbox" name="${key}"${required?' required':''}><span>${esc(text)}</span></label>`;
+  const title=t('프로젝트 삭제','Delete project');
+  if(running&&state.projectCapabilities?.stopProjectTerminals===false){
+    const message=t(`전용 터미널 ${running}개가 열려 있습니다. 실행 중인 작업을 보호하기 위해 프로젝트를 유지합니다. 작업이 끝나면 터미널을 종료한 뒤 다시 삭제하세요.`,
+      `${running} dedicated terminals are open. The project is protected. Close the terminals after work finishes, then retry.`);
+    projectDialog(title,'<p>'+esc(message)+'</p>',()=>true,'',t('확인','OK'));
+    return;
+  }
+  const counts=t(`카드 ${p.tasks.length}개 · 연결 대화 ${count}개`,`${p.tasks.length} cards · ${count} linked chats`);
+  const html=`<strong style="overflow-wrap:anywhere">${esc(p.name)}</strong><p class="muted">${counts}</p>
+    <p>${t('기본적으로 프로젝트만 목록에서 삭제합니다. 작업 파일은 항상 유지됩니다.','Only the project is removed by default. Workspace files are always kept.')}</p>
+    ${running?label('stopRunning',t(`실행 중인 전용 터미널 ${running}개 종료 (필수)`,`Stop ${running} dedicated terminals (required)`),true):''}
+    ${label('deleteWiki',t('프로젝트 위키 영구 삭제','Permanently delete the project wiki'))}
+    ${count?label('deleteConversations',t('이 프로젝트 전용 CLI 대화 원본 영구 삭제','Permanently delete dedicated CLI conversations')):''}
+    <p class="muted">${t('선택하지 않은 원본과 다른 프로젝트에서 함께 쓰는 대화는 유지됩니다.','Unselected records and shared chats are kept.')}</p>`;
+  const dialog=projectDialog(title,html,async(form,submit)=>{
+    const body={id:p.id,revision:p.revision,stopRunning:form.has('stopRunning'),
+      deleteWiki:form.has('deleteWiki'),deleteConversations:form.has('deleteConversations')};
+    if(submit)submit.textContent=t('삭제 중…','Deleting…');
+    if(button)button.disabled=true;
+    try{
+      const r=await api('/api/projects/remove',{method:'DELETE',body,requireOk:true});
+      if(r.error||!Number.isInteger(r.removed))throw Error(r.error||t('삭제 결과를 확인할 수 없습니다.','Deletion could not be verified.'));
+      await Promise.allSettled([refreshRecent(),refreshOverview(),typeof refreshProjects==='function'&&refreshProjects()]);
+      if(state.sel.kind==='projects'&&projectId===p.id)openProject('','design');
+      toast(r.cleanupPending?t('프로젝트 삭제 완료 · 일부 원본 정리 보류','Project removed. Some records were kept.'):
+        t(`프로젝트 삭제 완료 · 삭제한 CLI 원본 ${r.removed}개`,`Project removed · ${r.removed} CLI conversations deleted`));
+    }finally{
+      if(button)button.disabled=false;
+      if(submit)submit.textContent=title;
+    }
+  },'',title);
+  dialog.querySelector('.dlg-foot [data-cancel]').focus();
 }

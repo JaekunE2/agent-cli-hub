@@ -1,0 +1,31 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=shared=>require('./native-structured-review-fixture.cjs')(shared,async ctx=>{
+  const {api,state}=shared;
+  const {termId,expectedStartedAt,sessionId,history,received,queue}=ctx;
+  const ask=(b,status=200,headers={})=>api(b,status,{},headers,'transcript/sidechat');
+  const first={agent:'local',account:'fixture',model:'demo',callId:'dc-first',compareId:'cmp-fixture',
+    termId,expectedStartedAt,sessionId,question:'review secret=hide-this-value',reviewWithMain:true,reviewCount:2};
+  const n=state.calls.length;
+  await ask(first,403,{'x-real-ip':'192.0.2.1'});
+  await ask({...first,expectedStartedAt:expectedStartedAt+1},409);
+  await ask({...first,caller:'ai'},403);
+  await ask({...first,reviewCount:4},400);
+  a.equal(state.calls.length,n);
+  a.equal((await ask(first)).mainReview,'collecting');
+  await ask({...first,callId:'dc-unrelated',question:'different'},409);
+  a.equal((await queue()).items.length,0);
+  a.deepEqual(received(),[]);
+  const second={...first,callId:'dc-second',model:'gpt-oss'};
+  a.equal((await ask(second)).mainReview,'queued');
+  const entries=(await history()).filter(r=>r.compareId==='cmp-fixture');
+  a.equal(entries.length,2);
+  a.ok(entries.every(r=>r.mainReview==='queued'&&r.reply==='reply'));
+  const items=(await queue()).items;
+  const result=items[0]?.text||received()[0];
+  a.match(result,/주 AI 판단 요청/);
+  a.equal(result.match(/"내용":"reply"/g)?.length,2);
+  a.doesNotMatch(result,/hide-this-value/);
+  a.equal(state.calls.length,n+2);
+  a.equal(received().length<=1,true);
+});

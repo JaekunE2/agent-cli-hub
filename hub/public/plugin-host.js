@@ -701,6 +701,11 @@ HubPlugins.register({
         return;
       }
       if(gen!==viewGen||!slot?.isConnected)return;
+      if(!cfg?.launchUrl && cfg?.url===''){
+        v.innerHTML='<div class="empty chbook-connect">연결된 게시판이 없습니다. <button data-config>게시판 주소 설정</button></div>';
+        $('[data-config]',v).onclick=()=>select({kind:'appearance',focusSection:'chbook'});
+        return;
+      }
       const setName=()=>window.HUB_OPS.openCHBookWeb({config:cfg,onSave:retry});
       if(!cfg?.launchUrl||!cfg.displayName?.trim()){
         v.innerHTML=`<div class="empty chbook-connect">접속 명칭을 설정하면 외부 CHBook을 열 수 있습니다.

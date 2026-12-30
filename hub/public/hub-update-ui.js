@@ -222,10 +222,10 @@
             <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
               <button type="button" class="btn-sm primary" id="hubUpdApplyBtn"${progress.active || !preflight.isGitRepo ? ' disabled' : ''}>지금 업데이트</button>
               <button type="button" class="btn-sm" id="hubUpdSkipBtn"${progress.active ? ' disabled' : ''}>${isSkipped ? '건너뛰기 해제' : '이 버전 건너뛰기'}</button>
-              ${!preflight.isGitRepo ? '<span class="ums">Git 저장소가 아니어서 자동 설치를 지원하지 않습니다.</span>' : ''}
+              ${!data.capabilities?.cachedOnly && !preflight.isGitRepo ? '<span class="ums">Git 저장소가 아니어서 자동 설치를 지원하지 않습니다.</span>' : ''}
             </div>
           </div>
-        ` : (!error && !progress.active ? '<p class="ums" style="margin:0">현재 최신 릴리즈를 사용 중입니다.</p>' : '')}
+        ` : (!data.capabilities?.cachedOnly && !error && !progress.active ? '<p class="ums" style="margin:0">현재 최신 릴리즈를 사용 중입니다.</p>' : '')}
 
         ${rollback?.commit ? `
           <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--line)">
@@ -235,6 +235,16 @@
         ` : ''}
       `;
 
+      if (data.capabilities?.cachedOnly) {
+        const hint = document.createElement('p');
+        hint.className = 'ums';
+        hint.textContent = '마지막으로 저장된 기록입니다. 이 서버에서는 새 버전을 조회하거나 설치할 수 없습니다.';
+        slot.querySelector('.hub-upd-meta')?.after(hint);
+        for (const el of slot.querySelectorAll('#hubUpdCheckBtn, #hubUpdApplyBtn, #hubUpdRollbackBtn')) el.hidden = true;
+      }
+      if (data.capabilities?.preferences === false) {
+        for (const el of slot.querySelectorAll('#hubUpdPolicy, #hubUpdSkipBtn')) el.disabled = true;
+      }
       const policySel = slot.querySelector('#hubUpdPolicy');
       if (policySel) {
         policySel.onchange = async () => {

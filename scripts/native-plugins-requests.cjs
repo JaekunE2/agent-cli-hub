@@ -1,0 +1,35 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const exec=require('node:util').promisify(require('node:child_process').execFile);
+module.exports=async({dir,api,host,key})=>{
+  const cmd=async(...args)=>{
+    const env={HUB_DIR:dir,CCD_PORT:String(host.port),CCD_TOKEN:key,SystemRoot:process.env.SystemRoot};
+    const p=exec(path.resolve('dist/native-target/debug/ccd.exe'),[...args,'--json'],{cwd:dir,env,windowsHide:true});
+    p.child.stdin.end();
+    return JSON.parse((await p).stdout);
+  };
+  const req=(op='',body,status=200,q={},h={})=>api(body,status,q,h,'plugins/requests'+(op?'/'+op:''));
+  await require('./native-plugins-catalog.cjs')(dir,api);
+  const info=await req();a.equal(info.main,false);a.deepEqual(info.items,[]);
+  await req('add',{text:''},400);
+  await req('add',{text:'test'},403,{}, {'x-real-ip':'192.0.2.1'});
+  const row=(await req('add',{text:'요청\r\n설명\x01',gh:{url:'unknown'},type:'feature'})).item;
+  a.equal(row.text,'요청\n설명');a.equal(row.title,'요청');a.equal(row.gh,undefined);
+  a.equal((await req('show/1')).item.id,'R1');
+  await req('update',{id:'1',status:'typo'},400);
+  await req('dispatch',{id:'1'},403);
+  await req('sync',{},403);
+  await Promise.all(['2','3'].map(text=>req('add',{text})));
+  a.deepEqual((await cmd('req','ls')).map(r=>r.id),['R3','R2','R1']);
+  a.match((await cmd('requests','next')).prompt,/기능 요청/);
+  a.equal((await cmd('req','claim','1','--by','test')).item.owner,'test');
+  await cmd('req','note','r1','progress');
+  a.match((await cmd('requests','prompt','1')).prompt,/progress/);
+  a.equal((await cmd('req','done','1','ok')).item.status,'done');
+  a.equal((await req('',null,200,{status:'open'})).items.length,2);
+  const file=path.join(dir,'data/plugins/requests/requests.json');
+  fs.writeFileSync(file,'broken');
+  await req('add',{text:'fail closed'},503);
+  a.equal(fs.readFileSync(file,'utf8'),'broken');
+  console.log('PASS requests API + CLI and plugin registration');
+};

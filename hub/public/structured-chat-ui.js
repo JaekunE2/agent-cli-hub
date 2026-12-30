@@ -108,6 +108,8 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     <p data-run-lock role="status" hidden></p>
     <label><input type="checkbox" name="fullFolderAccess"> 전체 로컬 폴더 접근</label>
     <p class="muted">켜면 현재 작업 폴더 밖의 파일도 읽고 수정할 수 있습니다. 삭제 승인 설정은 별도로 적용됩니다.</p>
+    <label hidden><input type="checkbox" name="allowFileChanges"> 현재 폴더에서 파일 생성·수정과 휴지통 이동을 매번 확인</label>
+    <label hidden><input type="checkbox" name="allowHostCommands"> 허브 PC에서 프로그램 실행을 매번 확인 (Sandbox 외부)</label>
     <label>추가 작업 폴더 <textarea name="workspaceDirs" rows="2" placeholder="절대 경로를 한 줄에 하나씩"></textarea></label>
     <p data-run-history></p>
     <div class="chat-settings-actions">
@@ -133,7 +135,12 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   $('[data-run-close]', dialog).focus({ preventScroll: true });
 
   const form = $('form', dialog);
-  const { agent, account, server, model, effort, workspaceDirs, fullFolderAccess } = form.elements;
+  const { agent, account, server, model, effort, workspaceDirs, fullFolderAccess, allowFileChanges, allowHostCommands } = form.elements;
+  const reviewToggle = allowFileChanges.parentElement;
+  const commandToggle = allowHostCommands.parentElement;
+  const folderToggle = fullFolderAccess.parentElement;
+  const folderHelp = folderToggle.nextElementSibling;
+  const legacyHelp = folderHelp.textContent;
   fullFolderAccess.checked = chat.fullFolderAccess === true;
   workspaceDirs.value = (chat.workspaceDirs || []).join('\n');
   const submit = $('button[type=submit]', form);
@@ -152,6 +159,8 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     submit.disabled = applying || !!reason || !configured;
     effort.disabled = !local || submit.disabled;
     cli.disabled = fullFolderAccess.disabled = applying || !!reason;
+    allowFileChanges.disabled = submit.disabled || reviewToggle.hidden;
+    allowHostCommands.disabled = submit.disabled || commandToggle.hidden;
     $('[data-run-close]', form).disabled = applying;
     workspaceDirs.disabled = fullFolderAccess.disabled || fullFolderAccess.checked;
   };
@@ -168,6 +177,9 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   };
   const loadEfforts = async () => {
     const seq = ++sequence;
+    const same = server.value === currentServer && model.value === chat.account;
+    allowFileChanges.checked = same && !reviewToggle.hidden && chat.allowFileChanges === true;
+    allowHostCommands.checked = same && !commandToggle.hidden && chat.allowHostCommands === true;
     configured = false;
     updateControls();
     fill(effort, [], '');
@@ -187,6 +199,13 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   };
   const loadModels = () => {
     const entry = servers.find(item => item.id === server.value);
+    let loopback = false;
+    if (entry?.url) {
+      try { loopback = ['localhost','127.0.0.1','[::1]'].includes(new URL(entry.url).hostname); }
+      catch { loopback = false; }
+    }
+    reviewToggle.hidden = !chat.canReviewEdits || !loopback;
+    commandToggle.hidden = !chat.canReviewCommands || !loopback;
     fill(model, (entry?.models || []).map(id => [id, id]), server.value === currentServer ? chat.account : '');
     $('[data-run-history]', dialog).textContent = entry ? localServerName(entry) + ' · 다음 요청부터 이 서버로 대화·첨부 내용과 도구 결과를 보냅니다.' : '';
     void loadEfforts();
@@ -204,6 +223,8 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
       if (agent.value !== 'local') await apply({ agent: agent.value, account: account.value });
       else await apply({ agent: 'local', serverId: server.value, account: model.value, effort: effort.value,
         fullFolderAccess: fullFolderAccess.checked,
+        ...(!reviewToggle.hidden ? { allowFileChanges: allowFileChanges.checked } : {}),
+        ...(!commandToggle.hidden ? { allowHostCommands: allowHostCommands.checked } : {}),
         ...(!fullFolderAccess.checked ? { workspaceDirs: workspaceDirs.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean) } : {}) });
       close();
     } catch (error) {
@@ -220,8 +241,8 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     ready = configured = false;
     account.parentElement.hidden = local;
     for (const el of [server.parentElement, model.parentElement, effort.parentElement,
-      fullFolderAccess.parentElement, fullFolderAccess.parentElement.nextElementSibling,
       workspaceDirs.parentElement, cli, $('[data-run-sandbox]', dialog)]) el.hidden = !local;
+    folderToggle.hidden = folderHelp.hidden = reviewToggle.hidden = commandToggle.hidden = true;
     notice.textContent = '불러오는 중…';
     $('[data-run-history]', dialog).textContent = '';
     fill(account, []);
@@ -243,6 +264,12 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
       }
       const result = await api(localServerApi, { requireOk: true });
       if (seq !== sequence || !dialog.isConnected) return;
+      const scoped = result.toolPolicy?.fullFolderAccess === false;
+      if (scoped) fullFolderAccess.checked = false;
+      folderToggle.hidden = scoped;
+      folderHelp.hidden = false;
+      folderHelp.textContent = scoped ? '파일 도구는 기본 읽기 전용이며 추가 폴더는 항상 읽기 전용입니다. 추가 폴더는 최대 ' +
+        result.toolPolicy.maxWorkspaceDirs + '개입니다.' : legacyHelp;
       servers = result.servers;
       if (chat.agent === 'local') current.textContent = '현재 · ' + [servers.find(s => s.id === currentServer)?.label || currentServer, chat.account, localEffortLabels[chat.effort] || chat.effort].filter(Boolean).join(' · ');
       fill(server, servers.map(item => [item.id, localServerName(item)]), currentServer);
@@ -407,6 +434,10 @@ function localApprovalSummary(host) {
   const cmd = $('[data-local-setting=autoApproveCommands]', host);
   const del = $('[data-local-setting=autoApproveDeletes]', host);
   const box = $('[data-local-approval]', host);
+  if (!cmd || !del) {
+    box.textContent = '기본은 읽기 전용입니다. 이 PC의 로컬 모델 대화에서 파일 변경과 프로그램 실행을 각각 켜면 매번 승인을 요청합니다.';
+    return;
+  }
   if (cmd.dataset.unknown || del.dataset.unknown) { box.textContent = '승인 정책을 확인할 수 없습니다.'; return; }
   const always = [], auto = [];
   (cmd.checked && del.checked ? auto : always).push('명령 실행');
@@ -417,7 +448,7 @@ function localApprovalSummary(host) {
 
 async function mountLocalServerSettings(host) {
   const badge = $('[data-local-count]', host.closest('.settings-group') || host);
-  const paint = ({ servers = [], settings, perf = {}, compatibility }) => {
+  const paint = ({ servers = [], settings, perf = {}, compatibility, toolPolicy }) => {
     if (badge) badge.textContent = servers.length ? `등록 ${servers.length}개` : '미설정';
     host.innerHTML = `<b>대화별 서버 · 실행 설정에서 선택</b>
       <p class="ums">선택한 서버로 대화·첨부 내용과 도구 결과를 보냅니다. 신뢰하는 서버만 등록하고 네트워크 연결에는 HTTPS 또는 SSH 터널을 사용하세요.</p>
@@ -426,8 +457,8 @@ async function mountLocalServerSettings(host) {
         ${server.id === 'default' ? '' : `<button type="button" class="ghost btn-sm" data-remove-server="${esc(server.id)}">제거</button>`}</li>`).join('') || '<li>등록된 서버 없음</li>'}</ul>
       <b>공통 실행 설정 · 모든 로컬 LLM 대화</b>
       <label class="row"><input type="checkbox" data-local-setting="limitRounds" ${settings?.limitRounds ? 'checked' : ''} ${typeof settings?.limitRounds !== 'boolean' ? 'disabled' : ''}> 모델 처리 라운드 제한 (24회)</label>
-      <label class="row"><input type="checkbox" data-local-setting="autoApproveCommands" ${typeof settings?.autoApproveCommands !== 'boolean' ? 'data-unknown="1"' : ''} ${settings?.autoApproveCommands ? 'checked' : ''} ${typeof settings?.autoApproveCommands !== 'boolean' ? 'disabled' : ''}> 명령 실행 자동 승인</label>
-      <label class="row"><input type="checkbox" data-local-setting="autoApproveDeletes" ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'data-unknown="1"' : ''} ${settings?.autoApproveDeletes ? 'checked' : ''} ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'disabled' : ''}> 파일 삭제 자동 승인</label>
+      ${toolPolicy?.readOnly ? '' : `<label class="row"><input type="checkbox" data-local-setting="autoApproveCommands" ${typeof settings?.autoApproveCommands !== 'boolean' ? 'data-unknown="1"' : ''} ${settings?.autoApproveCommands ? 'checked' : ''} ${typeof settings?.autoApproveCommands !== 'boolean' ? 'disabled' : ''}> 명령 실행 자동 승인</label>
+      <label class="row"><input type="checkbox" data-local-setting="autoApproveDeletes" ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'data-unknown="1"' : ''} ${settings?.autoApproveDeletes ? 'checked' : ''} ${typeof settings?.autoApproveDeletes !== 'boolean' ? 'disabled' : ''}> 파일 삭제 자동 승인</label>`}
       <div class="settings-summary" data-local-approval aria-live="polite"></div>
       <form class="chat-me-bar">
         <label class="chat-me-field">서버 이름 <input name="label" maxlength="80" required></label>
@@ -585,6 +616,40 @@ function structuredFailure(error, index) {
   return `<div class="request-failure"><p role="status">요청 실패 · ${esc(lead)}</p>
     ${text !== lead ? `<details><summary>전체 오류 보기</summary><pre>${esc(text)}</pre></details>` : ''}
     ${index >= 0 ? `<button type="button" class="ghost btn-sm" data-structured-retry="${index}">요청 수정 후 분기</button>` : ''}</div>`;
+}
+
+function reviewedReceipts(tool) {
+  const rows = tool?.recovery;
+  return Array.isArray(rows) ? rows : rows ? [rows] : [];
+}
+
+function reviewedFiles(message, index) {
+  if (message.role !== 'assistant' || !message.tools) return '';
+  return message.tools.flatMap((tool, i) => reviewedReceipts(tool).map((r, n) => {
+    if (!r?.path || !['restore', 'untrash', 'undo-create'].includes(r.action)) return '';
+    const label = r.action === 'untrash' ? '휴지통으로 이동' : r.folder ? '폴더 생성' : r.action === 'undo-create' ? '파일 생성' : '파일 변경';
+    const undo = r.id ? ` <button type="button" class="ghost btn-sm" data-reviewed-file="${index}:${i}:${n}">되돌리기</button>` : '';
+    return `<p class="structured-tool-detail">${label} · ${esc(r.path)}${undo}</p>`;
+  })).join('');
+}
+
+async function recoverReviewedFile(button, cwd, receipt) {
+  const { action, id, path, hash } = receipt;
+  const deleted = action === 'untrash', created = action === 'undo-create';
+  if (!id || !cwd || (!deleted && ((!created && action !== 'restore') || !hash)) || button.disabled) return;
+  button.disabled = true;
+  try {
+    const ok = await confirmHubAction({ title: receipt.folder ? '생성한 빈 폴더를 휴지통에 넣을까요?' : created ? '생성한 파일을 휴지통에 넣을까요?' : '이 변경을 되돌릴까요?', target: path,
+      detail: deleted ? '같은 이름의 파일이 있으면 복구하지 않습니다.' : '승인한 변경 이후 내용이 바뀌면 복구하지 않습니다.',
+      action: '되돌리기' });
+    if (!ok || !button.isConnected) { button.disabled = false; return; }
+    await api('/api/code/operation', { method: 'POST', requireOk: true, body: { action, id, cwd, path, expectedHash: hash } });
+    button.textContent = '복구 완료';
+    toast(receipt.folder ? '생성한 빈 폴더를 허브 휴지통에 넣었습니다.' : created ? '생성한 파일을 허브 휴지통에 넣었습니다.' : '원래 상태로 복구했습니다.');
+  } catch (error) {
+    button.disabled = false;
+    toast(error.message, 5000, 'danger');
+  }
 }
 
 function structuredToolHistory(tools) {
@@ -1042,7 +1107,7 @@ function mountStructuredChat(view, gen, chat) {
           const quote = message.quote ? { ...message.quote, index: message.quote.index + 1 } : legacy;
           const reference = quote ? window.messageQuote.html(quote, `data-structured-reference="${index}"`) : '';
           const displayed = legacy ? { ...message, text: legacy.rest } : message;
-          const body = `<div class="msg-body${message.role === 'assistant' ? ' md' : ''}">${reference}${origin}${structuredToolHistory(message.tools)}${completion || structuredMessageText(displayed, invalidReply ? '로컬 모델이 사용자에게 표시할 답변을 반환하지 않았습니다.' : '')}${images}${message.error ? structuredFailure(message.error, local ? chat.messages.findLastIndex((m, i) => i < index && m.role === 'user') : -1) : ''}${structuredFileResults(message.fileResults)}</div>`;
+          const body = `<div class="msg-body${message.role === 'assistant' ? ' md' : ''}">${reference}${origin}${structuredToolHistory(message.tools)}${chat.canReviewEdits ? reviewedFiles(message, index) : ''}${completion || structuredMessageText(displayed, invalidReply ? '로컬 모델이 사용자에게 표시할 답변을 반환하지 않았습니다.' : '')}${images}${message.error ? structuredFailure(message.error, local ? chat.messages.findLastIndex((m, i) => i < index && m.role === 'user') : -1) : ''}${structuredFileResults(message.fileResults)}</div>`;
           const timeHtml = (message.role === 'assistant' && !message.error && chat.status === 'done' && index === chat.messages.length - 1 ?
             '<span class="ok">완료</span>' : '') + structuredMessageTime(message.ts);
           const actions = chat.agent === 'local' ? structuredMessageActions(index, message) :
@@ -1167,6 +1232,12 @@ function mountStructuredChat(view, gen, chat) {
     const { id: promptId, title, buttons, suggestions, secret } = chat.prompt;
     const caption = document.createElement('span');
     caption.textContent = chat.prompt.queued ? '답장 접수 · 빈자리 대기' : title;
+    if (chat.prompt.localOnly) {
+      caption.tabIndex = 0;
+      caption.style.maxHeight = '30dvh';
+      caption.style.overflow = 'auto';
+      caption.style.flexBasis = '100%';
+    }
     prompt.append(caption);
     if (chat.prompt.persisted) {
       const dismiss = document.createElement('button');
@@ -1247,6 +1318,13 @@ function mountStructuredChat(view, gen, chat) {
       if (input.value.trim()) return toast('작성 중인 메시지를 먼저 확인하세요.');
       if (last?.text && form._stageReview(last.text)) input.focus();
       else toast('요청문을 불러오지 못했습니다.');
+      return;
+    }
+    const restore = event.target.closest('[data-reviewed-file]');
+    if (restore && chat.canReviewEdits && !working() && !posting) {
+      const [message, tool, item] = restore.dataset.reviewedFile.split(':').map(Number);
+      const receipt = reviewedReceipts(chat.messages[message]?.tools?.[tool])[item];
+      if (receipt) void recoverReviewedFile(restore, chat.cwd, receipt);
       return;
     }
     const retry = event.target.closest('[data-structured-retry]');

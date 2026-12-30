@@ -41,6 +41,11 @@ async function viewGeminiChat({ id, cwd = '', group = '' }) {
     $('[data-gemini-saved]', $('#bar')).onchange = event => {
       if (event.target.value) select({ kind: 'gemini', id: event.target.value });
     };
+    if (result.readOnly) {
+      view.innerHTML = '<div class="empty" role="status">' +
+        (history.length ? '위에서 이전 대화를 선택하세요. 저장된 대화는 읽기 전용입니다.' : '저장된 Gemini 대화가 없습니다.') + '</div>';
+      return;
+    }
     mountGeminiChat(view, { cwd, group, model: result.model, messages: [] }, gen, result.accounts);
   } catch (error) {
     if (gen === viewGen) {
@@ -58,11 +63,11 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     <div class="chat-reply-bar">
       <div class="chat-conn-bar">
         <span class="chat-conn-pill" title="${esc(chat.cwd)}"><span>Gemini API${chat.cwd ? ` · ${esc(chat.cwd)}` : ''}</span></span>
-        ${chat.cli ? '<button class="ghost btn-sm" data-gemini-open-cli>이어받은 CLI 열기</button>'
+        ${chat.readOnly ? '' : chat.cli ? '<button class="ghost btn-sm" data-gemini-open-cli>이어받은 CLI 열기</button>'
           : '<button class="ghost btn-sm" data-gemini-settings aria-expanded="false" aria-controls="gemini-cli-settings">CLI 전환 설정</button>'}
       </div>
       <div class="chat-me-bar" role="status" data-gemini-status hidden><span data-gemini-status-text></span><span class="typing-dots" aria-hidden="true" hidden><i></i><i></i><i></i></span></div>
-      ${chat.cli ? '' : `<div class="chat-me-bar">
+      ${chat.readOnly || chat.cli ? '' : `<div class="chat-me-bar">
         ${chat.id ? '' : `<label class="chat-me-field">Gemini API 키 <select data-gemini-account>
           ${accounts.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}
         </select></label>`}
@@ -82,7 +87,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       </form>`}
     </div>
   </div>`;
-  const progressView = !chat.cli && window.ChatProgress?.mount($('.chat-shell',view),chat.id ? {sessionId:chat.id} : {draft:true});
+  const progressView = !chat.readOnly && !chat.cli && window.ChatProgress?.mount($('.chat-shell',view),chat.id ? {sessionId:chat.id} : {draft:true});
   const host = $('[data-gemini-messages]', view);
   const status = $('[data-gemini-status]', view);
   const show = (message, pending = false) => {
@@ -106,7 +111,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
         }).join('')}
       </div></div></div>`);
     if (firstRow) rows.unshift('<button type="button" class="ghost btn-sm" data-gemini-older>이전 메시지 더 보기</button>');
-    ChatFeed.patch(host, rows.length ? rows : ['<div class="empty">Gemini API에 첫 메시지를 보내세요.</div>']);
+    ChatFeed.patch(host, rows.length ? rows : [chat.readOnly ? '<div class="empty">저장된 메시지가 없습니다.</div>' : '<div class="empty">Gemini API에 첫 메시지를 보내세요.</div>']);
     const older = $('[data-gemini-older]', host);
     if (older) older.onclick = () => {
       firstRow = Math.max(0, firstRow - 120);
@@ -116,6 +121,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     finish();
   };
   paint();
+  if (chat.readOnly) return show('저장된 대화 · 읽기 전용');
   if (chat.cli) {
     show(chat.cli.deliveryError ? `CLI가 열렸지만 맥락 전달을 확인하지 못했습니다. ${chat.cli.deliveryError}${chat.cli.handoffFile ? ' · ' + chat.cli.handoffFile : ''}` : 'CLI로 전환된 대화입니다.');
     $('[data-gemini-open-cli]', view).onclick = () => {

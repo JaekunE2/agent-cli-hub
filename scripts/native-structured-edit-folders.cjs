@@ -1,0 +1,50 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async({send,answer,receipts,undo,write,read,target,exists})=>{
+  const put=async(tool,body)=>receipts(await answer(await send(tool,body)));
+  const diff='diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..a456567\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1 @@\n+new\n';
+  const added=await put('apply_patch',{patch:diff});
+  a.equal(read('c.txt'),'new\n');
+  write('c.txt','protected');
+  await undo(added,409);
+  a.equal(read('c.txt'),'protected');
+  const saved=await put('write_file',{path:'blank.txt',content:''});
+  a.equal(read('blank.txt'),'');
+  await undo(saved);
+  const created=await put('create_directory',{path:'requested'});
+  a.ok(fs.statSync(target('requested')).isDirectory());
+  await undo(created);
+  a.equal(exists('requested'),false);
+  const guarded=await put('make_dir',{path:'guarded'});
+  write('guarded/kept.txt','safe');
+  await undo(guarded,409);
+  a.equal(read('guarded/kept.txt'),'safe');
+  fs.mkdirSync(target('empty'));
+  const pending=await send('delete_path',{path:'empty'});
+  a.match(pending.prompt.title,/빈 폴더/);
+  write('empty/kept.txt','stay');
+  a.equal((await answer(pending)).status,'failed');
+  a.equal(read('empty/kept.txt'),'stay');
+  const rejected=await send('delete_path',{path:'empty'});
+  a.equal(rejected.status,'failed');
+  fs.mkdirSync(target('folder'));
+  const folder=await put('delete_path',{path:'folder'});
+  a.equal(exists('folder'),false);
+  await undo(folder);
+  a.ok(fs.statSync(target('folder')).isDirectory());
+  let kind='file';
+  try{fs.symlinkSync(target('c.txt'),target('link'),'file')}
+  catch(e){
+    if(process.platform!=='win32'||e.code!=='EPERM')throw e;
+    kind='junction';
+    fs.symlinkSync(target('empty'),target('link'),kind);
+  }
+  const link=await put('delete_path',{path:'link'});
+  a.equal(exists('link'),false);
+  a.equal(read('c.txt'),'protected');
+  a.equal(read('empty/kept.txt'),'stay');
+  await undo(link);
+  a.ok(fs.lstatSync(target('link')).isSymbolicLink());
+  a.equal(read(kind==='file'?'link':'link/kept.txt'),kind==='file'?'protected':'stay');
+  console.log('PASS non-recursive recovery',kind);
+};

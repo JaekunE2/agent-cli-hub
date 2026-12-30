@@ -904,7 +904,7 @@ function paintGpu() {
   }
 }
 
-function openGpuServerDrawer(existing = null, onSaved) {
+function openGpuServerDrawer(existing = null, onSaved, nativeRemote = state.gpu?.nativeRemote === true) {
   let isEdit = !!existing?.id;
   const pwdPlaceholder = existing?.hasPassword ? '저장됨 (변경 시에만 입력)' : '비밀번호 방식일 때 입력';
   const drw = openDrawer({
@@ -912,7 +912,7 @@ function openGpuServerDrawer(existing = null, onSaved) {
     width: 480,
     focus: true,
     bodyHTML: `<div class="ops-stack">
-      <p class="ums" style="margin:0">SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.</p>
+      <p class="ums" style="margin:0">${nativeRemote ? 'Linux 서버의 호스트 키를 이 PC의 known_hosts에 등록하세요. 저장하면 SSH 연결과 RAM·GPU 상태를 확인합니다.' : 'SSH 키 또는 비밀번호로 접속 가능한 리눅스 GPU 서버를 등록하면 재시작 없이 즉시 CPU·RAM·GPU를 측정합니다.'}</p>
       <strong>연결 정보</strong>
       <label style="display:flex;flex-direction:column;gap:4px"><span>표시 이름</span>
         <input type="text" data-gsrv-in="name" placeholder="예: 학습 서버 (A100)" value="${esc(existing?.name || '')}">
@@ -948,10 +948,10 @@ function openGpuServerDrawer(existing = null, onSaved) {
           <label style="display:flex;flex-direction:column;gap:4px"><span>추가 PATH (nvm · conda 등 · 선택)</span>
             <input type="text" data-gsrv-in="remoteExtraPath" placeholder="$HOME/.nvm/versions/node/v20/bin" value="${esc(existing?.remoteExtraPath || '')}">
           </label>
-          <label class="row" style="gap:8px;align-items:center;cursor:pointer">
+          ${nativeRemote ? '<span class="ums">원격 서버의 CLI 계정을 사용합니다. 로컬 계정과 설정 파일은 전송하지 않습니다.</span>' : `<label class="row" style="gap:8px;align-items:center;cursor:pointer">
             <input type="checkbox" data-gsrv-vault ${existing?.syncVault !== false ? 'checked' : ''}>
             <span>AGENTS.md · CLAUDE.md 자동 동기화 (Hub 계정 격리)</span>
-          </label>
+          </label>`}
         </div>
       </details>
       <details><summary>GPU 대기열 설정</summary>
@@ -1014,7 +1014,7 @@ function openGpuServerDrawer(existing = null, onSaved) {
       else delete payload.key;
       payload.auto = !!$('[data-gsrv-auto]', drw)?.checked;
       payload.remoteCliEnabled = !!$('[data-gsrv-rcli]', drw)?.checked;
-      payload.syncVault = !!$('[data-gsrv-vault]', drw)?.checked;
+      if (!nativeRemote) payload.syncVault = !!$('[data-gsrv-vault]', drw)?.checked;
       try {
         const r = await api('/api/gpu/servers', { method: 'POST', requireOk: true, body: payload });
         if (!drw.isConnected) return refreshGpu();

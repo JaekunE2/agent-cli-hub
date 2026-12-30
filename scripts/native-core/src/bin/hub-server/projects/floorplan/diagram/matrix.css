@@ -1,0 +1,10 @@
+svg{
+  --paper:#f5f5f3;--surface:#fff;--ink:#1e2430;--muted:#4b5669;--accent:#b24924;--edge:#2856a3;
+  color-scheme:light dark;color:var(--ink);background:var(--paper);font:16px system-ui,sans-serif;
+}@media(prefers-color-scheme:dark){svg{
+  --paper:#12161f;--surface:#1a1f2b;--ink:#f1f3f7;--muted:#b6bfce;--accent:#f08a59;--edge:#77a4e6;
+}}
+text{fill:var(--ink);font-size:16px}.muted{fill:var(--muted);font-size:14px}
+.cell{fill:var(--surface);stroke:var(--muted);stroke-opacity:.35}.linked{stroke:var(--edge);stroke-opacity:1}
+a text{font-weight:650}a:hover .cell,a:focus .cell{stroke:var(--accent);stroke-width:2}
+a:hover text,a:focus text{text-decoration:underline}

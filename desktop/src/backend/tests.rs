@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn native_runtime_launcher_uses_only_its_own_binary() {
+    let root=env::temp_dir().join("한글 설치 경로");
+    let command=native_command(&root.join("hub")).unwrap();
+    assert_eq!(command.get_program(),root.join("runtime/hub-server.exe"));
+    assert_eq!(command.get_args().count(),0);
+    assert!(command.get_envs().any(|(k,v)|k=="CCD_NATIVE_RELAY" && v.is_some_and(|s|s=="1")));
+}
+
+#[test]
 fn token_prefers_file_and_only_accepts_the_selected_loopback_url() {
     let dir = env::temp_dir().join(format!("agent-cli-hub-token-test-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();

@@ -1,0 +1,20 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({local,remote,note,list,read,scope,name})=>{
+  a.equal((await remote(list,null,'GET','readonly')).status,403);
+  a.equal((await remote('/refs',note,'POST','readonly')).status,403);
+  const r=await remote(list),item=JSON.parse(r.body);
+  a.equal(r.status,200);a.equal(item.maxFileMb,4);a.equal(item.dir,undefined);a.equal(item.files[0].path,undefined);
+  a.equal(item.files[0].name,name);a.equal(item.files[0].pinned,true);
+  const remoteText=await remote(read);
+  a.equal(remoteText.status,200);a.equal(remoteText.body.toString(),'hello');
+  const uploaded={...scope,name:'mobile.txt',contentBase64:'data:text/plain;base64,d29ybGQ='};
+  const added=await remote('/refs',uploaded);
+  a.equal(added.status,200);a.equal(JSON.parse(added.body).file.path,undefined);
+  a.equal((await remote('/refs',{...scope,name:uploaded.name},'DELETE')).status,200);
+  a.equal((await remote('/refs',{...scope,name:'private.txt',text:'C:\\private\\example'})).status,403);
+  await local('/refs',{...scope,name:'secret.json',text:'{}'});
+  const masked=JSON.parse((await remote(list)).body);
+  a.deepEqual(masked.files.map(v=>v.name),[name]);
+  a.equal((await remote('/refs/file?'+new URLSearchParams({...scope,name:'secret.json'}))).status,403);
+};

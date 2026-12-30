@@ -31,14 +31,14 @@ function saveDiskCache(kind,file,buf){
     }
   }catch{}
 }
-module.exports=function build(kind){
+module.exports=function build(kind,{fresh=false}={}){
   refresh();
-  if(cache.has(kind))return cache.get(kind);
+  if(!fresh&&cache.has(kind))return cache.get(kind);
   const diskFile=diskCachePath(kind);
   const sheet=kind==='sheet',hangul=kind==='hwp';
   const pkg='@'+kind+'-editor.dev/';
-  const task=fs.promises.readFile(diskFile).catch(()=>require('esbuild').build({
-    absWorkingDir:__dirname,entryPoints:[sheet?'editor.js':kind==='convert'?'convert.js':'document.js'],
+  const compile=()=>require('esbuild').build({
+    absWorkingDir:__dirname,entryPoints:[kind==='wiki-pdf'?'wiki-pdf.js':sheet?'editor.js':kind==='convert'?'convert.js':'document.js'],
     write:false,bundle:true,minify:true,outdir:'dist',legalComments:'inline',
     format:sheet?'iife':'esm',
     plugins:kind==='pptx'?[{name:'local-pptx-assets',setup(build){
@@ -67,9 +67,11 @@ module.exports=function build(kind){
     const js=outputFiles.find(f=>f.path.endsWith('.js')).contents;
     const css=outputFiles.find(f=>f.path.endsWith('.css'))?.text;
     const out=!css||sheet?Buffer.from(js):Buffer.concat([Buffer.from('document.head.appendChild(document.createElement("style")).textContent='+JSON.stringify(css)+';\n'),js]);
-    saveDiskCache(kind,diskFile,out);
+    if(!fresh)saveDiskCache(kind,diskFile,out);
     return out;
-  })).catch(e=>{cache.delete(kind);throw e});
+  });
+  if(fresh)return compile();
+  const task=fs.promises.readFile(diskFile).catch(compile).catch(e=>{cache.delete(kind);throw e});
   cache.set(kind,task);
   return task;
 };

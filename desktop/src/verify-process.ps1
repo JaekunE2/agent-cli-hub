@@ -8,21 +8,24 @@ if ($listeners.Count -ne 1 -or ($expectedId -ne 0 -and $listeners[0].OwningProce
 }
 $processId = [uint32]$listeners[0].OwningProcess
 $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $processId"
-if (!$proc -or $proc.Name -inotmatch '^node(?:\.exe)?$' -or !$proc.ParentProcessId) {
+$fileName = [IO.Path]::GetFileName($scriptPath)
+$native = $fileName -in @('ptyhost.exe','hub-server.exe')
+$expectedName = if ($native) { $fileName } else { 'node.exe' }
+if (!$proc -or $proc.Name -ine $expectedName -or !$proc.ParentProcessId) {
     throw 'The listener executable or parent could not be verified.'
 }
 $launcher = [uint32]$env:CCD_VERIFY_LAUNCHER
 if ($launcher -ne 0) {
     # Rust verified a live child handle. Still require the exact listener and launcher.
     if ($expectedId -ne $processId -or $proc.ParentProcessId -ne $launcher -or
-        [IO.Path]::GetFileName($scriptPath) -ne 'server.js') {
+        $fileName -notin @('server.js','hub-server.exe')) {
         throw 'The Hub listener does not belong to the verified launcher.'
     }
 }
 $image = $proc.ExecutablePath
 $command = $proc.CommandLine
 if (!$image -or !$command) {
-    if ($launcher -ne 0) { return $processId }
+    if ($launcher -ne 0 -and !$native) { return $processId }
     # Reattached tray: CIM may omit both properties, even for the correct listener.
     if ($expectedId -ne $processId) { throw 'Missing verified listener PID.' }
     Add-Type -TypeDefinition @'
@@ -61,6 +64,12 @@ public static class HubListener {
     if (!$details) { throw 'The listener executable path or command line is unavailable.' }
     $image, $command = $details
 }
+if ($native) {
+    if ($expectedId -ne $processId -or $image -ine $scriptPath -or
+        ($command.Trim() -ine $scriptPath -and $command.Trim() -ine ('"' + $scriptPath + '"'))) {
+        throw 'Unexpected native Hub listener.'
+    }
+} else {
 if ([IO.Path]::GetFileName($image) -ine 'node.exe') { throw 'Unexpected listener image.' }
 
 $node = [regex]::Escape($image)
@@ -72,6 +81,7 @@ if ($env:CCD_VERIFY_ALLOW_RELATIVE -eq '1' -and $expectedId -eq $processId -and 
 }
 if ($command -notmatch ('^\s*(?:"' + $node + '"|' + $node + '|node(?:\.exe)?)(?: --use-system-ca)? (?:"' + $script + '"|' + $script + ')\s*$')) {
     throw 'The listener command line does not match the selected Hub script.'
+}
 }
 $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.ParentProcessId)"
 # A detached process can outlive its parent, and Windows can reuse the parent PID.

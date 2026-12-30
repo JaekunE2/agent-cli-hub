@@ -1,0 +1,22 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({r,plan,dir,head,git,ref,write,post,t,calls})=>{
+  write('other','my own edits\n');
+  await post({confirmMerge:r.confirmMerge},409);
+  a.equal(fs.readFileSync(path.join(dir,'other'),'utf8'),'my own edits\n');
+  a.equal(git('rev-parse','HEAD'),head);
+  write('other','changed\n');
+  const last=await post(await plan());
+  a.equal(git('rev-parse','HEAD'),head);
+  const n=calls.length;
+  const result=await post({confirmMerge:last.confirmMerge});
+  a.equal(calls.length,n);
+  a.equal(result.integrated,true);
+  a.equal(git('symbolic-ref','HEAD'),ref);
+  a.equal(git('rev-parse','HEAD^{tree}'),last.preview.tree);
+  a.equal(git('status','--porcelain'),'');
+  a.equal(fs.readFileSync(path.join(dir,'other'),'utf8'),'both sides\n');
+  a.deepEqual(git('show','-s','--format=%P','HEAD').split(' '),[head,t.mergeCommit]);
+  await post({confirmMerge:last.confirmMerge},409);
+  console.log('PASS isolated local API conflict resolution, no writes before confirmation, stale and invalid output denial');
+};

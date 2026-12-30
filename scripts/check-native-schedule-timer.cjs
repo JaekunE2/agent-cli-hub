@@ -1,0 +1,36 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd})=>{
+  const spec={name:'test',prompt:'scheduled',target:{sessionId:'sample'},activate:true,
+    trigger:{kind:'interval',everyMinutes:1}};
+  const created=await post('',spec);
+  assert.equal(created.status,201);
+  const {item}=await created.json();
+  assert.equal(item.state,'active');
+  assert.equal((await post('/'+item.id+'/pause',{revision:1})).status,200);
+  assert.equal((await post('/'+item.id+'/resume',{revision:2})).status,200);
+  const file=path.join(cwd,'data/schedules.json');
+  const read=()=>JSON.parse(fs.readFileSync(file,'utf8'));
+  const state=read();
+  const timer=state.schedules[0];
+  const slot=Date.now()-5000;
+  timer.trigger.anchorAt=new Date(slot-180000).toISOString();
+  timer.nextRunAt=new Date(slot-120000).toISOString();
+  fs.writeFileSync(file,JSON.stringify(state));
+  await restart();
+  await until(async()=> (await buf()).includes('received'));
+  await until(()=>read().runs[0].status==='running');
+  const {runs,schedules}=read();
+  assert.equal(runs.length,2);
+  assert.equal(runs[0].trigger,'timer');
+  assert.equal(Date.parse(runs[0].slotAt),slot);
+  assert.equal(runs[1].reason,'MISFIRE_SKIPPED');
+  assert.equal(Date.parse(schedules[0].nextRunAt),slot+60000);
+  await pty('/meta',{meta:{turnEndedAt:Date.now()}});
+  await until(()=>read().runs[0].status==='succeeded');
+  await restart();
+  assert.equal((await buf()).match(/received/g).length,1);
+  assert.equal(read().runs.length,2);
+  assert.equal((await pty('/info')).terms.length,1);
+  console.log('PASS resume, missed slot, timer dispatch, no duplication across restarts');
+}).catch(e=>{console.error(e);process.exitCode=1});

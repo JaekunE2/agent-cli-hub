@@ -10,11 +10,43 @@ function applyTerminalFont(term, refit) {
   });
 }
 
+function createHubTerminal(options) {
+  const term = new Terminal({ ...options, allowProposedApi: true });
+  term.loadAddon(new Unicode11Addon.Unicode11Addon());
+  term.unicode.activeVersion = '11';
+  return term;
+}
+
 let xtermMeasureCtx = null;
 // Update existing terminals in place without reconnecting to the session.
 const themedTerminals = new Set();
 function terminalTheme() {
   const data = document.documentElement.dataset;
+  if (data.theme === 'neural') {
+    return {
+      background: '#070d18',
+      foreground: '#e5f2ff',
+      cursor: '#69eed2',
+      cursorAccent: '#070d18',
+      selectionBackground: 'rgba(105, 238, 210, 0.28)',
+      black: '#0c1423',
+      red: '#ff7b89',
+      green: '#69eed2',
+      yellow: '#f4cf7a',
+      blue: '#699fff',
+      magenta: '#c686ff',
+      cyan: '#86caff',
+      white: '#dbeafe',
+      brightBlack: '#4d6580',
+      brightRed: '#ff9ea9',
+      brightGreen: '#9ff8e4',
+      brightYellow: '#fae0a0',
+      brightBlue: '#93baff',
+      brightMagenta: '#dcafff',
+      brightCyan: '#b4e0ff',
+      brightWhite: '#f8fcff'
+    };
+  }
   if (data.theme !== 'matrix') return {background:'#0e0e11'};
   const css = getComputedStyle(document.documentElement);
   const read = key => css.getPropertyValue(key).trim();
@@ -28,7 +60,9 @@ window.hubRefreshTermTheme = () => {
   if (!themedTerminals.size) return;
   const theme = terminalTheme();
   for (const term of themedTerminals) {
-    if (term.options.theme?.background !== theme.background) term.options.theme = theme;
+    if (term.options.theme?.background !== theme.background || term.options.theme?.cursor !== theme.cursor) {
+      term.options.theme = theme;
+    }
   }
 };
 
@@ -87,7 +121,7 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   } : undefined;
   function renderer() {
     if (m.term) return m.term;
-    const term = new Terminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
+    const term = createHubTerminal({ cols: t.cols || 120, rows: t.rows || 32, fontSize: 12, disableStdin: true, cursorBlink: false,
       scrollback: 0, fontFamily: terminalFallbackFont, theme: terminalTheme() });
     m.term = term;
     m.refresh = refresh;
@@ -623,7 +657,7 @@ function viewConsole() {
   const ensureCodeMounted = () => {
     if (codeMounted || !dock) return;
     codeMounted = true;
-    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: s?.cwd || '' });
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: s?.cwd || s?.codeRoot || '' });
   };
 
   dock = window.ACH_DOCK.createDockWorkspace({
@@ -794,7 +828,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       })
     : null;
   termTsCtl?.setVisible(!chatHost);
-  const screen = new Terminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: terminalTheme() });
+  const screen = createHubTerminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: terminalTheme() });
   let screenReads = new AbortController();
   const fit = new FitAddon.FitAddon();
   screen.loadAddon(fit);
@@ -806,11 +840,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   termIdBadge.setAttribute('aria-label', `t:${termId} · 터미널 ID 복사`);
   termIdBadge.onclick = () => copyText(`t:${termId}`);
   const termFloatBtn = $('#btnTermFloatBottom', fullEl);
-  let bottomRaf = 0, unread = 0;
-  const noteOutput = () => {
-    const buf=screen.buffer?.active;
-    if (buf && buf.baseY > buf.viewportY) unread++;
-  };
+  let bottomRaf = 0, unread = false, readingFrom;
+  let previousCols = screen.cols, previousRows = screen.rows;
   const syncTermBottom = () => {
     if (bottomRaf) return;
     bottomRaf = requestAnimationFrame(() => {
@@ -819,8 +850,20 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       const buf = screen.buffer?.active;
       const up = buf && buf.baseY > buf.viewportY;
       termFloatBtn.hidden = !up;
-      if (!up) unread = 0;
-      const label = unread ? `새 출력 ${unread}건` : '최하단';
+      // Timer, spinner and cursor repaints do not add lines to scrollback.
+      if (!up) unread = false;
+      // A marker follows the old first screen line even after the 1,000-line buffer fills.
+      const resized = screen.cols !== previousCols || screen.rows !== previousRows;
+      if (up && !resized && readingFrom?.line >= 0 && readingFrom.line < buf.baseY) unread = true;
+      if (!up || unread || resized || readingFrom?.isDisposed) {
+        readingFrom?.dispose();
+        readingFrom = undefined;
+      }
+      if (up && !unread && !readingFrom) readingFrom = screen.registerMarker(-buf.cursorY);
+      previousCols = screen.cols;
+      previousRows = screen.rows;
+      const label = unread ? '새 출력 · 최하단' : '최하단';
+      if (termFloatBtn.getAttribute('aria-label') === label) return;
       $('span:last-child',termFloatBtn).textContent = label;
       termFloatBtn.setAttribute('aria-label',label);
     });
@@ -872,7 +915,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     btn.textContent = '세션 여는 중…';
     try {
       if (!exited && termId) {
-        await api('/api/term/close', { method: 'POST', body: { id: termId } }).catch(() => {});
+        await api('/api/term/close', { method: 'POST', body: { id: termId, startedAt: t?.startedAt } }).catch(() => {});
       }
       const res = await api('/api/term/new', {
         method: 'POST',
@@ -1156,7 +1199,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       } else if (resume) wakeTerminal();
     }
     if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
-    try { fit.fit(); } catch {}
+    try {
+      const local = fit.proposeDimensions?.();
+      if (local && local.cols === lastCols && local.rows === lastRows) return;
+      fit.fit();
+    } catch {}
     if (!screen || (screen.cols === lastCols && screen.rows === lastRows) ||
         (ws?.readyState !== WebSocket.OPEN && !httpReady)) return;
     lastCols = screen.cols;
@@ -1212,7 +1259,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
           awaitingSnapshot = false;
           resize();
         });
-      } else if (reply.data) { noteOutput(); replay(reply.data); }
+      } else if (reply.data) { replay(reply.data); }
       if (reply.data) chatHost?._notifyOutput?.();
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
@@ -1239,7 +1286,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (!pendingWriteChunks.length || !current()) { pendingWriteChunks = []; return; }
     const data = pendingWriteChunks.join('');
     pendingWriteChunks = [];
-    noteOutput();
     screen?.write(data);
     chatHost?._notifyOutput?.();
   };
@@ -1249,7 +1295,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (hit) detectedResume = hit;
     if (recovered) {
       if (writeRaf) { cancelAnimationFrame(writeRaf); flushScreenWrite(); }
-      noteOutput();
       replay(data);
       chatHost?._notifyOutput?.();
       return;
@@ -1312,7 +1357,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         viewerBeat = setInterval(probe, 10000);
         probe();
       }
-      if ((!receivedSnapshot || msg.recovered) && msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) screen.resize(msg.cols, msg.rows);
+      if (msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) {
+        // Follow another viewer's PTY geometry without echoing the resize back.
+        if (writeRaf) { cancelAnimationFrame(writeRaf); flushScreenWrite(); }
+        screen.resize(msg.cols, msg.rows);
+      }
       if (msg.type === 'data' && !receivedSnapshot) {
         if (connected) screen?.write('\x1bc');
         connected = true;
@@ -1696,7 +1745,7 @@ function viewTerm() {
     <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>
     <div class="session-meta">${runtimeLabel ? `<span class="badge session-runtime" title="${esc(runtimeTitle)}">${esc(runtimeLabel)}</span>` : ''}</div>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
-    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${t?.remoteRun?.tmuxSession && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button type="button" class="ghost btn-sm" data-session-share title="세션 공유 (스냅샷 · Secret Gist · E2EE 릴레이)">공유</button><button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
+    `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${(t?.remoteRun?.tmuxSession || t?.remoteReattach) && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button type="button" class="ghost btn-sm" data-session-share title="세션 공유 (스냅샷 · Secret Gist · E2EE 릴레이)">공유</button><button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));
   paintActiveTermStatus();
 
@@ -1727,7 +1776,7 @@ function viewTerm() {
       wake.disabled = true;
       wake.textContent = '재개 중…';
       try {
-        const result = await api('/api/term/wake', { method: 'POST', requireOk: true, body: { id } });
+        const result = await api('/api/term/wake', { method: 'POST', requireOk: true, body: { id, startedAt: t?.startedAt } });
         await refreshOverview();
         if (gen === viewGen) select({ kind: 'term', id: String(result.id) }, state.tab);
       } catch (error) {
@@ -1878,7 +1927,7 @@ function viewTerm() {
   const ensureCodeMounted = () => {
     if (codeMounted || !dock) return;
     codeMounted = true;
-    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: t?.cwd || pj?.cwd || '' });
+    window.HUB_CODE?.mount?.(dock.getBody('code'), { cwd: t?.cwd || t?.codeRoot || pj?.cwd || pj?.codeRoot || '' });
   };
 
   dock = window.ACH_DOCK.createDockWorkspace({

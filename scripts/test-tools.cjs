@@ -13,8 +13,9 @@ function dirs(root, pattern) {
 
 function pythonDir(base) {
   if (!base || !path.isAbsolute(base)) return;
-  return dirs(path.join(base,'Programs','Python'), /^Python3\d+$/)
-    .find(dir => fs.existsSync(path.join(dir,'python.exe')));
+  const installs=dirs(path.join(base,'Programs','Python'), /^Python3\d+$/)
+    .filter(dir => fs.existsSync(path.join(dir,'python.exe')));
+  return installs.find(dir=>fs.existsSync(path.join(dir,'Lib','site-packages','playwright','__init__.py'))) || installs[0];
 }
 
 function ffmpegDir(base) {

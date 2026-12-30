@@ -1,0 +1,20 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async(request,mock)=>{
+  await request('pair-code',{role:'admin'},400);
+  await request('pair-code',{role:'full'},403,{'x-hub-relay-role':'full'});
+  const pair=await request('pair-code',{role:'readonly',label:'가'.repeat(50)});
+  assert.equal(mock.lastPair.label.length,40);
+  assert.equal(mock.lastPair.role,'readonly');
+  assert.equal(pair.pairUrl,mock.base+'/one'+mock.pairPath);
+  assert.equal(pair.code,'123-456');
+  const svg=Buffer.from(pair.qrDataUrl.split(',')[1],'base64').toString();
+  assert(svg.startsWith('<svg')&&svg.includes('M4 4h1v1h-1z')&&svg.endsWith('</svg>'));
+  assert(!svg.includes(mock.base));
+  mock.pairPath='//example.invalid';
+  await request('pair-code',{},502);
+  await request('devices?id=../phone',null,400);
+  await request('devices?id=phone-1');
+  assert(mock.revoked);
+  assert.equal((await request('status')).devices.length,0);
+};

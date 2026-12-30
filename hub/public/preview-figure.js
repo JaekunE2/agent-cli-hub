@@ -73,8 +73,8 @@ function previewFailure(host, data, scope, entry, label = '') {
   host.append(b);
 }
 
-async function downloadPreview(host, id, videos) {
-  const blob = await previewRequest({ op:'video', id });
+async function downloadPreview(host, id, videos, scope) {
+  const blob = await previewRequest({ ...scope, op:'video', id });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   videos.push(a.href);

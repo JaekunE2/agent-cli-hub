@@ -1,0 +1,36 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({api,dir})=>{
+  const root=path.join(dir,'vault-profile'),cli='codex',base=path.join(dir,'.codex');
+  fs.mkdirSync(root);fs.mkdirSync(base,{recursive:true});
+  const post=(key,b,status=200)=>api(b,status,{},{} ,'vault/'+key);
+  const read=async()=>(await api(null,200,{cli},{},'vault/cli')).cliData;
+  const sync=async(...args)=>(await post('sync',{clis:[cli],...args[0]})).report.clis[cli];
+  await post('dir',{vaultDir:root});
+  const mcp=path.join(base,'config.toml');
+  const original='[mcp_servers.a]\nurl="https://fixture.invalid"\nbearer_token_env_var="PRIVATE_VARIABLE"\n'+
+    '[mcp_servers.b]\ncommand="not-used"\nstartup_timeout_sec=4.5\ntool_timeout_sec=8\n';
+  fs.writeFileSync(mcp,original);
+  const v=await read();
+  a.ok(v.mcps.find(x=>x.name==='a').hasBearerToken);
+  a.doesNotMatch(JSON.stringify(v),/PRIVATE_VARIABLE/);
+  await post('import',{cli,mcps:['a'],sync:false},409);
+  await post('import',{cli,mcps:['b'],sync:false,enabled:true,targets:[cli]});
+  const rows=JSON.parse(fs.readFileSync(path.join(root,'mcp','servers.json')));
+  a.equal(rows.b.startup_timeout_sec,4.5);
+  a.equal(rows.b.tool_timeout_sec,8);
+  await post('sync',{onlySkills:'all'},400);
+  await post('sync',{onlySkills:['../bad']},400);
+  await post('harness',{action:'save-shared',shared:'verified'});
+  a.equal((await sync()).failed,true);
+  const document=path.join(base,'AGENTS.md');
+  const body='Local notes\r\n<!-- hub-vault:begin -->\r\nverified\r\n<!-- hub-vault:end -->\r\n';
+  fs.writeFileSync(document,body);
+  a.equal((await sync()).failed,false);
+  fs.writeFileSync(mcp,'[malformed');
+  a.equal((await read()).scannedMcp,false);
+  a.equal((await sync()).failed,true);
+  a.equal(fs.readFileSync(mcp,'utf8'),'[malformed');
+  a.equal(fs.readFileSync(document,'utf8'),body);
+  fs.writeFileSync(mcp,original);
+};

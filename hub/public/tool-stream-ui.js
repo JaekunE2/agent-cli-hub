@@ -92,6 +92,7 @@ function mountSubagents(bar, params) {
     if (!durations.has(key)) durations.set(key, new Intl.NumberFormat(uiLocale(), {style:'unit',unit}));
     return durations.get(key).format(Math.floor(ms / {second:1000,minute:60_000,hour:3_600_000}[unit]));
   }
+  let listed=false;
   let items = [], pending = false, failure = '';
   let refreshQueued = false, updated = '';
   const shortcut = document.createElement('button');
@@ -122,26 +123,32 @@ function mountSubagents(bar, params) {
     const services = items.filter(item => item.status === 'running' && item.daemon);
     const waiting = items.filter(item => item.status === 'waiting');
     const past = items.filter(item => ['done','stopped','failed'].includes(item.status));
-    const active = running.length + waiting.length;
-    const count = [label, running.length && '실행 ' + running.length,
+    const summary=!listed && state.terms?.find(t=>String(t.id)===String(params.termId) &&
+      (!params.sessionId||params.sessionId===t.sessionId) &&
+      (!query.has('expectedStartedAt')||String(t.startedAt)===query.get('expectedStartedAt')));
+    const n=running.length||Number(summary?.subagents?.running)||0;
+    const active = n + waiting.length;
+    const count = [label, n && '실행 ' + n,
       waiting.length && '대기 ' + waiting.length].filter(Boolean).join(' ');
     shortcut.hidden = !active || !!failure;
     shortcut.setAttribute('aria-expanded', String(!list.hidden));
-    if (shortcut.getAttribute('aria-label') !== count) {
-      shortcut.setAttribute('aria-label',count);
+    const hint=n&&!waiting.length?(uiLocale()==='en-US'?'View running subagents ('+n+')':'실행 중인 서브에이전트 '+n+'개 보기'):count;
+    if(button.getAttribute('aria-label')!==hint)button.setAttribute('aria-label',hint);
+    if (shortcut.getAttribute('aria-label') !== hint) {
+      shortcut.setAttribute('aria-label',hint);
       shortcut.title=count;
-      shortcut.dataset.count = String(running.length);
+      shortcut.dataset.count = String(n);
       shortcut.dataset.waiting = String(waiting.length);
       shortcut.innerHTML = '<span class="dot '+(waiting.length?'wait':'busy')+'"></span>' + active;
     }
-    button.classList.toggle('busy', !!running.length);
+    button.classList.toggle('busy', !!n);
     button.classList.toggle('active', !!active);
     const dot=button.querySelector('.dot');
     dot.hidden = !active;
     dot.classList.toggle('wait', !!waiting.length);
     dot.classList.toggle('busy', !waiting.length);
     if (counter.textContent !== count) counter.textContent = count;
-    button.title = waiting.length ? count : running.length
+    button.title = waiting.length || (!listed&&n) ? count : running.length
       ? `실행 중인 서브에이전트: ${running.map(x => x.name || x.tool).join(', ')}`
       : services.length ? '백그라운드 서비스 보기' : '실행 중인 작업이 없습니다.';
     if (list.hidden) return;
@@ -153,7 +160,7 @@ function mountSubagents(bar, params) {
     message.hidden = !failure && !empty;
     if (failure) message.setAttribute('role','alert');
     else message.removeAttribute('role');
-    setText(message, failure ? '수집 실패 · ' + failure : updated ? '실행 중인 작업이 없습니다.' : '작업 확인 중…');
+    setText(message, failure ? '수집 실패 · ' + failure : !listed&&n ? hint : updated ? '실행 중인 작업이 없습니다.' : '작업 확인 중…');
     historyGroup.hidden = !!failure || !past.length;
     setText(historyGroup.querySelector('summary'), '이전 작업 ' + past.length + '개');
 
@@ -205,6 +212,7 @@ function mountSubagents(bar, params) {
     try {
       const data = await read();
       if (!data || document.hidden || request.signal.aborted || (refreshQueued && !draining)) return;
+      listed=Array.isArray(data)||Array.isArray(data.subagents);
       const next = Array.isArray(data) ? data : data.subagents || [];
       redraw = !!failure || !list.hidden || next !== items;
       items = next;

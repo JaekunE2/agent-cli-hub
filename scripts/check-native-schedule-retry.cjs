@@ -1,0 +1,45 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {randomUUID}=require('node:crypto');
+require('./native-schedule-terminal.cjs')(async({get,post,pty,buf,until,restart,cwd})=>{
+  const ref=path.join(cwd,'reference');
+  fs.mkdirSync(ref);
+  const spec={name:'retry',prompt:'inspect',activate:true,trigger:{kind:'interval',everyMinutes:5},
+    target:{sessionId:'sample',referenceDirs:[ref]}};
+  const created=await post('',spec);
+  assert.equal(created.status,201);
+  const {item}=await created.json();
+  const file=path.join(cwd,'data/schedules.json');
+  const read=()=>JSON.parse(fs.readFileSync(file,'utf8'));
+  await restart(()=>{
+    fs.rmdirSync(ref);
+    const data=read(),timer=data.schedules[0];
+    const slot=Date.now()-5000;
+    timer.trigger.anchorAt=new Date(slot-300000).toISOString();
+    timer.nextRunAt=new Date(slot).toISOString();
+    fs.writeFileSync(file,JSON.stringify(data));
+  });
+  await until(()=>read().runs[0]?.status==='failed');
+  const failed=read().runs[0],route='/'+item.id;
+  assert.equal(failed.reason,'TARGET_MISSING');
+  assert.equal((await get('')).items[0].lastRun.retryable,true);
+  assert.equal((await get(route+'/runs')).items[0].retryable,true);
+  assert.equal((await get(route+'/runs',true)).items[0].retryable,undefined);
+  const key=randomUUID();
+  const retry=(requestId=key,retryRunId=failed.id)=>post(route+'/run',{revision:1,requestId,retryRunId});
+  assert.equal((await retry()).status,404);
+  fs.mkdirSync(ref);
+  assert.equal((await retry(key,randomUUID())).status,409);
+  const pair=await Promise.all([retry(),retry()]);
+  assert.deepEqual(pair.map(r=>r.status).sort(),[200,201]);
+  await until(async()=> (await buf()).includes('received'));
+  assert.equal(read().runs[0].retryOf,failed.id);
+  assert.equal((await retry(key,randomUUID())).status,409);
+  await pty('/meta',{meta:{turnEndedAt:Date.now()}});
+  await until(()=>read().runs[0].status==='succeeded');
+  assert.equal((await retry(randomUUID())).status,409);
+  assert.equal((await retry()).status,200);
+  assert.equal(read().runs.length,2);
+  assert.equal((await buf()).match(/received/g).length,1);
+  console.log('PASS failed schedule retry, missing folder, redaction, replay and stale retry');
+}).catch(e=>{console.error(e);process.exitCode=1});

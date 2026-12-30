@@ -33,7 +33,7 @@ pub fn client() -> Result<Client, String> {
         .map_err(|_| "Could not configure the loopback connection.".into())
 }
 
-pub async fn connect(server: &mut Option<Child>, pty_port: Option<u16>) -> Result<Url, String> {
+pub async fn connect(server: &mut Option<Child>, pty: Option<(u16,u32)>) -> Result<Url, String> {
     let dir = backend::directory()?;
     let mut page = base_url()?;
     let port = page.port_or_known_default().expect("HTTP port");
@@ -41,7 +41,7 @@ pub async fn connect(server: &mut Option<Child>, pty_port: Option<u16>) -> Resul
     let endpoint = page.join("api/overview").expect("valid overview URL");
     let client = client()?;
     let collision = format!("포트 {port}에서 허브와 다른 응답을 받았습니다. 연결을 중단했습니다.");
-    let deadline = Instant::now() + Duration::from_secs(if pty_port.is_some() { 45 } else { 20 });
+    let deadline = Instant::now() + Duration::from_secs(if pty.is_some() { 45 } else { 20 });
     let mut pending = "The hub HTTP server did not become ready.".to_owned();
     let mut spawned_here = false;
 
@@ -55,23 +55,31 @@ pub async fn connect(server: &mut Option<Child>, pty_port: Option<u16>) -> Resul
                 if let Some(child) = server {
                     if let Some(status) = child
                         .try_wait()
-                        .map_err(|e| format!("Could not check Node.js ({e})."))?
+                        .map_err(|e| format!("Could not check Hub server ({e})."))?
                     {
-                        *server = None;
+                        let id = child.id();
                         if spawned_here {
-                            return Err(format!("Node.js exited before the hub was ready ({status}). Check that Node supports --use-system-ca and hub dependencies are installed."));
+                            *server = None;
+                            return Err(format!("Hub server exited before it was ready ({status}). Check server-stderr.log."));
                         }
-                        *server = Some(backend::start(&dir, port, pty_port)?);
+                        let host = match pty {
+                            Some(pair) => Some(pair),
+                            None => crate::service::recovery::reattach(&dir, id, status.success(), port).await?,
+                        };
+                        *server = Some(backend::start(&dir, port, host)?);
                         spawned_here = true;
                     }
                 } else {
-                    *server = Some(backend::start(&dir, port, pty_port)?);
+                    *server = Some(backend::start(&dir, port, pty)?);
                     spawned_here = true;
                 }
             }
             Err(error) => return Err(format!("Could not connect to {address} ({error}).")),
             Ok(_) => {
                 let token = backend::token(&dir, &page);
+                if token.is_none() && !spawned_here && server.is_none() {
+                    return Err(format!("포트 {port}가 사용 중입니다. 기존 허브가 실행 중이면 해당 폴더를 선택해 연결하세요."));
+                }
                 match overview::probe(&client, &endpoint, token, port).await {
                     overview::Readiness::Ready(token) => {
                         page.query_pairs_mut().append_pair("t", &token);

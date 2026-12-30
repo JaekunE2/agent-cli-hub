@@ -1,0 +1,47 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict');
+module.exports=async({h,key,cwd})=>{
+  const api=async(body,status=200,route='account-prefs')=>{
+    const r=await h.api(route,{method:body?'POST':'GET',
+      headers:{'x-token':key,'content-type':'application/json'},body:body&&JSON.stringify(body)});
+    const value=await r.json();
+    a.equal(r.status,status,route+' '+(value.error||r.status));
+    return value;
+  };
+  const read=()=>api(undefined,200,'projects/cli-options');
+  const prefs={agent:'codex',model:'example',effort:'high',expected:{account:0,cli:0}};
+  const one=await api(prefs),name='__cli__:codex';
+  a.ok(one.byAccount[name].updatedAt>0);
+  a.deepEqual(await api(prefs),one);
+  await api({...prefs,model:'stale'},409);
+  a.deepEqual(await api(),one);
+  const saved=await api({...prefs,account:'work',model:'local-2',expected:{account:0,cli:one.byCli.codex.updatedAt}});
+  a.equal(saved.byAccount[name].model,'example');
+  a.equal(saved.byCli.codex.account,'work');
+  const custom={...prefs,account:'side',updateCli:false,expected:{account:0,cli:saved.byCli.codex.updatedAt}};
+  const side=await api(custom);
+  a.deepEqual(side.byCli,saved.byCli);a.equal(side.byAccount.side.model,prefs.model);
+  a.deepEqual(await api(custom),side);
+  await api({...custom,updateCli:1},400);
+  await api({...custom,model:'old'},409);
+  await api({...prefs,account:'__proto__'},400);
+  const dir=cwd+'/.codex';
+  fs.mkdirSync(dir,{recursive:true});
+  const settings=model=>fs.writeFileSync(dir+'/config.toml','model = "'+model+'"\nmodel_reasoning_effort = "high"\n[local]\nmodel="private"');
+  settings('one');
+  const m={slug:'mock-cli',display_name:'Local',supported_reasoning_levels:[{effort:'low'},{effort:'high'}]};
+  fs.writeFileSync(dir+'/models_cache.json',JSON.stringify({models:[{...m,visibility:'list'},{slug:'private',visibility:'hidden'}]}));
+  const r=await read();
+  a.ok(!JSON.stringify(r).includes('private'));
+  a.equal(r.options.codex.defaultModel,'one');
+  a.deepEqual(r.options.codex.efforts.map(v=>v.id),['','low','high']);
+  a.ok(r.options.codex.models.some(v=>v.id==='mock-cli'));
+  a.deepEqual(await read(),r);
+  settings('updated');
+  a.equal((await read()).options.codex.defaultModel,'updated');
+  const test=cwd+'/account-prefs.json';
+  fs.writeFileSync(test,'{bad');
+  await api(prefs,503);
+  a.equal(fs.readFileSync(test,'utf8'),'{bad');
+  console.log('PASS per-account CLI defaults, stale writes, model catalog, cache refresh and malformed data');
+};

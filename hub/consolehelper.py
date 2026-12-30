@@ -329,9 +329,119 @@ def cmd_focus(req):
     return {"ok": bool(hwnd)}
 
 
+def _hub_companions(root, table):
+    """Classify direct children of a managed CLI only on explicit sleep requests."""
+    from pathlib import Path
+    import os
+    def image(pid):
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return None
+        try:
+            size = wt.DWORD(32768)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if k32.QueryFullProcessImageNameW(wt.HANDLE(h), 0, buf, ctypes.byref(size)):
+                return Path(buf.value)
+        finally:
+            k32.CloseHandle(h)
+    cli = image(root)
+    if not cli or cli.name.lower() != 'codex.exe' or Path.home()/'.agent-cli-hub'/'tools'/'codex' not in cli.parents:
+        return set()
+    try:
+        import tomllib
+        cfg = Path.home()/'.codex'/'config.toml'
+        servers = tomllib.loads(cfg.read_text('utf-8-sig')).get('mcp_servers', {})
+    except (ImportError, OSError, ValueError):
+        servers = {}
+    scripts = {}
+    for key in ('GemLatch', 'character-studio', 'iki'):
+        args = servers.get(key, {}).get('args', [])
+        if len(args) == 1 and isinstance(args[0], str) and Path(args[0]).is_absolute():
+            scripts[os.path.normcase(args[0])] = key
+    known = set()
+    bridges, tools = set(), set()
+    local = Path(os.environ.get('LOCALAPPDATA', ''))
+    repl = local/'Programs'/'ChatGPT-Bypass'/'resources'/'cua_node'/'bin'/'node_repl.exe'
+    for pid, (name, parent) in table.items():
+        if parent != root:
+            continue
+        if name.lower() == 'codex-code-mode-host.exe' and image(pid) == cli.with_name('codex-code-mode-host.exe'):
+            known.add(pid)
+        if name.lower() == 'node_repl.exe' and image(pid) == repl.resolve():
+            _CMDLINE_CACHE.pop(pid, None)
+            if _proc_cmdline(pid).strip() == f'"{repl}" --require-browser-access':
+                tools.add(pid)
+        if name.lower() != 'node.exe':
+            continue
+        node = image(pid)
+        if not node or node != Path(os.environ.get('ProgramFiles',''))/'nodejs'/'node.exe':
+            continue
+        _CMDLINE_CACHE.pop(pid, None)
+        cmd = os.path.normcase(_proc_cmdline(pid).strip())
+        prefix = '"' + os.path.normcase(str(node)) + '" '
+        script = scripts.get(cmd[len(prefix):].strip().strip('"')) if cmd.startswith(prefix) else None
+        if script:
+            known.add(pid)
+            if script == 'GemLatch':
+                bridges.add(pid)
+    for pid, (name, parent) in table.items():
+        if parent not in bridges or name.lower() != 'gemlatch.exe':
+            continue
+        exe = image(pid)
+        if not exe or exe.parent.parent != local/'GemLatch-Web-Sample'/'bin':
+            continue
+        _CMDLINE_CACHE.pop(pid, None)
+        args = _proc_cmdline(pid).strip()
+        if args.startswith(f'{exe} --host 127.0.0.1 --port ') and all(
+                flag in args for flag in (' --root ', ' --key-file ', ' --allowlist ')):
+            tools.add(pid)
+    if tools:
+        before = cmd_term_cpu({'pids': tools})['samples']
+        time.sleep(0.15)
+        after = cmd_term_cpu({'pids': tools})['samples']
+        known.update(pid for pid in tools if pid in before and before[pid] == after.get(pid))
+    return known
+
+
+def cmd_term_cpu(req):
+    result = {}
+    for pid in req.get("pids", []):
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            continue
+        h = wt.HANDLE(handle)
+        try:
+            times = [ctypes.c_ulonglong() for _ in range(4)]
+            if k32.GetProcessTimes(h, *(ctypes.byref(t) for t in times)):
+                result[pid] = [str(times[0].value), times[2].value + times[3].value]
+        finally:
+            k32.CloseHandle(h)
+    return {"samples": result, "at": time.monotonic()}
+
+
 def cmd_procs(_req):
-    """Whole process table (pid, exe name, parent pid) from one Toolhelp snapshot."""
-    return {"procs": [[pid, name, ppid] for pid, (name, ppid) in processes().items()]}
+    table = processes()
+    root = _req.get('sleepRoot')
+    if root and root in table:
+        # Windows retains the original parent PID even after that PID is recycled.
+        children = {}
+        for pid, (_, parent) in table.items():
+            children.setdefault(parent, []).append(pid)
+        tree = {root}
+        todo = [root]
+        while todo:
+            for pid in children.get(todo.pop(), ()):
+                if pid not in tree:
+                    tree.add(pid)
+                    todo.append(pid)
+        times = cmd_term_cpu({"pids": tree})["samples"]
+        for pid in tree - {root}:
+            name, parent = table[pid]
+            if pid in times and parent in times and int(times[pid][0]) < int(times[parent][0]):
+                table[pid] = (name, 0)
+    known = _hub_companions(root, table) if root and root in table else set()
+    return {"procs": [[pid, name, ppid] + ([True] if pid in known else [])
+                      for pid, (name, ppid) in table.items()]}
 
 
 BROWSER_EXES = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "chromium.exe", "opera.exe", "chrome-headless-shell.exe"}
@@ -657,6 +767,7 @@ HANDLERS = {
     "send": cmd_send,
     "focus": cmd_focus,
     "procs": cmd_procs,
+    "term-cpu": cmd_term_cpu,
     "list_windows": cmd_list_windows,
     "capture_window": cmd_capture_window,
     "focus_window": cmd_focus_window,

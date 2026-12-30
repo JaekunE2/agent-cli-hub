@@ -1,0 +1,33 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const crypto=require('node:crypto');
+module.exports=async({api,ask,state,wait,dir})=>{
+  const sessionId=crypto.randomUUID(),termId=2007;
+  const target='transcript/direct-calls';
+  const get=(q={},status=200)=>api(null,status,{id:sessionId,termId,directMode:'delta',...q},{},target);
+  const file=key=>path.join(dir,'data','direct-calls',crypto.createHash('sha256').update(key).digest('hex')+'.json');
+  const lost={id:'dc-gone',jobId:'gone',status:'running',ts:1};
+  fs.writeFileSync(file('term:'+termId),JSON.stringify([lost]));
+  const before=await get();
+  a.equal(before.directCalls[0].status,'error');
+  a.match(before.directCalls[0].error,/재시작/);
+  const input={sessionId,termId,agent:'local',account:'fixture',model:'demo',
+    question:'hold',stream:true,transport:'socket',callId:'dc-delta'};
+  const {jobId}=await ask(input,202);
+  await wait(jobId,v=>v.reply==='처음🚀');
+  const {directRev}=await get();
+  state.advance();
+  await wait(jobId,v=>v.reply==='처음🚀추가');
+  const part=await get({directRev});
+  a.equal(part.directCalls,undefined);
+  a.deepEqual(part.directDelta,{base:directRev,parts:[{jobId,offset:'처음🚀'.length,text:'추가'}]});
+  state.release();
+  await wait(jobId,v=>v.status==='done');
+  const full=await get({directRev:part.directRev});
+  a.equal(full.directCalls.at(-1).reply,'처음🚀추가완료');
+  const raw='{"malformed"';
+  fs.writeFileSync(file(sessionId),raw);
+  await get({},503);
+  await api({sessionId,action:'import',entries:[]},503,{},{},target);
+  a.equal(fs.readFileSync(file(sessionId),'utf8'),raw);
+};

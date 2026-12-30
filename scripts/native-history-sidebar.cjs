@@ -1,0 +1,56 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async({cli,msg,id,save,get})=>{
+  const path='transcript/questions?id='+id(1);
+  const ask=await get(path+'&rows=new');
+  a.equal(ask.total,182);
+  a.deepEqual(ask.questions.map(r=>r.text),['작업 요청']);
+  a.equal(ask.questions[0].gi,0);
+  a.deepEqual((await get(path+'&rows='+ask.rowRevision)).questions,[0]);
+  a.equal((await get('transcript/questions?id='+id(5))).questions[0].text,'hello');
+  await get('transcript/questions?id='+id(3),404);
+  const events=s=>'hooks/events?sessionId='+id(s);
+  a.equal((await get(events(1))).events[0].tool,'check');
+  await get(events(3),404);
+  const row={ts:123,tool:'Read',status:'start',target:'test.md',sessionId:id(5)};
+  save('data/hooks/sid-'+id(5)+'.jsonl',[row,{...row,ts:124,status:'done'},{...row,sessionId:id(1)}]
+    .map(r=>JSON.stringify(r)).join('\n'));
+  const log=await get(events(5));
+  a.equal(log.rawCount,2);
+  a.equal(log.events.length,1);
+  a.equal(log.events[0].count,1);
+  a.equal(log.events[0].status,'done');
+  const list='session/subagents?sessionId='+id(1);
+  a.deepEqual(await get(list),[]);
+  const call={type:'function_call',name:'spawn_agent',arguments:'{"task_name":"확인","message":"검토"}',call_id:'task1'};
+  const done={type:'function_call_output',call_id:'task1',output:'완료'};
+  const lines=[call,done].map(payload=>JSON.stringify({type:'response_item',payload})+'\n').join('');
+  const size=fs.statSync(cli).size;
+  fs.appendFileSync(cli,lines+msg('후속 질문','user'));
+  a.equal((await get(path)).questions.at(-1).text,'후속 질문');
+  const jobs=await get(list+'&rows=new');
+  a.equal(jobs.subagents[0].name,'확인');
+  a.equal(jobs.subagents[0].status,'done');
+  a.equal((await get(list+'&rows='+jobs.rowRevision)).unchanged,true);
+  const detail='session/subagent-detail?sessionId='+id(1)+'&id=task1';
+  a.equal((await get(detail)).lastMessage,'완료');
+  await get(detail+'&logPath=other',400);
+  const append=payload=>fs.appendFileSync(cli,JSON.stringify({type:'response_item',payload})+'\n');
+  const last=async()=> (await get(events(1))).events.at(-1);
+  for(const type of ['function_call','custom_tool_call']){
+    const call_id='long-'+type,is_error=type==='custom_tool_call';
+    append({type,name:'run',call_id});
+    a.equal((await last()).status,'start');
+    append({type:type+'_output',call_id:'unrelated',output:'x'.repeat(1500)});
+    a.equal((await last()).status,'start');
+    append({type:type+'_output',call_id,is_error,output:'긴 결과'.repeat(12000)});
+    a.equal((await last()).status,is_error?'error':'done');
+  }
+  append({type:'function_call',name:'cancelled',call_id:'cancelled'});
+  fs.appendFileSync(cli,JSON.stringify({type:'event_msg',payload:{type:'turn_aborted'}})+'\n');
+  a.equal((await last()).status,'error');
+  fs.truncateSync(cli,size);
+  a.deepEqual(await get(list),[]);
+  a.equal((await get(path)).questions.length,1);
+  console.log('PASS indexed questions, hidden sessions, hook dedup, subagent scope and log truncation');
+};

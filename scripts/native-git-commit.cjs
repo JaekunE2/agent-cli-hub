@@ -1,0 +1,42 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict');
+module.exports=async({dir,file,git,write,head,read,api})=>{
+  const {body}=await read(false);
+  a.match((await api(false,'commit-message',body)).message,/첫 작업/);
+  const q={...body,expectedStaged:[file],message:'검토한 변경만'};
+  const index=dir+'/.git/index';
+  const original=fs.readFileSync(index);
+  await api(false,'commit',{...q,expectedStaged:['other']},409);
+  fs.writeFileSync(index+'.lock','external-fixture',{flag:'wx'});
+  try{
+    await api(false,'commit',q,409);
+    a.equal(fs.readFileSync(index+'.lock','utf8'),'external-fixture');
+    a.deepEqual(fs.readFileSync(index),original);
+    a.equal(git('rev-parse','HEAD'),head);
+  }finally{fs.unlinkSync(index+'.lock')}
+  const first=await api(false,'commit',q);
+  a.equal(first.hash,git('rev-parse','--short=7','HEAD'));
+  a.equal(git('show','HEAD:'+file),'one\ntwo');
+  a(git('diff','--',file).includes('+three'));
+  await api(false,'commit',q,409);
+  a.equal(git('rev-list','--count','HEAD'),'3');
+  a(!fs.existsSync(index+'.lock'));
+  fs.mkdirSync(dir+'/.hub-worktrees');
+  write('.hub-worktrees/omit.txt','internal');
+  fs.mkdirSync(dir+'/.git/info',{recursive:true});
+  fs.appendFileSync(dir+'/.git/info/exclude','\n.env\n');
+  const {body:all}=await read(true);
+  const update={...all,message:'전체 변경',stageAll:true};
+  write('new.txt','새 내용');
+  await api(true,'commit',update,409);
+  a.equal(git('rev-list','--count','HEAD'),'3');
+  const {body:fresh}=await read(true);
+  await api(true,'commit',{...update,...fresh});
+  a.equal(git('rev-list','--count','HEAD'),'4');
+  a.equal(git('show','HEAD:'+file),'one\ntwo\nthree');
+  a.equal(git('show','HEAD:new.txt'),'새 내용');
+  a(!git('ls-files').includes('.hub-worktrees'));
+  a(!git('ls-files').includes('.env'));
+  a(!fs.existsSync(index+'.lock'));
+  console.log('PASS protected index, staged-only + reviewed all, dirty worktree, stale message and duplicate commit');
+};

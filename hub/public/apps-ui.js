@@ -2,7 +2,6 @@
 // output viewer, data manager, run logs, and chat/session integration.
 'use strict';
 (function () {
-  let appsCache = [];
   let selectedAppId = '';
   let activeTab = 'view';
   let selectedViewFile = '';
@@ -15,14 +14,15 @@
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   }
 
-  function currentApp() {
-    return appsCache.find((a) => a.id === selectedAppId) || null;
+  async function fetchApp(id) {
+    const { app } = await api('/api/apps/' + encodeURIComponent(id), { requireOk: true, signal: AbortSignal.timeout(15000) });
+    if (app?.id !== id) throw new Error('등록된 앱을 찾을 수 없습니다.');
+    return app;
   }
 
-  async function fetchApps() {
-    const r = await api('/api/apps', { requireOk: true });
-    appsCache = r.apps || [];
-    return appsCache;
+  async function fetchApps(outputs = selectedAppId) {
+    const r = await api('/api/apps' + (outputs ? '?outputs=' + encodeURIComponent(outputs) : ''), { requireOk: true });
+    return r.apps || [];
   }
 
   function statusBadge(st, run = null) {
@@ -376,7 +376,7 @@
             <span>생성된 산출물·reports·데이터도 함께 포함 (${app.counts?.views || 0}뷰, ${app.counts?.data || 0}데이터)</span>
           </label>
           <div style="margin-top:8px;padding:9px 11px;border-radius:8px;background:var(--surface-2);color:var(--muted);font-size:.78rem;line-height:1.5;">
-            기본적으로 <code>산출물</code>, <code>reports</code>, 데이터 폴더와 <code>.venv</code>, <code>node_modules</code>, <code>.git</code>, <code>.env</code>, 키 파일은 자동 제외되며, 앱 소스·<code>app.json</code>·<code>SHARE_README.md</code>만 깔끔하게 포함됩니다.
+            기본 설정에서는 산출물, <code>.env</code>, 키 파일, 의존성 폴더를 제외합니다. 공유 전 소스나 산출물에 인증 정보가 들어 있지 않은지 ZIP 내용을 확인하세요.
           </div>
         </div>
 
@@ -440,7 +440,7 @@
       let pollId = null;
 
       const stopJobPoll = () => {
-        if (pollId) { clearInterval(pollId); pollId = null; }
+        if (pollId) { clearTimeout(pollId); pollId = null; }
       };
 
       const updatePreview = () => {
@@ -564,12 +564,14 @@
           if (!wrap.isConnected) return;
           renderJob(r.job);
           if (r.job?.status === 'running') {
-            pollId = setInterval(async () => {
+            const poll = async () => {
               if (!wrap.isConnected) return stopJobPoll();
               try {
-                const st = await api(`/api/apps/${encodeURIComponent(app.id)}/export-status?jobId=${encodeURIComponent(r.job.jobId)}`);
+                const st = await api(`/api/apps/${encodeURIComponent(app.id)}/export-status?jobId=${encodeURIComponent(r.job.jobId)}`, { requireOk: true, signal: AbortSignal.timeout(15000) });
                 if (!wrap.isConnected) return stopJobPoll();
-                if (st?.job) renderJob(st.job);
+                if (st?.job?.jobId !== r.job.jobId) throw new Error('내보내기 작업을 확인할 수 없습니다.');
+                renderJob(st.job);
+                if (st.job.status === 'running') pollId = setTimeout(poll, 250);
               } catch (pe) {
                 stopJobPoll();
                 errBox.hidden = false;
@@ -580,7 +582,8 @@
                 if (btnPick) btnPick.disabled = false;
                 if (chkOutputs) chkOutputs.disabled = false;
               }
-            }, 250);
+            };
+            pollId = setTimeout(poll, 250);
           }
         } catch (e) {
           stopJobPoll();
@@ -599,7 +602,7 @@
   function showDeleteModal(app, closeSettings) {
     const html = `
       <p style="margin:0 0 12px;"><strong>${esc(app.name)}</strong> (${esc(app.id)}) 앱을 허브에서 제거합니다.</p>
-      <p>${app.storeSource ? '실행 기록을 삭제하고 설치된 패키지와 플러그인을 제거합니다. 제거 스크립트가 있으면 실행합니다.' :
+      <p>${app.removalMode === 'archive' ? '등록과 실행 기록을 지우고 설치 원본은 보관합니다. 제거 스크립트는 실행하지 않습니다.' : app.storeSource ? '실행 기록을 삭제하고 설치된 패키지와 플러그인을 제거합니다. 제거 스크립트가 있으면 실행합니다.' :
         '실행 기록이 삭제됩니다. 작업 폴더와 소스코드는 유지됩니다.'}</p>
       <p><code>${esc(app.cwd || app.entryUrl)}</code></p>
       <label style="display:flex;align-items:center;gap:8px;margin-bottom:16px;font-size:.9rem;">
@@ -613,10 +616,10 @@
       wrap.querySelector('#btnConfirmDel').addEventListener('click', async () => {
         const purge = wrap.querySelector('#chkPurgeOutputs').checked;
         try {
-          await api(`/api/apps/${encodeURIComponent(app.id)}?purgeOutputs=${purge ? 'true' : 'false'}`, { method: 'DELETE', requireOk: true });
+          const result = await api(`/api/apps/${encodeURIComponent(app.id)}?purgeOutputs=${purge ? 'true' : 'false'}`, { method: 'DELETE', requireOk: true });
           close();
           closeSettings?.();
-          toast('앱을 제거했습니다');
+          toast(result.warning || '앱을 제거했습니다');
           viewApps();
         } catch (e) { toast(e.message, 5000, 'danger'); }
       });
@@ -631,7 +634,7 @@
         body: { file: fileName || '', prompt: promptText || '' },
       });
       if (r.delivered) {
-        toast(`연결된 세션(t:${r.termId})으로 결과물을 전달했습니다`);
+        toast(r.pinned === false ? '결과물은 전달했지만 산출물 목록에는 고정하지 못했습니다.' : `연결된 세션(t:${r.termId})으로 결과물을 전달했습니다`);
       } else {
         toast('연결된 세션이 없습니다. 프롬프트 복사를 시도합니다.');
         await copyText(r.message);
@@ -664,12 +667,14 @@
       return showAppSetup(body);
     }
 
-    const needsAgent = app.actions?.some((action) => action.kind === 'agent') && !app.linkedSession?.actionTermId;
+    const usesSession = a => a.kind === 'agent' || (a.kind === 'pipeline' && !!a.prompt);
+    const session = app.linkedSession;
+    const needsAgent = app.actions?.some(usesSession) && !session?.actionTermId;
     const actionsHtml = (app.actions || []).map((act,i) => {
       const paramsHtml = (act.params || []).map((pm) =>
         `<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted)"><span>${esc(pm.label || pm.key)}</span><input class="btn-sm app-param" data-action="${esc(act.id)}" data-key="${esc(pm.key)}" placeholder="${esc(pm.label || pm.key)}" value="${esc(pm.default || '')}" style="width:130px;"></label>`
       ).join('');
-      const blocked = needsAgent && act.kind === 'agent';
+      const blocked = needsAgent && usesSession(act);
       return `${paramsHtml}<button type="button" class="${i ? '' : 'primary'} btn-sm app-run-btn" data-action="${esc(act.id)}" ${app.status === 'running' || blocked ? 'disabled' : ''} ${blocked ? 'aria-describedby="appAgentHelp"' : ''}>${ICO.play} ${esc(act.label)}</button>`;
     }).join(' ');
 
@@ -695,7 +700,10 @@
           </div>
         </div>
         ${needsAgent ? `<p id="appAgentHelp" style="margin:10px 0 0;color:var(--muted);">
-          연결된 에이전트 실행기가 준비되면 이 작업을 시작할 수 있습니다.
+          ${session?.term ? '연결된 세션이 작업 중이거나 입력을 기다리고 있습니다.' :
+            session?.status === 'unavailable' ? '연결 대상을 확인하세요. 자동으로 다른 세션에 보내지 않습니다.' : '이 작업에 사용할 세션을 열어 주세요.'}
+          ${session?.status === 'unavailable' ? '' : `<button type="button" class="btn-sm" id="btnAppSession">${session?.term ? '연결된 세션 보기' : app.session?.pinnedSessionId ? '세션 이어서 열기' : '세션 시작'}</button>`}
+          <button type="button" class="ghost btn-sm" id="btnAppReconnect">연결 다시 확인</button>
         </p>` : ''}
         ${app.usage || app.purpose ? `<div class="app-guide">
           ${app.usage ? `<section><h3>사용법</h3><p>${esc(app.usage)}</p></section>` : ''}
@@ -748,11 +756,25 @@
     body.querySelector('#btnEditApp').onclick = () => (app.storeSource && app.settings?.length
       ? showAppSettings(app, () => viewApps(app.id)) : showAppFormModal(app));
     body.querySelector('#btnAppCliSettings')?.addEventListener('click', () => showAppSettings(app, () => viewApps(app.id)));
+    body.querySelector('#btnAppReconnect')?.addEventListener('click', () => viewApps(app.id));
+    body.querySelector('#btnAppSession')?.addEventListener('click', async ({ currentTarget: button }) => {
+      button.disabled = true;
+      try {
+        const result = await api(`/api/apps/${encodeURIComponent(app.id)}/session/open`, { method: 'POST', requireOk: true });
+        if (!button.isConnected) return;
+        if (result.term?.id) {
+          await refreshOverview();
+          if (button.isConnected) select({ kind: 'term', id: result.term.id });
+        } else if (result.sessionId) select({ kind: 'recent', id: result.sessionId });
+      } catch (error) { toast(error.message, 5000, 'danger'); }
+      finally { button.disabled = false; }
+    });
     body.querySelector('#btnCancelRun')?.addEventListener('click', async event => {
       const button = event.currentTarget;
       button.disabled = true;
       try {
-        const result = await api(`/api/apps/${encodeURIComponent(app.id)}/cancel`, { method: 'POST', requireOk: true });
+        const expected = app.activeRunId ? '?runId=' + encodeURIComponent(app.activeRunId) : '';
+        const result = await api(`/api/apps/${encodeURIComponent(app.id)}/cancel${expected}`, { method: 'POST', requireOk: true });
         toast(result.wasRunning ? '실행 중단을 요청했습니다' : '이미 실행이 끝났습니다.');
         if (button.isConnected) viewApps(app.id);
       } catch (error) { toast(error.message, 5000, 'danger'); button.disabled = false; }
@@ -764,7 +786,7 @@
         const label = btn.innerHTML;
         btn.textContent = '제출 중…';
         const params = {};
-        body.querySelectorAll(`.app-param[data-action="${aid}"]`).forEach((inp) => {
+        body.querySelectorAll(`.app-param[data-action="${CSS.escape(aid)}"]`).forEach((inp) => {
           params[inp.dataset.key] = inp.value;
         });
         try {
@@ -790,14 +812,28 @@
   }
 
   function proxiedAppUrl(app) {
+    if (window.HUB_RELAY_NATIVE) return window.hubApprovedAppUrl?.(app.id) || '';
     const rawUrl = app.viewUrl || app.entryUrl || '';
     const isLocalUrl = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(rawUrl);
     return isLocalUrl && (state.webApps || hubRelayPrefix || app.id === 'signal-hud') ? hubWebAppBase(app.id) + '/' : '';
   }
 
   window.hubAppFrameUrl = (app) => {
+    if (window.HUB_RELAY_NATIVE) return window.hubApprovedAppUrl?.(app.id) || '';
     const raw = app.viewUrl || app.entryUrl || app.url || '';
     if (!raw) return '';
+    if (window.HUB_NATIVE_WEB_APPS) {
+      if (raw === '/api/dots/app') return hubAuthUrl(raw);
+      let parsed;
+      try { parsed = new URL(raw); } catch { return ''; }
+      if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) return '';
+      if (['127.0.0.1','localhost','[::1]'].includes(parsed.hostname)) {
+        if (parsed.port === '7777' && ['/dots-app.html','/api/dots/app'].includes(parsed.pathname)) return hubAuthUrl('/api/dots/app');
+        if (!app.id || !parsed.port || /^(?:5678|5858|777[789]|922[2-9])$/.test(parsed.port)) return '';
+        return hubWebAppBase(app.id) + '/';
+      }
+      return parsed.origin === location.origin ? '' : parsed.href;
+    }
     if (raw.startsWith('/api/')) return hubAuthUrl(raw);
     if (/^http:\/\/(127\.0\.0\.1|localhost):7777\//i.test(raw)) {
       const url = new URL(raw);
@@ -812,6 +848,7 @@
   };
 
   async function liveAppDataUrl(app) {
+    if (window.HUB_RELAY_NATIVE) return '';
     const base = app.type === 'url' && !app.counts?.data && proxiedAppUrl(app);
     if (!base) return '';
     try {
@@ -861,10 +898,25 @@
   }
 
   async function renderViewTab(app, box) {
+    if (app.type === 'url' && window.HUB_RELAY_NATIVE) {
+      if (!window.hubApprovedAppUrl?.(app.id)) await window.hubLoadWebApps?.();
+      if (!box.isConnected) return;
+      const src = hubAppFrameUrl(app);
+      if (!src) {
+        box.innerHTML = '<div class="empty" role="status">' + esc(window.hubWebAppUnavailable()) + '</div>';
+        return;
+      }
+      box.innerHTML = `<iframe credentialless sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer" title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
+      return;
+    }
     if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
       const src = hubAppFrameUrl(app);
+      if (!src) {
+        box.innerHTML = '<div class="empty" role="status">앱 주소를 확인하세요. 허브 내부 포트와 디버깅 포트는 사용할 수 없습니다.</div>';
+        return;
+      }
       const holder = app.id === 'signal-hud' ? document.createElement('div') : box;
-      holder.innerHTML = `<iframe title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
+      holder.innerHTML = `<iframe referrerpolicy="no-referrer" ${window.HUB_NATIVE_WEB_APPS && /^https?:/.test(src) ? 'credentialless sandbox="allow-scripts allow-forms allow-downloads"' : ''} title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       if (app.id === 'signal-hud') {
         box.replaceChildren(holder);
         mountHudControls(holder);
@@ -969,10 +1021,16 @@
     });
   }
 
-  async function renderRunsTab(app, box) {
-    const r = await loadAppTab(app, box, 'runs');
+  async function renderRunsTab(app, box, data) {
+    const r = data || await loadAppTab(app, box, 'runs');
     if (!r || !box.isConnected) return;
     const runs = r.runs || [];
+    const prev = box.lastRunRows;
+    const policyKey = JSON.stringify(r.appOutputRetention);
+    if (prev && box.querySelector('.app-run-log') && prev.policy === policyKey && runs.length === prev.runs.length &&
+        runs.every((run, i) => Object.keys(run).length === Object.keys(prev.runs[i]).length &&
+          Object.keys(run).every(k => run[k] === prev.runs[i][k]))) return;
+    box.lastRunRows = { runs, policy: policyKey };
     if (!runs.length) {
       box.innerHTML = '<div class="empty" style="padding:24px;">아직 실행 이력이 없습니다.</div>';
       return;
@@ -992,6 +1050,7 @@
           ${statusBadge(run.status,run)}
           <small class="muted">${esc([run.startedAt && new Date(run.startedAt).toLocaleString(uiLocale()),duration(run)].filter(Boolean).join(' · '))}</small>
         </div>
+        ${run.pinWarning ? '<small role="status">실행은 끝났지만 산출물 고정에 실패했습니다.</small>' : run.pinnedCount ? `<small class="muted">산출물 ${Number(run.pinnedCount)}개 고정</small>` : ''}
         ${run.errorSummary ? `<p class="structured-tool-detail">${esc(run.errorSummary)}</p>` : scheduleArchiveNote(run)}
         ${run.outputView ? `<button type="button" class="btn-sm" data-run-result="${i}">결과 열기</button>` : ''}
         <details ${run.status === 'running' ? 'open' : ''}>
@@ -1029,7 +1088,7 @@
   }
 
   window.openAppOutputPicker = async function openAppOutputPicker(onPickPaths) {
-    const apps = await fetchApps().catch(() => []);
+    const apps = await fetchApps('*').catch(() => []);
     const rows = [];
     for (const a of apps) {
       if (a.latestView) rows.push({ app: a.name, kind: '화면', name: a.latestView.name, path: a.latestView.path });
@@ -1197,10 +1256,8 @@
     }
     if (!/^(?:실행|run)$/i.test(sub)) throw new Error('/app add, /app import, /app run ID 중 하나를 사용하세요.');
     if (!id) return select({ kind: 'apps' });
-    const apps = await fetchApps();
+    const app = await fetchApp(id);
     if (!isCurrent()) return;
-    const app = apps.find(item => item.id === id);
-    if (!app) throw new Error('등록된 앱을 찾을 수 없습니다.');
     const action = actionId ? app.actions?.find(item => item.id === actionId) : app.actions?.[0];
     if (!action) throw new Error('실행할 앱 작업을 찾을 수 없습니다.');
     if (action.params?.length) return select({ kind: 'apps', id });
@@ -1215,17 +1272,20 @@
   function settingsFields(list, values = {}) {
     if (!Array.isArray(list) || !list.length) return '';
     return `<fieldset class="ast-settings"><legend>설치 설정</legend>${list.map((s) => {
-      const v = values[s.key] ?? s.default ?? '';
-      const id = `set_${s.key}`;
+      const keep = s.configured && !Object.hasOwn(values,s.key);
+      const v = keep ? '' : values[s.key] ?? s.default ?? '';
+      const stored = keep ? 'data-keep-setting="1"' : '';
+      const id = `set_${esc(s.key)}`;
+      const hiddenOptions = s.type === 'select' && !Array.isArray(s.options);
       const input = s.type === 'bool'
-        ? `<select id="${id}" data-setting="${esc(s.key)}"><option value="0" ${v === '1' ? '' : 'selected'}>아니요</option><option value="1" ${v === '1' ? 'selected' : ''}>예</option></select>`
-        : s.type === 'select'
-        ? `<select id="${id}" data-setting="${esc(s.key)}" ${s.required ? 'required' : ''}><option value="" ${s.required ? 'disabled' : ''} ${s.options.some(option => option.value === v) ? '' : 'selected'}>선택</option>${s.options.map(option =>
+        ? `<select id="${id}" data-setting="${esc(s.key)}" ${stored}>${keep ? '<option value="" selected>기존 값 유지</option>' : ''}<option value="0" ${keep || v === '1' || v === 'true' ? '' : 'selected'}>아니요</option><option value="1" ${v === '1' || v === 'true' ? 'selected' : ''}>예</option></select>`
+        : s.type === 'select' && !hiddenOptions
+        ? `<select id="${id}" data-setting="${esc(s.key)}" ${stored} ${s.required && !keep ? 'required' : ''}><option value="" ${s.required ? 'disabled' : ''} ${s.options.some(option => option.value === v) ? '' : 'selected'}>${keep ? '기존 값 유지' : '선택'}</option>${s.options.map(option =>
           `<option value="${esc(option.value)}" ${option.value === v ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
         : s.type === 'cli-account'
-        ? `<select id="${id}" data-setting="${esc(s.key)}" data-cli-setting="${esc(s.cliSetting)}" data-saved-account="${esc(v)}"></select>`
-        : `<input id="${id}" data-setting="${esc(s.key)}" type="${s.type === 'secret' ? 'password' : s.type === 'number' ? 'number' : 'text'}" value="${esc(v)}" ${s.required ? 'required' : ''} autocomplete="off" spellcheck="false">`;
-      return `<label for="${id}"><span>${esc(s.label)}${s.required ? ' <b aria-hidden="true">*</b>' : ''}</span>${input}
+        ? `<select id="${id}" data-setting="${esc(s.key)}" ${stored} data-cli-setting="${esc(s.cliSetting)}" data-saved-account="${esc(v)}"></select>`
+        : `<input id="${id}" data-setting="${esc(s.key)}" ${stored} type="${s.type === 'secret' || hiddenOptions ? 'password' : s.type === 'number' ? 'number' : 'text'}" value="${esc(v)}" ${s.required && !keep ? 'required' : ''} ${keep ? 'placeholder="비워두면 기존 값 유지"' : ''} autocomplete="off" spellcheck="false">`;
+      return `<label for="${id}"><span>${esc(s.label)}${s.required ? ' <b aria-hidden="true">*</b>' : ''}${keep ? ' · 저장됨' : ''}</span>${input}
         ${s.description ? `<small>${esc(s.description)}</small>` : ''}</label>`;
     }).join('')}<p class="ums">값은 이 허브의 앱 설정에만 저장되고 패키지나 저장소로 나가지 않습니다.</p></fieldset>`;
   }
@@ -1238,6 +1298,10 @@
         const generation = ++request;
         account.disabled = true;
         account.replaceChildren(new Option('CLI 기본 로그인', ''));
+        if (account.dataset.keepSetting) {
+          account.prepend(new Option('기존 계정 유지',''));
+          account.options[1].value = '__default__';
+        }
         try {
           const { accounts } = await api('/api/projects/accounts?' + new URLSearchParams({ agent: cli.value }), { requireOk: true });
           if (generation !== request) return;
@@ -1251,7 +1315,7 @@
         account.value = saved;
         account.disabled = false;
       };
-      cli.addEventListener('change', () => void load(''));
+      cli.addEventListener('change', () => { delete account.dataset.keepSetting; void load(''); });
       void load(account.dataset.savedAccount || '');
     }
   }
@@ -1259,7 +1323,8 @@
     const out = {};
     root.querySelectorAll('[data-setting]').forEach((el) => {
       if (el.matches('[data-cli-setting]:disabled')) throw new Error('CLI 계정을 불러오는 중입니다.');
-      out[el.dataset.setting] = el.value;
+      if (el.dataset.keepSetting && !el.value) return;
+      out[el.dataset.setting] = el.dataset.keepSetting && el.matches('[data-cli-setting]') && el.value === '__default__' ? '' : el.value;
     });
     return out;
   }
@@ -1353,7 +1418,7 @@
   function showAppStore() {
     openModal('앱을 가져올 저장소', `<div class="row" style="flex-wrap:wrap">
       <button type="button" data-store-add>스토어 소스 추가</button>
-      <a class="btnlike btn-sm" href="https://github.com/JaekunE2/agent-cli-hub/blob/dev_side/hub/app-catalog.json" target="_blank" rel="noopener">공용 카탈로그</a>
+      <span class="ums">사용할 레지스트리의 HTTPS 주소, GitHub 저장소 또는 로컬 폴더를 등록하세요.</span>
       </div><p class="ums" data-store-status role="status"></p>
       <p class="ums" data-store-last></p>
       <details open><summary>등록한 소스</summary><div data-store-sources></div></details>
@@ -1468,7 +1533,11 @@
     $('#btnAppList')?.addEventListener('click', () => select({ kind: 'apps' }));
 
 
-    try { await fetchApps(); }
+    let app, list;
+    try {
+      if (appId) app = await fetchApp(appId);
+      else list = await fetchApps();
+    }
     catch (error) {
       if (isCurrent()) {
         body.innerHTML = '<div class="h-empty-card"><p role="alert"></p><button type="button">다시 불러오기</button></div>';
@@ -1479,9 +1548,8 @@
     }
     if (!isCurrent()) return;
 
-    const app = currentApp();
     if (!app) {
-      renderAppCards(appsCache,body);
+      renderAppCards(list,body);
       return;
     }
     if (changingApp && app.status === 'running') {
@@ -1501,16 +1569,19 @@
         if (polling || document.hidden) return;
         polling = true;
         try {
-          try { await fetchApps(); } catch { return; }
+          if (!isCurrent()) return stopPoll();
+          const tabBox = activeTab === 'runs' && $('#appTabContent');
+          if (tabBox) {
+            const data = await loadAppTab(app, tabBox, 'runs');
+            if (!isCurrent() || !tabBox.isConnected) return;
+            if (data?.running) return await renderRunsTab(app, tabBox, data);
+          }
+          let cur;
+          try { cur = await fetchApp(appId); } catch { return; }
           if (!isCurrent()) return;
-          const cur = currentApp();
           const stillRunning = cur?.status === 'running';
           if (!stillRunning) stopPoll();
           showCompletedReport(cur);
-          if (stillRunning && activeTab === 'runs') {
-            const tabBox = $('#appTabContent');
-            if (tabBox) { await renderRunsTab(cur, tabBox); return; }
-          }
           if (!stillRunning) await renderAppBody(cur);
         } finally { polling = false; }
       }, 2500);

@@ -1,5 +1,61 @@
 const tr=(ko,en)=>document.documentElement.lang==='en'?en:ko;
-export function show(host,files,port,mount){
+async function requestPack(tool,files,pages){
+  const manifest=new TextEncoder().encode(JSON.stringify({tool,pages,files:files.map(({name,size})=>({name,size}))}));
+  const length=new DataView(new ArrayBuffer(4));
+  length.setUint32(0,manifest.length,true);
+  const body=new Blob([length,manifest,...files],{type:'application/octet-stream'});
+  const r=await actionFetch('/api/converter-kit?op=organize',{method:'POST',headers:{'x-token':TOKEN,'x-hub-convert':'1'},body,redirect:'error'});
+  const types={zip:'application/zip',pdf:'application/pdf',md:'text/markdown',txt:'text/plain',csv:'text/csv',json:'application/json'};
+  const ext=r.headers.get('x-output-format');
+  if(!r.ok||!Object.hasOwn(types,ext))throw Error(String(r.status));
+  const out=await r.blob();
+  return {blob:out.slice(0,out.size,types[ext]),ext};
+}
+export function organize(host,files,port,tools){
+  host.style.cssText='overflow:auto;width:min(600px,100%);margin:auto;padding:1rem;box-sizing:border-box';
+  host.innerHTML=`<h3>${tr('문서·데이터 정리','Organize files')}</h3>
+    <p class="ums">${tr('허브 PC에서 처리 · 최대 32MB, 텍스트 8MB','Processed on the Hub PC · 32MB, text 8MB')}</p>
+    <div class="row" style="flex-wrap:wrap">
+      <select aria-label="${tr('작업','Action')}" style="max-width:100%"></select>
+      <input placeholder="1,3-5" aria-label="${tr('페이지','Pages')}" style="width:7em">
+      <button class="primary">${tr('실행','Run')}</button>
+      <a class="btnlike" hidden download>${tr('다운로드','Download')}</a>
+    </div><p role="status"></p>`;
+  const [sel,pages,go,link,note]=host.querySelectorAll('select,input,button,a,[role=status]');
+  for(const t of tools)if(files.length<=t.max&&files.every(f=>t.input==='*'||t.input.split(' ').includes(f.name.split('.').pop().toLowerCase())))
+    sel.add(new Option(tr(t.label,t.id),t.id));
+  function clear(){
+    if(link.href)URL.revokeObjectURL(link.href);
+    link.removeAttribute('href');link.hidden=true;
+    port?.postMessage(null);
+    pages.hidden=sel.value!=='pdf-extract';
+    go.disabled=!files.length||!sel.value||(!pages.hidden&&!pages.value.trim());
+    note.textContent=!files.length?tr('위에서 파일을 선택하세요.','Choose files above.'):'';
+  }
+  sel.onchange=pages.oninput=clear;
+  go.onclick=async()=>{
+    clear();
+    if(go.disabled)return;
+    go.disabled=sel.disabled=pages.disabled=true;
+    note.textContent=tr('정리 중…','Processing…');
+    try{
+      const result=await requestPack(sel.value,files,pages.hidden?'':pages.value);
+      if(!host.isConnected)return;
+      link.href=URL.createObjectURL(result.blob);
+      link.download=files[0].name.replace(/\.[^.]+$/,'')+'-'+sel.value+'.'+result.ext;
+      link.hidden=false;
+      port?.postMessage(result);
+      note.textContent=tr('완료','Done');
+    }catch(e){
+      note.textContent=e.message==='413'?tr('허용 크기를 초과했습니다.','File size limit exceeded.'):
+        e.message==='409'?tr('다른 변환이 진행 중입니다.','Another conversion is running.'):
+        tr('파일 형식과 페이지 범위를 확인하세요.','Check the file type and page range.');
+    }finally{go.disabled=sel.disabled=pages.disabled=false}
+  };
+  clear();
+  return clear;
+}
+export function show(host,files,port,mount,tools){
   host.style.cssText='overflow:auto;width:min(600px,100%);margin:auto;padding:1rem;box-sizing:border-box';
   host.innerHTML=`<h3>${tr('파일 형식 변환','Change file format')}</h3>
     <p class="ums">${tr('선택한 파일은 허브 PC에서 처리합니다. 신뢰할 수 있는 파일만 선택하세요. 최대 128MB','Files are processed on the Hub PC. Choose trusted files only, up to 128MB.')}</p>
@@ -62,7 +118,7 @@ export function show(host,files,port,mount){
     clear();
     search.disabled=pick.disabled=to.disabled=go.disabled=true;
     try{
-      const {blob,ext}=await convertAll(host,files,exts,to.value,note,mount);
+      const {blob,ext}=await convertAll(host,files,exts,to.value,note,mount,tools);
       if(!host.isConnected)return;
       link.href=URL.createObjectURL(blob);
       link.download=files.length>1?'converted.zip':files[0].name.replace(/\.[^.]+$/,'')+'-converted.'+ext;
@@ -76,7 +132,7 @@ export function show(host,files,port,mount){
   return clear;
 }
 
-async function convertAll(host,files,exts,to,note,mount){
+async function convertAll(host,files,exts,to,note,mount,tools){
   const results=[];
   let size=0;
   for(const [i,src] of files.entries()){
@@ -91,6 +147,7 @@ async function convertAll(host,files,exts,to,note,mount){
     if((size+=blob.size)>134217728)throw Error('Filee · '+tr('결과 합계 128MB 초과','Results exceed 128MB'));
     results.push(new File([blob],src.name.replace(/\.[^.]+$/,'')+'.'+ext));
   }
+  if(tools&&size<=33554432)return requestPack('zip',results,'');
   const stage=document.createElement('div');
   stage.hidden=true;
   host.append(stage);

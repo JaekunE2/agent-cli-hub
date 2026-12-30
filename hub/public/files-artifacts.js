@@ -811,8 +811,8 @@ async function inferChatArtifacts(text, { chatHost, sid, termId } = {}) {
   return chatResultArtifacts(output, '', items).map(item => item.path);
 }
 
-async function loadChatArtifactItems(sid, termId, signal = AbortSignal.timeout(1800)) {
-  const { items = [] } = await api(`/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}`, {
+async function loadChatArtifactItems(sid, termId, signal = AbortSignal.timeout(1800), fresh = false) {
+  const { items = [] } = await api(`/api/artifacts?session=${encodeURIComponent(sid || '')}${termId ? `&term=${encodeURIComponent(termId)}` : ''}${fresh ? '&details=1&fresh=1' : ''}`, {
     requireOk: true,
     signal,
   });
@@ -840,7 +840,7 @@ function indexChatArtifacts(items) {
   const names = new Map();
   const files = [];
   for (const [path, item] of unique) {
-    const name = normalizeChatFile(item.name);
+    const name = normalizeChatFile(item.name || path.split('/').pop());
     names.set(name, (names.get(name) || 0) + 1);
     files.push({ item, path, name });
   }
@@ -852,15 +852,24 @@ function chatResultEvidence(output, request) {
   const links = [];
   if (output.includes('](')) for (const m of output.matchAll(/\[([^\]\r\n]*)\]\(\s*<?((?:[^()<>\r\n]|\([^()\r\n]*\))+)>?\)/g)) {
     const label = m[1].trim().replace(/^`|`$/g,'');
-    let dest = m[2].replace(/^file:\/\/\//i, '').replace(/[?#].*$/, '');
+    let dest = m[2].trim().replace(/\s+["'][^"']*["']$/, '').replace(/^file:\/\/(?=\/)/i, '').replace(/[?#].*$/, '');
     if (/^[a-z]+:\/\//i.test(dest)) continue;
     try { dest = decodeURIComponent(dest); } catch {}
-    if (pathKey(label) === pathKey(dest) || /^(?:경로|위치|참고|path|location)$/i.test(label)) continue;
+    dest = dest.replace(/^\/(?=[a-z]:[\\/])/i, '');
+    if ((pathKey(label) === pathKey(dest) && /[\\/]/.test(dest)) || /^(?:경로|위치|참고|path|location)$/i.test(label)) continue;
     links.push(dest.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase());
   }
   // A session file can be an input or an old build. Require delivery evidence in this answer.
   const delivery = /(?:산출물|결과물|내보낸|내보냈|다운로드|만들었|만들어\s*두|생성(?:했|된|한|\s*결과|\s*완료)|저장(?:했|된|한|\s*완료)|작성(?:했|된|한|\s*완료)|첨부했|\b(?:deliverable|artifact|exported|download|saved|created|generated|attached)\b)/i;
+  let section = false;
   const lines = String(output).split('\n').filter(line => {
+    const entry = /^\s*(?:[-*+] |\d+[.)] )/.test(line);
+    if (line.trim() && !entry) section = /^\s*[#* ]*(?:생성한 파일|결과 파일|산출물|결과물|다운로드|deliverables?|outputs?)[ *:：]*$/i.test(line);
+    if (entry && section && !/실패|누락|미생성|not (?:created|saved)/i.test(line)) {
+      const file = normalizeChatFile(line.replace(/^\s*(?:[-*+] |\d+[.)] )/, '').trim().replace(/^\x60|\x60$/g, '')).replace(/^\.\//, '');
+      if (/^[^<>[\]:?*]+\/[^/]+\.[a-z0-9]{1,12}$/i.test(file) && !isChatImplementationPath(file)) links.push(file);
+      return true;
+    }
     // Try a filename only at a token boundary, not at every byte of a long log line.
     const prose = line.replace(/`[^`]*`|(?:[a-z]:|file:)\S+|(?<![^\s`])\S+\.\w+\b/gi, ' ');
     return delivery.test(prose) && !/(?:경로만|생성하지|저장하지|실패|not (?:created|saved))/i.test(prose);
@@ -874,9 +883,11 @@ function chatResultEvidence(output, request) {
 
 function mentionsChatFile(text, name, basename = false) {
   if (!name) return false;
-  const index = text.indexOf(name);
-  if (index < 0 || (basename && /[\p{L}\p{N}_.\/\-]/u.test(text[index - 1] || ''))) return false;
-  return !/^(?:[a-z0-9_/\-]|\.[a-z0-9])/i.test(text.slice(index + name.length));
+  for (let i=text.indexOf(name); i>=0; i=text.indexOf(name,i+1)) {
+    if (basename && /[\p{L}\p{N}_.\/\-]/u.test(text[i-1]||'')) continue;
+    if (!/^(?:[a-z0-9_/\-]|\.[a-z0-9])/i.test(text.slice(i+name.length))) return true;
+  }
+  return false;
 }
 
 function matchChatArtifacts(evidence, files) {
@@ -905,7 +916,7 @@ function chatResultArtifacts(output, request, items) {
   return matchChatArtifacts(chatResultEvidence(output, request), indexChatArtifacts(items));
 }
 
-async function showChatArtifactPreviews(rows, sid, termId, scroller, readItems = () => loadChatArtifactItems(sid, termId)) {
+async function showChatArtifactPreviews(rows, sid, termId, scroller, readItems = () => loadChatArtifactItems(sid, termId), retry) {
   if (!rows.length || (!sid && !termId)) return;
   // Restore existing cards before the transcript render finishes calculating its scroll position.
   const scope = `${sid || ''}:${termId || ''}`;
@@ -927,6 +938,14 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller, readItems =
   }
   // Plain source references need neither a file listing nor card layout.
   const items = evidence.size ? await readItems().catch(() => null) : [];
+  const latestRow = rows.find(r=>r.latest && evidence.has(r.bubble) && r.bubble.isConnected && r.bubble._previewRequest===current);
+  if (latestRow && retry) {
+    const hint = evidence.get(latestRow.bubble);
+    const links = hint.links.filter(path=>!chatCodeFile.test(path));
+    const listed = (items || []).map(it=>normalizeChatFile(it.path));
+    if (!items || links.some(path=>!listed.some(file=>file===path || file.endsWith('/'+path))) ||
+        (!links.length && hint.lines.length && !matchChatArtifacts(hint,indexChatArtifacts(items)).length)) retry(latestRow);
+  }
   if (!items || !rows.some(({ bubble }) => bubble?.isConnected && bubble._previewRequest === current)) return;
   const files = indexChatArtifacts(items);
   const changes = [];
@@ -950,13 +969,16 @@ async function showChatArtifactPreviews(rows, sid, termId, scroller, readItems =
     group._chatArtifactState = { scope, output, signature, paths: bubble._chatArtifactPaths };
     for (const item of visible) {
       const url = artUrl(sid, item.path, termId);
-      const autoOpen = latest && group.childElementCount < 2 && ['image', 'text', 'markdown', 'html'].includes(item.kind);
-      const count = autoOpen && item === dataFiles[0] ? rowCount : null;
+      const count = item === dataFiles[0] ? rowCount : null;
       const publish = count !== null && verification && !verification.runs.some(run => run.kind === 'data' && run.path === item.path)
         ? (actual, version) => void saveVerification({ sid, at: verification.at, stamp: verification.stamp, kind: 'data',
           path: item.path, version, criteria: { expected: count }, evidence: { actual } }).catch(error => toast(error.message))
         : null;
-      group.append(createChatArtifactCard(sid, item, url, { termId, autoOpen, count, publish }));
+      const card = createChatArtifactCard(sid, item, url, { termId, count, publish });
+      const old = previous && [...previous.children].find(c => c.dataset.file === item.path);
+      card.dataset.file = item.path;
+      if (old?.open) card.open = true;
+      group.append(card);
     }
     changes.push({ anchor: outcome || bubble, previous, group: visible.length ? group : null });
   }
@@ -1073,7 +1095,7 @@ function artifactDeviceActions(item, sid, termId, url) {
     onClick:()=>openArtifactNative(sid,termId,path)},folder];
 }
 
-function createChatArtifactCard(sid, item, url, { termId = '', autoOpen = false, count = null, publish = null } = {}) {
+function createChatArtifactCard(sid, item, url, { termId = '', count = null, publish = null } = {}) {
   const card = document.createElement('details');
   card.className = 'chat-result-card';
   const image = item.kind === 'image';
@@ -1168,7 +1190,6 @@ function createChatArtifactCard(sid, item, url, { termId = '', autoOpen = false,
       content.textContent = '확대 버튼으로 파일을 열 수 있습니다.';
     }
   });
-  if (autoOpen) card.open = true;
   return card;
 }
 

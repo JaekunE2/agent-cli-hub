@@ -57,8 +57,8 @@
   #view .usage-page .uring-item { display:grid; grid-template-columns:76px minmax(0,1fr); align-items:center; text-align:start; gap:var(--sp-1) var(--sp-3); }
   .usage-page .uring-item .uring-svg-wrap { grid-column:1; grid-row:1/5; width:76px; height:76px; }
   .usage-page .uring-item > :not(.uring-svg-wrap) { grid-column:2; min-width:0; }
-  #view .settings-layout .settings-index { display:flex; overflow-x:auto; flex-wrap:nowrap; gap:var(--sp-1); scroll-padding-inline:var(--sp-2); }
-  #view .settings-layout .settings-index button { flex:none; min-height:40px; padding-inline:var(--sp-3); }
+  #view .settings-layout .settings-index { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:var(--sp-1); }
+  #view .settings-layout .settings-index button { grid-column:span 2; min-width:0; min-height:40px; padding-inline:var(--sp-1); justify-content:center; text-align:center; overflow-wrap:anywhere; }
   #view .settings-layout .settings-caption { display:none; }
   #view .settings-find { min-height:40px; }
   #view .art-tools .art-line { min-width:0; }
@@ -262,7 +262,7 @@
 }
 
 #side .ag-wrap .dot.busy { position:absolute; }
-.side [data-side-actions], .side .side-sub-count { display:none; }
+.side [data-side-actions] { display:none; }
 .side .srow-open > .srow-s { max-inline-size:100%; min-inline-size:0; }
 @media (max-width:760px) {
   #sidebar { width:min(88vw,360px); }
@@ -283,9 +283,7 @@
   }
   #side .side-history .srow-s > * { max-inline-size:100%; white-space:nowrap; }
   #side .side-history .srow-end { gap:0; }
-  #side .srow-end:has([data-side-actions]) > :is([data-term-hibernate],[data-side-group],[data-close-term],[data-hide-record]),
-  #side .srow:has([data-side-actions]) > [data-side-subagents] { display:none; }
-  #side .srow:has([data-side-actions]) .side-sub-count { display:inline-flex; }
+  #side .srow-end:has([data-side-actions]) > :is([data-term-hibernate],[data-side-group],[data-close-term],[data-hide-record]) { display:none; }
   #side .side-history .srow-end :is(.fav,[data-side-actions]) {
     display:inline-flex;
     align-items:center;

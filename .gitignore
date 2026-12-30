@@ -31,6 +31,8 @@ ai-usage/org-emails.json
 ai-usage/*.log
 research/
 projects/
+!/scripts/native-core/src/bin/hub-import/projects/
+!/scripts/native-core/src/bin/hub-server/projects/
 dist/
 hub/.branches.json
 hub/__pycache__/

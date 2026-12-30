@@ -1,0 +1,26 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({dir,log,api,send,list,change,wait})=>{
+  const pending='초안'.repeat(200), final='수정 · '+'마지막 입력'.repeat(120);
+  await api('send',send(pending));
+  const cur=(await list()).items.at(-1);
+  a.equal(cur.text,pending);
+  a.ok(!('_prompt' in cur));
+  await change(cur,'edit',{text:'untrusted',_prompt:'bad'},409);
+  const edit=async(item,text)=>(await change(item,'edit',{text})).items.at(-1);
+  let row=await edit(cur,final);
+  a.equal(row.text,final);
+  const before=log().length;
+  await change(row,'send-now');
+  await wait(()=>log().slice(before).includes('Do not edit the file.'));
+  const packet=log().slice(before);
+  const file=packet.match(/Read the entire UTF-8 file at "([^"]+)"/)?.[1];
+  a.equal(path.dirname(file),path.join(dir,'data','project-prompts'));
+  a.equal(fs.readFileSync(file,'utf8'),final);
+  await api('send',send(pending));
+  row=await edit((await list()).items.at(-1),'REPLACE-SHORT');
+  await change(row,'send-now');
+  await wait(()=>log().includes('REPLACE-SHORT'));
+  a.equal(log().slice(before).split('Read the entire UTF-8 file at "').length,2);
+  console.log('PASS queued prompt edits deliver only the last revision, no stale wrapper or client override');
+};

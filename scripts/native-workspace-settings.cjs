@@ -1,0 +1,40 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({work,sub,dir,call})=>{
+  const reg='trusted-folders';
+  a.deepEqual(await call(reg),{revision:0,items:[]});
+  await call(reg,'POST',{revision:0,path:path.parse(work).root,includeDescendants:true},400);
+  const {item}=await call(reg,'POST',{revision:0,path:work},201);
+  a.equal(item.path,work);
+  await call(reg,'POST',{revision:1,path:work},409);
+  const id=reg+'/'+item.id;
+  const conflict=await call(id,'PATCH',{revision:0,includeDescendants:true},409,{'accept-language':'en'});
+  a.match(conflict.error,/changed/);
+  a.equal((await call(id,'PATCH',{revision:1,includeDescendants:true})).items[0].includeDescendants,true);
+  a.equal((await call(id,'DELETE',{revision:2})).items.length,0);
+  const purged=await call(reg,'POST',{revision:3,path:sub},201);
+  fs.renameSync(sub,sub+'-old');
+  fs.mkdirSync(sub);
+  try{
+    a.equal((await call(reg+'/'+purged.item.id,'PATCH',{revision:4,includeDescendants:true},409)).code,'FOLDER_CHANGED');
+  }finally{fs.rmdirSync(sub);fs.renameSync(sub+'-old',sub)}
+  const rules='workspace/rules',url=rules+'?cwd='+encodeURIComponent(work);
+  const p=path.join(work,'AGENTS.md');
+  const body={path:'AGENTS.md',cwd:work,content:'저장'};
+  await call(rules,'POST',body);
+  a.equal((await call(url)).files[0].content,'저장');
+  fs.writeFileSync(p,'local');
+  a.equal((await call(rules,'POST',body,409)).code,'RULE_CHANGED');
+  a.equal(fs.readFileSync(p,'utf8'),'local');
+  const fresh=(await call(url)).files[0];
+  await call(rules,'POST',{...body,revision:fresh.revision});
+  await call(rules,'POST',{...body,path:'.cursor/rules/guide.mdc'});
+  await call(rules,'POST',{...body,path:'../CLAUDE.md'},400);
+  const outside=path.join(dir,'other.md');
+  fs.writeFileSync(outside,'private');
+  fs.linkSync(outside,path.join(work,'GEMINI.md'));
+  a.equal((await call(url)).files.some(v=>v.path==='GEMINI.md'),false);
+  await call(rules,'POST',{...body,path:'GEMINI.md'},403);
+  a.equal(fs.readFileSync(outside,'utf8'),'private');
+  console.log('PASS folder settings, moved folder, rule file limits, stale writes and hard links');
+};

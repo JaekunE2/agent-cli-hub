@@ -8,29 +8,18 @@ use tauri::Url;
 #[cfg(test)]
 mod tests;
 
+#[cfg(not(hub_packaged))]
+mod source;
+
 pub fn directory() -> Result<PathBuf, String> {
-    let missing = "Could not find hub/server.js. Set CCD_HUB_DIR to the existing hub folder.";
-    let is_hub = |dir: &Path| dir.join("server.js").is_file() && dir.join("ptyhost.js").is_file();
-    if let Some(path) = env::var_os("CCD_HUB_DIR") {
-        let path = PathBuf::from(path);
-        return if path.is_absolute() && is_hub(&path) {
-            Ok(path)
-        } else {
-            Err(missing.into())
-        };
+    #[cfg(not(hub_packaged))]
+    { source::directory() }
+    #[cfg(hub_packaged)]
+    {
+        let mut root = env::current_exe().map_err(|e| e.to_string())?;
+        root.pop();
+        Ok(root.join("hub"))
     }
-    let executable = env::current_exe().ok();
-    let cwd = env::current_dir().ok();
-    executable
-        .as_deref()
-        .and_then(Path::parent)
-        .iter()
-        .copied()
-        .chain(cwd.as_deref())
-        .flat_map(Path::ancestors)
-        .flat_map(|dir| [dir.join("hub"), dir.to_owned()])
-        .find(|dir| is_hub(dir))
-        .ok_or_else(|| missing.into())
 }
 
 pub fn token(dir: &Path, base: &Url) -> Option<String> {
@@ -58,24 +47,35 @@ pub fn token(dir: &Path, base: &Url) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-pub fn start(dir: &Path, port: u16, pty_port: Option<u16>) -> Result<Child, String> {
-    let node = env::var_os("PATH")
-        .iter()
-        .flat_map(env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
-        .find(|path| path.is_file())
-        .ok_or("System Node.js was not found on PATH. Install Node.js and reopen the launcher.")?;
+#[cfg(any(hub_packaged,test))]
+fn native_command(dir: &Path) -> Result<Command, String> {
+    let root = dir.parent().ok_or("Missing installation root")?;
+    let mut command = Command::new(root.join("runtime/hub-server.exe"));
+    command.env("CCD_NATIVE_RELAY","1").env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
+    Ok(command)
+}
+
+pub fn start(dir: &Path, port: u16, pty: Option<(u16,u32)>) -> Result<Child, String> {
+    launch(dir, port, pty, None)
+}
+
+pub(super) fn launch(dir: &Path, port: u16, pty: Option<(u16,u32)>, recovery: Option<&str>) -> Result<Child, String> {
+    if dir.join(".import-pending").try_exists().map_err(|e| e.to_string())? {
+        return Err("데이터 이전이 중단됐습니다. 데이터 가져오기에서 같은 원본 폴더를 다시 선택하세요.".into());
+    }
     let stderr = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join("server-stderr.log"))
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
-    let mut command = Command::new(node);
+    #[cfg(hub_packaged)]
+    let mut command = native_command(dir)?;
+    #[cfg(not(hub_packaged))]
+    let mut command = source::command(dir)?;
     command
-        .arg("--use-system-ca")
-        .arg(dir.join("server.js"))
+        .env_remove("CCD_PTY_PID")
+        .env_remove("CCD_RECOVERY_FROM")
         .current_dir(dir)
         .env("CCD_PORT", port.to_string())
         .env("CCD_DESKTOP_LAUNCHER", "1")
@@ -83,7 +83,9 @@ pub fn start(dir: &Path, port: u16, pty_port: Option<u16>) -> Result<Child, Stri
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr);
-    if let Some(port) = pty_port {
+    if let Some(source) = recovery { command.env("CCD_RECOVERY_FROM", source); }
+    if let Some((port,pid)) = pty {
+        if cfg!(hub_packaged) { command.env("CCD_PTY_PID",pid.to_string()); }
         command.env("CCD_PTY_PORT", port.to_string());
     }
     #[cfg(windows)]
@@ -94,5 +96,5 @@ pub fn start(dir: &Path, port: u16, pty_port: Option<u16>) -> Result<Child, Stri
     }
     command
         .spawn()
-        .map_err(|error| format!("Could not start Node.js ({error})."))
+        .map_err(|error| format!("Could not start Hub server ({error})."))
 }

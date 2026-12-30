@@ -187,7 +187,7 @@ async fn probe_server_status_with_reason() -> (ServerStatus, Option<String>) {
         Err(_) => return (ServerStatus::Offline { port }, Some("invalid_overview_url".into())),
     };
     let mut req = client.get(endpoint);
-    if let Ok(dir) = backend::directory() {
+    if let Some(dir) = crate::linked::active().or_else(|| backend::directory().ok()) {
         if let Some(tok) = backend::token(&dir, &base) {
             req = req.header("x-token", tok);
         }
@@ -196,6 +196,7 @@ async fn probe_server_status_with_reason() -> (ServerStatus, Option<String>) {
         Ok(resp) if resp.status() == StatusCode::OK => match resp.json::<Value>().await {
             Ok(body) => {
                 let st = parse_overview_status(&body, port);
+                if matches!(st, ServerStatus::Online { .. }) { service::recovery::observed(&body); }
                 let reason = matches!(st, ServerStatus::Offline { .. }).then(|| "overview_port_mismatch".to_owned());
                 (st, reason)
             }
@@ -340,6 +341,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         status_item,
     })));
     spawn_status_monitor(app.clone());
+    service::recovery::start(app.clone());
     Ok(())
 }
 

@@ -1,0 +1,31 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict'),path=require('node:path');
+module.exports=async(tab,cwd)=>{
+  await tab.evaluate(()=>{
+    const form=document.createElement('form');
+    form.action='/share'; form.method='POST';form.enctype='multipart/form-data';
+    const text=document.createElement('input');
+    text.name='text';text.value='모바일에서 받은 내용';
+    const input=document.createElement('input');
+    input.name='files';input.type='file';
+    const data=new DataTransfer();
+    data.items.add(new File(['테스트 파일 내용'],'첨부 테스트.txt',{type:'text/plain'}));
+    input.files=data.files;
+    form.append(text,input);document.body.append(form);
+    form.submit();
+  });
+  const view=tab.locator('.mobile-share').first();
+  await view.waitFor({timeout:6500});
+  a.match(await view.innerText(),/모바일에서 받은 내용/);
+  a.match(await view.innerText(),/첨부 테스트\.txt/);
+  const upload=tab.waitForResponse(r=>new URL(r.url()).pathname==='/api/upload',{timeout:6000});
+  await view.locator('[data-sh=upload]').click();
+  const res=await upload;
+  a.equal(res.status(),200);
+  const file=(await res.json()).path;
+  a.match(path.relative(cwd,file).replaceAll('\\','/'),/^uploads\/\d{8}\/\d{6}_첨부 테스트\.txt$/);
+  a.equal(fs.readFileSync(file,'utf8'),'테스트 파일 내용');
+  await tab.waitForFunction(async()=>!!(await sharedItems())?.meta.files[0].saved,null,{timeout:3000});
+  a.deepEqual(await tab.evaluate(()=>state.terms.map(t=>t.id)),[]);
+  console.log('PASS PWA worker share target, file preview, explicit upload and no new session');
+};

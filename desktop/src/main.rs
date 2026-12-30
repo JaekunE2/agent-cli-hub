@@ -7,10 +7,14 @@ mod bridge;
 #[cfg(windows)]
 mod elevation;
 mod hub;
+mod integrity;
+mod linked;
 mod notifications;
 mod overview;
 mod service;
 mod tray;
+#[cfg(all(windows, test))]
+mod window_smoke;
 
 type Server = tauri::async_runtime::Mutex<Option<std::process::Child>>;
 
@@ -39,14 +43,35 @@ pub(crate) fn set_webview_memory_low(wv: &tauri::WebviewWindow, low: bool) {
 async fn connect_hub(
     window: tauri::WebviewWindow,
     server: tauri::State<'_, Server>,
+    mode: Option<String>,
 ) -> Result<(), String> {
+    static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    if FIRST.swap(false, std::sync::atomic::Ordering::Relaxed)
+        && mode.as_deref() == Some("auto")
+        && std::env::args().any(|arg| arg == "--setup")
+    {
+        return Err("설치가 끝났습니다. 기존 데이터를 한 번 가져오거나 사용할 허브를 선택하세요.".into());
+    }
+    if mode.as_deref() == Some("import") {
+        let guard = server.try_lock().map_err(|_| "연결 중입니다.")?;
+        if guard.is_some() || linked::active().is_some() {
+            return Err("새 설치본에서만 가져올 수 있습니다.".into());
+        }
+        linked::transfer::run(window.clone()).await?;
+        linked::resolve(&window, "local").await?;
+        return Ok(());
+    }
     let app = window.app_handle().clone();
     tray::set_status(&app, tray::ServerStatus::Starting { port: hub::port().unwrap_or(7777) });
     let res = {
         let mut server = server
             .try_lock()
             .map_err(|_| "A connection attempt is already running.")?;
-        hub::connect(&mut server, None).await
+        match linked::resolve(&window, mode.as_deref().unwrap_or("auto")).await {
+            Ok(Some(url)) => Ok(url),
+            Ok(None) => hub::connect(&mut server, None).await,
+            Err(e) => Err(e),
+        }
     };
     tray::refresh_status_async(app);
     let url = res?;
@@ -56,6 +81,17 @@ async fn connect_hub(
 }
 
 fn main() {
+    let result = integrity::verify();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-package")) {
+        std::process::exit(if integrity::packaged() && result.is_ok() { 0 } else { 2 });
+    }
+    if let Err(error) = result {
+        #[cfg(windows)]
+        elevation::show_startup_error(&error);
+        #[cfg(not(windows))]
+        eprintln!("{error}");
+        return;
+    }
     #[cfg(windows)]
     if let Err(error) = elevation::wait_for_launcher() {
         elevation::show_startup_error(&error);

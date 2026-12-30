@@ -1,0 +1,21 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict');
+module.exports=async({req,wait,board,work,state})=>{
+  const t=(await board()).tasks[0];
+  a.deepEqual(t.checkResults.map(x=>x.id),[1,2,3,4]);
+  a.ok(t.checkResults.every(x=>x.verdict==='APPROVE'&&x.reason==='verified'&&!x.fingerprint));
+  state.pause=[];
+  a.equal((await req('change',{async:true})).queued,true);
+  await wait(()=>state.pause.length===2);
+  const before=(await board()).tasks[4];
+  a.equal(before.reviewRun.verification.items.length,4);
+  fs.writeFileSync(work+'/review.txt','changed while reviewing');
+  state.pause.forEach(fn=>fn());
+  await wait(async()=>(await board()).tasks[4].reviewStatus==='error');
+  const after=(await board()).tasks[4];
+  a.equal(after.stage,'review');
+  a.equal(after.reviewPaused,true);
+  a.equal(after.checkResults,undefined);
+  a.match(after.reviewNote,/달라졌습니다/);
+  console.log('PASS scoped evidence, visible results and workspace change conflict');
+};

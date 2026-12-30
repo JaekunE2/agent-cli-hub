@@ -48,6 +48,7 @@ pub async fn probe(client: &Client, endpoint: &Url, token: Option<String>, port:
                 return DifferentService;
             }
             if body["services"]["ptyHost"]["ok"].as_bool() == Some(true) {
+                crate::service::recovery::observed(&body);
                 Ready(token)
             } else {
                 Waiting("The PTY host did not become ready. Check hub/ptyhost.log.".into())

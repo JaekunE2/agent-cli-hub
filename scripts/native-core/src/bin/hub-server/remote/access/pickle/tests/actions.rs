@@ -1,0 +1,34 @@
+use super::*;
+pub(super) async fn run(h:&Hub){
+    let key=auth::read().unwrap();
+    let token=Some(key.as_str());
+    let b=json!({"name":"sample.txt","task":"P1","note":"upload"});
+    let f=files::store(h,&b,b"12345",Some("/pickle")).unwrap();
+    assert!(f.get("path").is_none());
+    let expanded=files::expand("@F1 and @F10").unwrap();
+    assert!(expanded.contains("sample.txt")&&expanded.ends_with("@F10"));
+    let v=files::one(&json!({"id":"F1"}),"/pickle").unwrap();
+    assert_eq!(v["data"],"MTIzNDU=");
+    let r=files::send("F1","bytes=1-2").unwrap();
+    assert_eq!(r.status(),Code::PARTIAL_CONTENT);
+    assert_eq!(&axum::body::to_bytes(r.into_body(),10).await.unwrap()[..],b"23");
+    assert_eq!(files::send("F1","bytes=8-").unwrap().status(),Code::RANGE_NOT_SATISFIABLE);
+    assert!(files::store(h,&json!({"name":"../file"}),b"unsafe",None).is_err());
+    assert!(files::store(h,&b,h.auth.token.as_bytes(),None).is_err());
+    let settings=file("override.json").unwrap();
+    settings.save(&json!({"sessions":"ask"})).unwrap();
+    let v=value(request(h,"sessions/new",Some(json!({"prompt":"sample","task":"P1"})),token).await).await;
+    assert_eq!(v["status"],"pending");
+    let action=json!({"id":v["id"],"ok":false});
+    assert_eq!(share::admin(h,"sessions/decide",&action).unwrap()["request"]["status"],"denied");
+    assert!(share::admin(h,"sessions/decide",&action).is_err());
+    let input=json!({"remaining":["sample only"],"task":"P1"});
+    let handoff=value(request(h,"handoff",Some(input),token).await).await;
+    assert_eq!(handoff["handoff"]["status"],"approval");
+    let b=json!({"id":handoff["handoff"]["id"],"ok":true});
+    assert!(share::handoff::run(h,"approve",&b,false).is_err());
+    let cancelled=share::handoff::run(h,"cancel",&b,false).unwrap();
+    assert_eq!(cancelled["handoff"]["status"],"cancelled");
+    assert!(share::handoff::run(h,"approve",&b,true).is_err());
+    share::approval::verify(h);
+}

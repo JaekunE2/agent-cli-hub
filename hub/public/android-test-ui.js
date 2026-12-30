@@ -546,7 +546,7 @@ function linkHudStudio(panel,pcView){
 function bindHudLink(button,note,url){
   const site=new URL(url);
   const root=site.pathname.replace(/\/$/,'');
-  if(site.origin!=='https://web--chbook--2h22nb99gs2g.code.run'||!/^\/h\/[a-z0-9-]{4,40}$/i.test(root))return;
+  if(site.protocol!=='https:'||!/^\/h\/[a-z0-9-]{4,40}$/i.test(root))return;
   if(location.origin!==site.origin||hubRelayPrefix!==root){
     note.textContent='기존 앱 연결은 전체 권한으로 등록해 둔 모바일 릴레이 화면에서 열어 주세요. 이 화면에서는 기기를 새로 등록할 필요가 없습니다.';
     return;
@@ -596,7 +596,7 @@ function bindHudLink(button,note,url){
 function offerHudLink(){
   const install=location.hash==='#signal-hud-install';
   if((!install&&location.hash!=='#signal-hud-connect')||!hubRelayPrefix||
-     location.origin!=='https://web--chbook--2h22nb99gs2g.code.run')return;
+     location.protocol!=='https:')return;
   history.replaceState(history.state,'',location.pathname+location.search);
   showHudLinkDialog(install);
 }
@@ -610,7 +610,7 @@ function showHudLinkDialog(install){
     d.innerHTML=`<div class="box"><strong id="hud-connect-title">Signal HUD 연결</strong>
       <p role="status">이미 설치했다면 기존 허브 등록으로 연결하세요. 처음 사용하거나 구버전이면 APK를 먼저 설치하세요.</p>
       <div class="art-line"><button data-connect hidden>Signal HUD 연결</button>
-      <a class="btnlike btn-sm" data-install>0.9.12 APK 받기</a><button class="ghost">닫기</button></div></div>`;
+      <a class="btnlike btn-sm" data-install>Signal HUD APK 받기</a><button class="ghost">닫기</button></div></div>`;
     if(hubRelayPrefix)bindHudLink(d.querySelector('[data-connect]'),d.querySelector('p'),location.origin+hubRelayPrefix);
     else d.querySelector('p').textContent='이미 전체 권한으로 등록한 모바일 릴레이 화면에서 Signal HUD → 휴대폰 → 기존 앱 연결을 선택하세요.';
     bindHudDownload(d.querySelector('[data-install]'));
@@ -628,7 +628,7 @@ function showHudLinkDialog(install){
 // Keep chat links in the authenticated window, including standalone mobile Hub sessions.
 window.addEventListener('click',event=>{
   const a=event.target.closest?.('a[href*="#signal-hud-"]');
-  if(!a||a.origin!=='https://web--chbook--2h22nb99gs2g.code.run'||a.search)return;
+  if(!a||!hubRelayPrefix||a.protocol!=='https:'||a.search)return;
   const root=a.pathname.replace(/\/$/,'');
   if(!/^\/h\/[a-z0-9-]{4,40}$/i.test(root))return;
   const install=a.hash==='#signal-hud-install';

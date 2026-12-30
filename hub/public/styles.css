@@ -107,7 +107,7 @@
   }
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],:root[data-theme="neural"] {
   --bg: #0c0e13; --side-bg: #10131a; --panel: #161922; --panel2: #1f2430; --popover: #1a1f2b;
   --line: rgba(241, 245, 249, 0.085); --line-strong: rgba(241, 245, 249, 0.16);
   --text: #eef1f6; --muted: #9ba5b5; --soft: #8792a4;
@@ -127,6 +127,138 @@
   --shadow-high: 0 28px 64px -8px rgba(0, 0, 0, 0.72);
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
 }
+
+/* Neural uses the dark surface and semantic status tokens. */
+:root[data-theme=neural]{
+  --bg:#090f1b; --side-bg:#0c1423; --panel:#111e30; --panel2:#192b40; --popover:var(--panel);
+  --line:rgba(134,202,255,.15); --line-strong:rgba(105,238,210,.30);
+  --accent:#69eed2; --accent-fill:var(--accent); --on-accent:#06131c;
+  --link:#86caff; --sel:color-mix(in srgb,var(--accent) 14%,transparent);
+  --screen:#070d18; --screen-text:#e5f2ff;
+  --diag-accent:var(--accent); --diag-accent-tint:var(--sel); --diag-link:var(--link);
+  --neural-blue:#699fff; --neural-violet:#c686ff;
+  --neural-band:linear-gradient(105deg,var(--accent),var(--link),var(--neural-violet));
+  & body{isolation:isolate}
+  & .nx-field{
+    position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;opacity:.86;
+    background:radial-gradient(ellipse at 78% 18%,color-mix(in srgb,var(--neural-blue) 14%,transparent),transparent 57%),
+      radial-gradient(ellipse at 18% 92%,color-mix(in srgb,var(--accent) 9%,transparent),transparent 55%)
+  }
+  &:is([data-vfx=subtle],[data-motion=soft]) .nx-field{opacity:.34}
+  & :is(#view,.dock-body,.dock-pane,.chat-shell,.chat-split,.dock-ws){background:transparent}
+  & .chat-scroll{background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--bg) 80%,transparent) 12% 88%,transparent)}
+  & .nx-axon{
+    position:absolute;pointer-events:none;z-index:-1;top:50%;left:72%;transform:translate(-50%,-50%);
+    width:min(56%,560px);height:auto;
+    background:radial-gradient(ellipse at 47% 48%,color-mix(in srgb,var(--link) 21%,transparent),transparent 60%);
+    mask-image:linear-gradient(90deg,transparent,black 34% 90%,transparent)
+  }
+  @media(max-width:760px){
+    & .nx-axon{width:100%;left:56%;top:72%;opacity:.6;mask-image:linear-gradient(transparent,black 52%)}
+  }
+  & .h-hero{
+    position:relative;isolation:isolate;overflow:clip;
+    background:linear-gradient(110deg,color-mix(in srgb,var(--panel) 92%,transparent),color-mix(in srgb,var(--bg) 88%,transparent) 66%,color-mix(in srgb,var(--neural-violet) 12%,var(--panel)));
+    border:1px solid var(--line-strong);border-radius:var(--radius-md);
+    padding:var(--sp-4);gap:var(--sp-3)
+  }
+  & .h-hero-txt{width:min(100%,480px);flex:1 1 274px;max-width:480px;min-width:0}
+  & .h-hero h1{color:var(--muted);font-size:14px;align-self:flex-start}
+  & .neural-controls:not([hidden]){display:flex;flex-wrap:wrap;align-items:stretch;gap:var(--sp-2);min-width:0;width:100%}
+  & :is(#neuralMode,#neuralFlow){flex:1 1 124px;min-width:0;min-height:36px}
+  & #neuralPreviewHost{flex:1 1 180px;min-width:0;display:flex}
+  & #neuralReplay{width:100%;max-width:236px;min-height:40px;padding:0;background:var(--bg);border:1px solid var(--line-strong)}
+  & .neural-type{display:block;width:100%;height:auto;aspect-ratio:5}
+  & .brand-name,& .chat-working-pill{color:var(--accent)}
+  & :is(.chat-reply-in,.sk-compose-demo){position:relative}
+  & .chat-working-pill{
+    position:relative;background:color-mix(in srgb,var(--panel2) 85%,transparent);
+    border:1px solid color-mix(in srgb,var(--accent) 32%,transparent)
+  }
+  & .chat-working-pill::before{
+    content:"";width:7px;height:7px;flex:none;border-radius:50%;
+    background:currentColor;box-shadow:0 0 8px color-mix(in srgb,currentColor 65%,transparent)
+  }
+  & .chat-working-pill[data-nx-state=tool]{color:var(--neural-violet);border-color:color-mix(in srgb,var(--neural-violet) 38%,transparent)}
+  & .chat-working-pill[data-nx-state=streaming]{color:var(--link);border-color:color-mix(in srgb,var(--link) 42%,transparent)}
+  & .chat-working-pill .typing-dots{color:var(--link)}
+  & .chat-working-pill[data-nx-state=tool] .typing-dots{color:var(--neural-violet)}
+  & :is(.ag-ico,.h-stat-ico){
+    box-shadow:0 0 0 1px color-mix(in srgb,var(--link) 28%,transparent),inset 0 0 10px color-mix(in srgb,var(--accent) 10%,transparent)
+  }
+  & .brand-led,& .dot{box-shadow:0 0 8px color-mix(in srgb,currentColor 55%,transparent)}
+  & :is(.full .screen,#termwrap,.mini,.win-term-dialog [data-win-term-screen]){
+    background:var(--screen);border-color:color-mix(in srgb,var(--link) 28%,transparent)
+  }
+  & :is(.full .screen,#termwrap,.win-term-dialog [data-win-term-screen]):focus-within{
+    box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 48%,transparent),0 0 18px color-mix(in srgb,var(--accent) 14%,transparent)
+  }
+  & .pj-edges .pj-edge-path.hi,& .fm-map-edges .fm-edge.hi{stroke:var(--accent)}
+  & .fm-map-edges .fm-edge.hi-in{stroke:var(--link)}
+  & .fm-map-edges .fm-edge.api{stroke:var(--neural-violet)}
+  & .smart-meter i{background:var(--neural-band)}
+  & .nx-fx{position:fixed;z-index:11000;pointer-events:none;user-select:none;overflow:visible}
+  & .nx-scan{
+    position:absolute;inset:auto 0 0;height:2.5px;pointer-events:none;transform-origin:left;
+    background:var(--neural-band);box-shadow:0 0 10px color-mix(in srgb,var(--accent) 55%,transparent);z-index:1
+  }
+  & .nx-streak{
+    position:fixed;pointer-events:none;z-index:80;border-radius:999px;
+    background:linear-gradient(var(--angle),transparent,var(--accent) 62%,var(--neural-violet));
+    box-shadow:0 0 8px color-mix(in srgb,var(--accent) 45%,transparent)
+  }
+  &[data-vfx=vivid] :is(.nx-left,.nx-right){
+    --nx-side:1;
+    &.nx-right{--nx-side:-1}
+    &::before,&::after{
+      content:"";position:absolute;width:2px;top:16%;height:72%;border-radius:inherit;
+      left:calc(8px * var(--nx-side));background:inherit;box-shadow:inherit
+    }
+    &::after{
+      top:35%;height:40%;left:calc(14px * var(--nx-side));
+      background:repeating-linear-gradient(var(--angle),var(--link) 0 4px,transparent 4px 9px)
+    }
+  }
+  &[data-vfx=vivid] .nx-scan{
+    height:4px;
+    box-shadow:0 -3px 14px var(--accent),0 -7px 0 -1px var(--neural-violet)
+  }
+  @media(pointer:coarse){& :is(#neuralMode,#neuralFlow,#neuralReplay){min-height:44px}}
+  @media(prefers-reduced-motion:no-preference) and (forced-colors:none){
+    &[data-motion=standard]:not([data-vfx=off]){
+      & .pj-edges path.pj-edge-path.hi,& .fm-map-edges path.fm-edge.hi,& .fm-map-edges path.fm-edge.hi-in{
+        stroke-dasharray:8 6;animation:neural-signal 1.15s linear infinite;
+        filter:drop-shadow(0 0 4px color-mix(in srgb,var(--accent) 55%,transparent))
+      }
+      & :is(.pj-task.flow-node[data-stage="doing"],.fm-map-node.is-sel){
+        box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent),0 0 14px color-mix(in srgb,var(--accent) 18%,transparent)
+      }
+      & :is(.srow.working,.srow.running) .ag-ico{
+        animation:neural-node-pulse 1.8s ease-in-out infinite
+      }
+      & .chat-working-pill::before{animation:neural-node-pulse 1.6s ease-in-out infinite}
+      & .chat-working-pill[data-nx-state=streaming]::before{animation-duration:.75s}
+    }
+    &[data-motion=standard][data-vfx=vivid]:not([data-nav-effect=plain]){
+      & .chat-working-pill::after{
+        content:"";position:absolute;inset:50% auto auto 50%;width:3px;height:3px;
+        border-radius:50%;pointer-events:none;animation:neural-join .64s ease-out forwards
+      }
+    }
+  }
+}
+@keyframes neural-signal{to{stroke-dashoffset:-28}}
+@keyframes neural-node-pulse{
+  0%,100%{opacity:1;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 36%,transparent),0 0 8px color-mix(in srgb,var(--accent) 26%,transparent)}
+  50%{opacity:.82;box-shadow:0 0 0 3px color-mix(in srgb,var(--link) 22%,transparent),0 0 14px color-mix(in srgb,var(--neural-violet) 32%,transparent)}
+}
+@keyframes neural-join{
+  from{box-shadow:-32px 9px,-26px -8px,-16px 6px,12px -7px,20px 8px,30px -8px}
+  to{box-shadow:-12px 0,-8px 0,-4px 0,4px 0,8px 0,12px 0;opacity:0}
+}
+:root:is([data-vfx=off],:not([data-motion=standard])) :is(.nx-fx,.nx-scan,.nx-streak){display:none}
+@media(prefers-reduced-motion:reduce){:is(.nx-fx,.nx-scan,.nx-streak){display:none}}
+@media(forced-colors:active){:is(.neural-type,.nx-field,.nx-fx,.nx-scan,.nx-streak){display:none!important}}
 
 /* Unified Theme Registry: OLED Black */
 :root[data-theme="black"] {
@@ -2006,7 +2138,16 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .wiki-layout input, .wiki-layout select { width: 100%; min-width: 0; }
 .wiki-layout nav, .wiki-related { display: grid; gap: var(--sp-1); margin-top: var(--sp-3); }
 .wiki-layout [data-page] { justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
-.wiki-layout nav button { padding-inline-start: calc(var(--sp-2) + var(--level) * var(--sp-3)); }
+.wiki-row { display:grid; grid-template-columns: 1.6rem minmax(0,1fr); padding-inline-start: calc(var(--level) * var(--sp-2)); }
+.wiki-row button { padding-inline:var(--sp-1); min-width:0; }
+.wiki-filters,.wiki-toc,.wiki-insert { display:flex; flex-wrap:wrap; gap:var(--sp-1); align-items:center; margin-block:var(--sp-2); }
+.wiki-insert select { flex:1 1 9rem; }
+.wiki-toc { border-inline-start: 2px solid var(--accent); padding-inline-start:var(--sp-2); }
+.wiki-toc:empty { display:none; }
+.wiki-toc button { white-space:normal; overflow-wrap:anywhere; text-align:start; }
+.wiki-layout [aria-pressed=true] { color:var(--accent); background:var(--panel2); }
+.wiki-layout [data-star] { font-size:1.2rem; }
+.wiki-layout button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .wiki-layout nav [aria-current] { background: var(--panel2); color: var(--accent); font-weight: 700; }
 .wiki-page { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; overflow: auto; }
 .wiki-page h2 { margin: 0; overflow-wrap: anywhere; }
@@ -2015,6 +2156,42 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .wiki-page .wiki-link, .wiki-path button { display: inline; padding: 0; min-height: 0; font: inherit; color: var(--accent); text-decoration: underline; }
 .wiki-related { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
 .wiki-layout [hidden] { display: none !important; }
+.mw-grid { display:grid; grid-template-columns:minmax(15rem,32%) minmax(0,1fr); gap:var(--sp-4); height:100%; min-height:0; }
+.mw-grid > div { overflow:auto; overflow-wrap:anywhere; padding:var(--sp-2); }
+.mw-grid :is(input,select) { width:100%; margin-block-end:var(--sp-2); }
+.mw-grid :is(button,pre,p) { white-space:pre-wrap; overflow-wrap:anywhere; text-align:start; max-width:100%; }
+.mw-grid [data-results] button { display:block; width:100%; }
+.mw-grid small { display:block; color:var(--muted); font-weight:400; }
+.mw-grid [aria-current=page] { color:var(--accent); background:var(--panel2); }
+.mw-grid button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.mw-links { display:flex; flex-wrap:wrap; gap:var(--sp-1); margin-block:var(--sp-3); }
+.mw-grid pre { font:inherit; line-height:1.65; }
+.mw-links strong,.mw-links[hidden] { display:none; }
+.mw-links details { width:100%; overflow-wrap:anywhere; }
+.mw-links summary { cursor:pointer; color:var(--accent); padding-block:var(--sp-2); }
+.mw-links input[type=checkbox] { width:auto; }
+.mw-links label,.mw-links small { display:block; margin-block:var(--sp-2); }
+.shared-editor { display:grid; gap:var(--sp-3); grid-template-columns:minmax(0,1fr); }
+.shared-editor :is(input,textarea,select) { width:100%; display:block; margin-top:var(--sp-1); }
+.shared-editor textarea { line-height:1.65; min-height:35vh; resize:vertical; }
+.wiki-common { display:flex; justify-content:flex-end; }
+.wiki-common button { color:var(--accent); }
+.shared-ai { margin-block:var(--sp-3); border-block:1px solid var(--line); padding-block:var(--sp-2); }
+.shared-ai summary { color:var(--accent); cursor:pointer; padding:var(--sp-2); }
+.shared-ai [data-sources] { max-height:20vh; overflow:auto; }
+.shared-ai label,.shared-ai small { display:block; margin-block:var(--sp-2); }
+.shared-ai input[type=checkbox] { width:auto; margin-inline-end:var(--sp-2); }
+.shared-ai [role=status]:empty { display:none; }
+.shared-reading { line-height:1.65; overflow-wrap:anywhere; }
+.shared-reading > div { white-space:pre-wrap; }
+.shared-reading button.ghost { display:inline; padding:0; min-height:0; font:inherit; color:var(--accent); text-decoration:underline; }
+.mw-grid [data-doc] h2 { margin-block-start:0; }
+.mw-grid [data-shared-tools] { margin-block:var(--sp-1); }
+.mw-graph { display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; }
+.mw-graph strong { display:block; padding:var(--sp-2); border-radius:var(--sp-2); background:var(--panel2); color:var(--accent); }
+.mw-graph button:not(:first-child) { position:relative; margin-inline-start:var(--sp-4); max-width:calc(100% - var(--sp-4)); border:1px solid var(--line); }
+.mw-graph button:not(:first-child)::before { content:''; position:absolute; right:100%; bottom:50%; width:var(--sp-2); height:calc(100% + var(--sp-1)); border-left:1px solid var(--accent); border-bottom:1px solid var(--accent); }
+@media(max-width:680px){ .mw-grid { grid-template-columns:1fr; grid-template-rows: minmax(0,34%) minmax(0,1fr); gap:var(--sp-1); } }
 .wiki-heading, .wiki-controls, .wiki-tools, .wiki-record {
   display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap;
 }
@@ -2082,7 +2259,8 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .ssec-act.on { color: var(--accent); background: var(--sel); }
 .srow-end { display: flex; align-items: center; gap: 3px; flex: none; }
 @media (hover:hover) and (pointer:fine) {
-  .srow:not(:hover):not(:focus-within) .srow-end > :is(.side-group-btn, .side-close-term, .side-rename, .record-delete, .fav:not(.on)) { display: none; }
+  .srow:not(:hover):not(:focus-within) .srow-end > :is(.side-group-btn, .side-close-term, .side-rename, .record-delete, .fav:not(.on)) { pointer-events:none; }
+  .side-history .srow-end > .fav { order:1; }
 }
 .srow-meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .srow .fav, .srow .record-delete, .srow .side-rename, .srow .side-group-btn, .srow .side-close-term { opacity: 0; transition: opacity .12s; }
@@ -3308,7 +3486,7 @@ body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none
     & .cal-top .sys-acts button{padding-inline:var(--sp-1)}
   }
 }
-@keyframes ax-open{from{opacity:.65;translate:0 3px}to{opacity:1;translate:0 0}}
+@keyframes ax-open{from{opacity:.65}to{opacity:1}}
 
 /* The code falls behind the workspace, never on top of a reading surface. */
 :root[data-theme=matrix]{
@@ -3342,9 +3520,11 @@ body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none
     display:block;order:1;border-top:1px solid var(--ax-rule)
   }
   & .msg-live .msg-bubble .chat-live-pre{background:var(--ax-panel);color:var(--ax-fg);line-height:1.65}
-  & .msg-live .msg-bubble [data-answer-stream]{height:auto;min-height:0;max-height:min(38dvh,340px)}
+  /* A terminal redraw can replace a whole paragraph with a single line.
+     Keep both live panes stable so bottom-follow never moves the transcript back and forth. */
+  & .msg-live .msg-bubble [data-answer-stream]{height:min(32svh,260px);min-height:0;max-height:none;flex:none}
   & .msg-live .msg-bubble .chat-live-pre:not([data-answer-stream]){
-    height:auto;min-height:0;max-height:min(30dvh,215px);background:var(--screen);font-size:13px
+    height:min(24svh,180px);min-height:0;max-height:none;flex:none;background:var(--screen);font-size:13px
   }
   & body:has(.chat-shell .msg-live .chat-working-pill) #termLiveBadge.idle{visibility:hidden}
   & .chat-working-pill{border:none;background:var(--ax-bg);font-size:12px;color:var(--ax-accent);padding:2px 0}
@@ -3399,7 +3579,7 @@ body:not(.assistant-ready) #pkFloat,body.unified-assistant #pkFloat{display:none
 }
 
 /* Theme controls keep the same footprint when switching palettes. */
-:is(#hubStyle,#matrixRain)[hidden]{display:none!important}
+:is(#hubStyle,#matrixRain,#neuralMode,#neuralFlow)[hidden]{display:none!important}
 .ssec-hd button.ssec-title{justify-content:flex-start;padding:0;border:0;background:none}
 :root[data-theme=matrix]{
   & .ssec-hd.is-current{background:var(--ax-sel);box-shadow:inset 3px 0 var(--ax-accent)}

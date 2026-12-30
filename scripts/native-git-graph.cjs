@@ -1,0 +1,22 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({req,scope,file,head,first})=>{
+  const p={...scope,scope:'local',rows:'new'};
+  const h=await req('history',p);
+  a(h.ok&&h.commits.length===2);
+  a(h.commits[0].current&&h.commits[0].hash===head);
+  a.deepEqual(h.commits[0].parents,[first]);
+  const branch=h.branches.find(r=>!r.remote);
+  a.equal(branch.hash,head);
+  a.equal((await req('history',{...p,ref:branch.id,skip:1,after:head})).commits[0].hash,first);
+  a.deepEqual((await req('history',{...p,rows:h.rowRevision})).commits,[0,1]);
+  await req('history',{...p,ref:'refs/heads/gone'},409);
+  await req('history',{...p,skip:1,after:first},409);
+  const result=await req('commit-files',{...scope,hash:head});
+  a.equal(result.parent,first);
+  a.deepEqual(result.files,[{status:'M',path:'other',added:1,removed:1}]);
+  const patch=await req('commit-files',{...scope,hash:first,file});
+  a.match(patch.patch,/\+old/);
+  await req('commit-files',{...scope,hash:head,file},400);
+  console.log('PASS Git graph, branch, cursor, commit file list and patch');
+};

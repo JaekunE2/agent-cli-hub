@@ -436,15 +436,17 @@
       <p class="pj-error" role="alert"></p><div class="dlg-foot">
       <button type="button" data-close>취소</button><button class="primary" type="submit">${esc(apply)}</button></div></form>`;
     const btn=$('button.primary',d);
-    $('[data-close]',d).onclick=()=>{if(!btn.disabled)d.close();};
-    d.oncancel=e=>{if(btn.disabled)e.preventDefault();};
+    const busy=()=>btn.getAttribute('aria-busy')==='true';
+    $('[data-close]',d).onclick=()=>{if(!busy())d.close();};
+    d.oncancel=e=>{if(busy())e.preventDefault();};
     d.onclose=()=>d.remove();
     $('form',d).onsubmit=async e=>{
       e.preventDefault();
       if(btn.disabled)return;
-      btn.disabled=true;
+      btn.disabled=true;btn.setAttribute('aria-busy','true');btn.textContent='처리 중…';
       try{await action();d.close();}
-      catch(err){$('.pj-error',d).textContent=err.message;btn.disabled=false;}
+      catch(err){$('.pj-error',d).textContent=err.message;btn.disabled=false;btn.textContent=apply;}
+      finally{btn.removeAttribute('aria-busy');}
     };
     document.body.append(d);
     d.showModal();
@@ -465,8 +467,10 @@
     });
   }
   function reviewApply(targets=clis,onlySkills){
-    const st=vaultState;
-    const selected=onlySkills?st.skills.filter(s=>onlySkills.includes(s.name)):st.skills;
+    if(!targets.length||!targets.every(cli=>clis.includes(cli)))return toast('적용할 CLI를 다시 선택하세요.');
+    const st=vaultState, native=!onlySkills&&st.harnessPreview===true;
+    const request={clis:targets,...(onlySkills&&{onlySkills}),partial:true};
+    const list=st.skills||[],selected=onlySkills?list.filter(s=>onlySkills.includes(s.name)):list;
     const layout=targets.map(cli=>{
       const rows=selected.map(sk=>{
         const actions=sk.slots?.[cli]?.map(x=>skillAction(sk,cli,x))||['경로 확인 필요'];
@@ -474,18 +478,60 @@
         return `<li><b>${esc(sk.name)} · ${actionsText}</b><div>${esc(sk.path||'')}</div></li>`;
       });
       if(!onlySkills){
-        for(const m of st.mcps)rows.push(`<li>MCP · ${esc(m.name)} · ${hasTarget(m,cli)?'설정 적용':m.slots?.[cli]?.[0]==='empty'?'유지':'설정 해제'}</li>`);
-        rows.push(`<li>기본 지침 · ${st.sharedHarness?.trim()?'적용':'비어 있음'} · 규칙 ${st.rules.filter(r=>hasTarget(r,cli)).length}</li>`);
+        if(native){
+          rows.push('<li data-servers="'+cli+'" hidden></li>');
+          rows.push('<li data-guide="'+cli+'"></li>');
+        }else{
+          for(const m of st.mcps||[])rows.push(`<li>MCP · ${esc(m.name)} · ${hasTarget(m,cli)?'설정 적용':m.slots?.[cli]?.[0]==='empty'?'유지':'설정 해제'}</li>`);
+          rows.push(`<li>기본 지침 · ${st.sharedHarness?.trim()?'적용':'비어 있음'} · 규칙 ${(st.rules||[]).filter(r=>hasTarget(r,cli)).length}</li>`);
+        }
       }
       return `<section><strong>${CLI_LABELS[cli]}</strong><p>${esc(st.clis?.[cli]?.skillDirs?.join(' · ')||'')}</p><ul class="v-preview">${rows.join('')}</ul></section>`;
     }).join('');
-    reviewAction('CLI에 적용',layout,'적용',async()=>{
-      const r=await api('/api/vault/sync',{method:'POST',requireOk:true,body:{clis:targets,onlySkills,partial:true}});
+    const intro=native?'<p role="status" data-state>개인 지침과 변경 범위를 확인하고 있습니다.</p>'+
+      '<label class="v-choice" hidden data-option><input type="checkbox" checked>이후 허브에서 지침을 저장할 때도 자동으로 반영</label>'+
+      '<label class="v-choice" hidden data-mcp-option><input type="checkbox">아래 MCP 변경도 적용 · 다음 CLI 시작 시 서버가 실행되거나 연결될 수 있습니다.</label>':'';
+    let proof,serverProof;
+    const d=reviewAction('CLI에 적용',intro+layout,'적용',async()=>{
+      if(st!==vaultState)throw Error('공통 자원이 변경됐습니다. 닫고 다시 확인하세요.');
+      const body=native?{...request,confirmed:true,proof,
+        ...(serverProof&&$('[data-mcp-option] input',d).checked&&{serverProof}),autoUpdate:$('[data-option]:not([hidden]) input',d)?.checked===true}:request;
+      const r=await api('/api/vault/sync',{method:'POST',requireOk:true,body});
       if(!r.state)throw Error('적용할 대상을 확인하세요.');
       vaultState=r.state;
       paintVault();
       savedFeedback('CLI에 적용했습니다.');
     });
+    if(!native)return;
+    const apply=$('button.primary',d),status=$('[data-state]',d);
+    apply.disabled=true;
+    const labels={create:'새 지침 파일 생성',append:'공통 구역 추가',replace:'공통 구역 갱신',
+      remove:'공통 구역 제거',mirror:'공통 규칙 갱신',keep:'변경 없음'};
+    api('/api/vault/sync/preview',{method:'POST',requireOk:true,body:{...request,preview:true}}).then(({preview:p})=>{
+      if(!d.open)return;
+      if(!p?.proof)throw Error('변경 정보를 받지 못했습니다.');
+      for(const cli of targets){
+        const row=p.profiles?.[cli];
+        if(!row||!Object.hasOwn(labels,row.action))throw Error('CLI 변경을 확인할 수 없습니다.');
+        const box=$('[data-servers="'+cli+'"]',d);
+        const ops={add:'추가',replace:'설정 갱신',remove:'허브 설정 해제',conflict:'개인 설정 유지',
+          check:'연결 검사 필요 · 적용 제외',blocked:'개인 설정 확인 필요 · 적용 제외'};
+        for(const server of row.servers||[]){
+          const note=document.createElement('div');
+          note.textContent=server.name+' · '+(server.transport==='stdio'?'로컬 실행 · ':server.transport==='http'?'HTTP 연결 · ':'')+(ops[server.action]||'확인 필요');
+          box.append(note);box.hidden=false;
+        }
+        const info=row.backups?' · 원본 '+row.backups+'개 백업':'';
+        $('[data-guide="'+cli+'"]',d).textContent='기본 지침 · '+labels[row.action]+info;
+      }
+      status.textContent='개인 지침은 유지합니다. 기존 파일이 달라지면 다시 확인합니다.';
+      $('[data-option]',d).hidden=p.auto!==true;
+      serverProof=p.serverProof;
+      $('[data-mcp-option]',d).hidden=!serverProof;
+      proof=p.proof;
+      apply.disabled=false;
+    }).catch(err=>{if(d.open){status.textContent='';$('.pj-error',d).textContent=err.message;}});
+
   }
   let savingTargets=false;
   async function saveItemTargets(kind,id,enabled,targets){
@@ -569,7 +615,7 @@
             <div class="v-row-main">
               <div class="row" style="gap:6px;flex-wrap:wrap">
                 <label class="v-en"><input type="checkbox" data-dc-chk="mcp" value="${esc(m.name)}" ${!m.inVault ? 'checked' : ''}><b>${esc(m.name)}</b></label>
-                <span class="badge">${esc(m.transport.toUpperCase())}</span>
+                <span class="badge">${esc(String(m.transport || (m.command ? 'stdio' : m.url ? 'http' : '미지정')).toUpperCase())}</span>
                 ${stBadge}
                 ${m.cliOnly ? '<span class="badge">CLI 전용</span>' : ''}
               </div>
@@ -816,7 +862,7 @@
         <div class="v-row-main">
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <b>${esc(m.name)}</b>
-            <span class="badge">${esc(m.transport.toUpperCase())}</span>
+            <span class="badge">${esc(String(m.transport || (m.command ? 'stdio' : m.url ? 'http' : '미지정')).toUpperCase())}</span>
             ${m.sessionIsolation === 'shared-isolated' ? '<span class="badge ok">세션 격리형</span>' : m.sessionIsolation === 'shared' ? '<span class="badge c">공용 HTTP</span>' : ''}
             ${m.lazy ? '<span class="badge">Lazy</span>' : ''}
             ${m.source ? `<span class="badge">${esc(m.source)}</span>` : ''}
@@ -895,7 +941,7 @@
       <div class="v-diag-card">
         <div class="v-diag-hd">
           <span class="v-diag-title">공통 자원 배포 토폴로지</span>
-          <span class="v-diag-sub">${st.autoLoad !== false ? '실행 시 자동 동기화 활성' : '수동 동기화 모드'}</span>
+          <span class="v-diag-sub">${st.autoLoad !== false ? (st.harnessPreview?'승인한 CLI에 저장 시 반영':'실행 시 자동 동기화 활성') : '수동 동기화 모드'}</span>
         </div>
         ${buildVaultTopologySVG(st)}
       </div>
@@ -910,7 +956,7 @@
         <div class="v-cli-mini-grid">${cliMiniCards}</div>
         <label class="v-en" style="font-size:12px;color:var(--muted)">
           <input type="checkbox" id="vAutoLoadChk" ${st.autoLoad !== false ? 'checked' : ''}>
-          <span>허브에서 CLI 실행 시 공통 스킬 · MCP · 하네스 자동 로드</span>
+          <span>${st.harnessPreview?'저장할 때 스킬과 승인한 공통 지침 자동 반영':'허브에서 CLI 실행 시 공통 스킬 · MCP · 하네스 자동 로드'}</span>
         </label>
       </div>
     </div></details>
@@ -958,11 +1004,16 @@
     const autoChk = $('#vAutoLoadChk', body);
     if (autoChk) {
       autoChk.onchange = async () => {
-        const r = await api('/api/vault/autoload', { method: 'POST', body: { enabled: !!autoChk.checked } });
-        if (r.error) return toast(r.error, 4000, 'danger');
-        vaultState = r.state;
-        paintVault();
-        toast(autoChk.checked ? 'CLI 실행 시 공통 자원을 자동 로드합니다' : 'CLI 실행 시 자동 로드를 껐습니다');
+        const enabled=autoChk.checked;
+        autoChk.disabled=true;
+        try{
+          const r=await api('/api/vault/autoload',{method:'POST',requireOk:true,body:{enabled}});
+          if(!r.state)throw Error('자동 적용 설정을 저장하지 못했습니다.');
+          vaultState=r.state;
+          paintVault();
+          toast(enabled?(r.state.harnessPreview?'승인한 CLI에 저장 시 자동으로 반영합니다.':'CLI 실행 시 공통 자원을 자동 로드합니다'):'자동 적용을 껐습니다.');
+        }catch(err){autoChk.checked=!enabled;toast(err.message,4000,'danger');}
+        finally{autoChk.disabled=false;}
       };
     }
     const openBtn = $('#vOpenDir', body);
@@ -1042,13 +1093,27 @@
       const test=e.target.closest('[data-v-check]');
       if(test){
         const name=test.dataset.vCheck;
-        if(!await confirmHubMessage(`${name} · 등록한 명령을 실행하거나 HTTP 서버에 연결해 초기 응답을 검사합니다. 진행할까요?`))return;
-        test.disabled=true;test.textContent='검사 중…';
+        if(test.disabled)return;
+        test.disabled=true;
+        const call=(path,fields)=>api('/api/vault/mcp/'+path,{method:'POST',requireOk:true,body:{name,...fields}});
         try{
-          const r=await api('/api/vault/mcp/check',{method:'POST',requireOk:true,body:{name}});
+          let detail=`${name} · 등록한 명령을 실행하거나 HTTP 서버에 연결해 초기 응답을 검사합니다.`;
+          let confirmation={};
+          if(vaultState?.mcpCheckPreview===true){
+            test.textContent='대상 확인 중…';
+            const {preview}=await call('preview',{preview:true});
+            if(!preview?.proof || !preview.label)throw Error();
+            detail=`${name} · ${preview.label}\n이 대상의 초기 응답을 검사합니다.`;
+            confirmation={confirmed:true,proof:preview.proof};
+          }
+          if(!test.isConnected||!await confirmHubMessage(detail+' 진행할까요?')||!test.isConnected)return;
+          test.textContent='검사 중…';
+          const r=await call('check',confirmation);
           const m=findItem('mcp',name);
-          if(m && r.check){m.check=r.check;paintVault();}
-        }catch{test.disabled=false;test.textContent='연결 검사';toast('연결을 검사하지 못했습니다.',4000,'danger');}
+          if(!r.check)throw Error();
+          if(m&&test.isConnected){m.check=r.check;paintVault();}
+        }catch{toast('연결을 검사하지 못했습니다. 등록 정보를 확인하세요.',4000,'danger');}
+        finally{test.disabled=false;test.textContent='연결 검사';}
         return;
       }
       const retry=e.target.closest('[data-v-retry]');

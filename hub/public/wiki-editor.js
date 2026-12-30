@@ -19,6 +19,7 @@ export function wikiEditor(q, changed) {
   const tools=q('.wiki-tools');
   let raw=false, reading=false, rendered;
   function paint() {
+    q('.wiki-insert').hidden=reading||format.value==='html';
     const html=format.value==='html';
     source.hidden=!html || reading;
     source.textContent=raw?'서식 편집':'HTML 원본';
@@ -49,6 +50,22 @@ export function wikiEditor(q, changed) {
     const box=document.createElement('div');
     box.append(safeHTML(html));
     document.execCommand('insertHTML',false,box.innerHTML);
+  };
+  const template=q('[data-template]'),links=q('[data-crosslink]');
+  template.onchange=()=>{
+    const sections=[[],['참석자','논의 내용','결정 사항','담당자와 기한'],['배경','선택지','결정과 이유','후속 작업'],['증상','재현 방법','원인','해결과 검증']][template.selectedIndex];
+    template.selectedIndex=0;
+    if(field.value || !sections.length)return;
+    field.value=sections.map(h=>'## '+h+'\n\n- ').join('\n\n');
+    field.setSelectionRange(sections[0].length+7,sections[0].length+7);
+    focus();changed();
+  };
+  links.onchange=()=>{
+    if(!links.value)return;
+    const text='[['+links.value+']]';
+    links.selectedIndex=0;
+    field.setRangeText(text,field.selectionStart,field.selectionEnd,'end');
+    focus();changed();
   };
   field.oninput=changed;
   function focus(){(rich.hidden?field:rich).focus()}

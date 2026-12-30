@@ -1,0 +1,21 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict');
+module.exports=async({sid,cid,source,file,dir,api,show})=>{
+  const old=fs.readFileSync(source(dir),'utf8'),original=fs.readFileSync(file(dir,cid),'utf8');
+  const save=(id,atIndex,text,options={},status=200)=>api('edit',{id,atIndex,text,mode:'save',...options},status);
+  await save(sid,0,'unsafe',{isolateFiles:true},409);
+  await save(sid,4,'unsafe',{},409);
+  await save(sid,0,'stale',{sourceSize:1},409);
+  a.equal(fs.readFileSync(source(dir),'utf8'),old);
+  await save(sid,0,'updated');
+  const chat=await show(sid);
+  a.equal(chat.messages[0].text,'updated');
+  a.equal(chat.messages.length,3);
+  const content=JSON.parse(fs.readFileSync(source(dir),'utf8').split('\n')[0]).message.content;
+  a.equal(content[1].url,'retain');
+  await save(cid,0,'changed');
+  a.equal((await show(cid)).messages[0].text,'changed');
+  const backups=fs.readdirSync(dir+'/.session-backups').map(name=>fs.readFileSync(dir+'/.session-backups/'+name,'utf8'));
+  a.ok(backups.includes(old)&&backups.includes(original));
+  console.log('PASS closed Claude/Codex source edits with full backups, mixed content, missing paginated base and stale protection');
+};

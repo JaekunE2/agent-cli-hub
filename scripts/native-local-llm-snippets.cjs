@@ -1,0 +1,28 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async({dir,snips,config})=>{
+  const legacy=dir+'/data/slash-snippets.json';
+  const file=dir+'/'+config.vaultDir+'/slash-snippets.json';
+  const raw=[{name:'Demo',prompt:'original',metadata:'keep'}];
+  fs.writeFileSync(legacy,JSON.stringify(raw));
+  a.deepEqual((await snips()).snippets,raw);
+  await snips({name:'invalid name',prompt:'ok'},400);
+  await snips({name:'demo',prompt:'  '},400);
+  const body={name:'//DEMO',prompt:' hello ',title:'t'.repeat(81)};
+  const result=await snips(body);
+  a.equal(result.snippets.length,1);
+  const [s]=result.snippets;
+  a.equal(s.name,'DEMO');a.equal(s.prompt,'hello');a.equal(s.metadata,'keep');
+  a.equal(s.title.length,80);a.ok(s.updatedAt>0);
+  a.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),result.snippets);
+  a.deepEqual(JSON.parse(fs.readFileSync(legacy,'utf8')),raw);
+  await Promise.all(['작업','메모'].map(name=>snips({name,prompt:'x'.repeat(8001)})));
+  const after=await snips({action:'delete',name:'demo'});
+  a.equal(after.snippets.length,2);a.ok(after.snippets.every(v=>v.prompt.length===8000));
+  fs.writeFileSync(file,'{broken');
+  await snips(body,503);a.equal(fs.readFileSync(file,'utf8'),'{broken');
+  delete config.vaultDir;
+  fs.writeFileSync(dir+'/config.json',JSON.stringify(config));
+  await snips({name:'test',prompt:'ok'});
+  a.equal(fs.existsSync(dir+'/../vault/slash-snippets.json'),true);
+};

@@ -395,7 +395,6 @@
     let lastPickSig = '';
     let lastRenderedSig = '';
     const previewKey = () => getSessionId?.() && 'preview:' + getSessionId();
-    const savedArtifact = window.ChatFeed?.position(previewKey());
     const lastFileKey = () => previewKey() && 'last-file:' + previewKey();
     const lastFile = window.ChatFeed?.position(lastFileKey());
     if (lastFile) {
@@ -557,7 +556,6 @@
       const next = !!show;
       if (isPaneVisible === next) { syncBarSideButtons(); return; }
       isPaneVisible = next;
-      if (!next) window.ChatFeed?.remember(previewKey(), null);
       if (!next) {
         lastLoadedSid = '';
         stopPaneAreaReview();
@@ -665,7 +663,6 @@
       panelsEl?.querySelectorAll('[data-pv-panel]').forEach((b) => tab(b, b.dataset.pvPanel === paneKind));
       syncBarSideButtons();
       const inPreview = paneKind === 'preview';
-      if (!inPreview) window.ChatFeed?.remember(previewKey(), null);
       pickEl.hidden = !inPreview;
       if (!inPreview) {
         stopPaneAreaReview();
@@ -683,7 +680,6 @@
       if (isPaneVisible && !lastLoadedSid && getSessionId?.()) void refresh();
       const list = allItems();
       const cur = findItem(selectedId);
-      if (isPaneVisible) window.ChatFeed?.remember(previewKey(), cur?.source === 'artifact' ? cur.artifact : null);
       askEl.hidden = !(askTarget && cur?.source === 'artifact');
       if (barMenuEl) barMenuEl.hidden = !(cur?.source === 'artifact' && window.ACH_ARTIFACT_MENU);
       if (cur && cur.id !== selectedId) selectedId = cur.id;
@@ -989,7 +985,6 @@
       if (isPaneVisible && paneKind === 'preview') syncControlsAndPaint();
     };
 
-    if (savedArtifact) openArtifact(getSessionId(), savedArtifact, viewMode);
     return {
       openCode,
       openArtifact,

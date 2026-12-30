@@ -5,6 +5,8 @@ use std::{path::Path, process::Child};
 use tauri::Url;
 
 mod verify;
+mod conflict;
+pub(crate) mod recovery;
 
 async fn request(builder: reqwest::RequestBuilder, token: &str) -> Result<Value, String> {
     let response = builder
@@ -12,6 +14,10 @@ async fn request(builder: reqwest::RequestBuilder, token: &str) -> Result<Value,
         .send()
         .await
         .map_err(|_| "The local Hub did not respond.")?;
+    if response.status() == reqwest::StatusCode::CONFLICT {
+        let info = response.json::<Value>().await.unwrap_or_default();
+        return Err(conflict::message(&info));
+    }
     if !response.status().is_success() {
         return Err(format!("Hub returned HTTP {}.", response.status().as_u16()));
     }
@@ -30,11 +36,13 @@ async fn identity(client: &Client, base: &Url, token: &str) -> Result<Value, Str
 }
 
 pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<Url>, String> {
+    if crate::linked::active().is_some() {
+        return Err("기존 허브에 연결된 상태입니다. 서버 관리는 기존 허브에서 진행하세요.".into());
+    }
     let dir = backend::directory()?;
     let base = hub::base_url()?;
     let port = base.port_or_known_default().unwrap();
     if restart && verify::is_closed(port).await? {
-        *server = None;
         return hub::connect(server, None).await.map(Some);
     }
     let token = backend::token(&dir, &base).ok_or("Could not read the local Hub token.")?;
@@ -47,12 +55,21 @@ pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<
         .and_then(|p| u16::try_from(p).ok())
         .filter(|p| *p > 0)
         .ok_or("Invalid PTY port.")?;
-    check(&dir.join("ptyhost.js"), pty_port, pty_pid, false, false).await?;
-    // Only backend::start creates this handle, for this launcher's server.js.
+    let host = if crate::integrity::packaged() {
+        dir.parent().ok_or("Missing installation root")?.join("runtime/ptyhost.exe")
+    } else {
+        dir.join("ptyhost.js")
+    };
+    check(&host, pty_port, pty_pid, false, false).await?;
+    let executable = if crate::integrity::packaged() {
+        host.with_file_name("hub-server.exe")
+    } else {
+        dir.join("server.js")
+    };
     let owned = server.as_mut().is_some_and(|child| {
         child.id() == server_pid && matches!(child.try_wait(), Ok(None))
     });
-    check(&dir.join("server.js"), port, server_pid, restart, owned).await?;
+    check(&executable, port, server_pid, restart, owned).await?;
     let result = request(
         client
             .post(base.join("api/desktop/shutdown").unwrap())
@@ -78,7 +95,7 @@ pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<
         verify::wait_closed(pty_port).await?;
         return Ok(None);
     }
-    let page = hub::connect(server, Some(pty_port)).await?;
+    let page = hub::connect(server, Some((pty_port,pty_pid))).await?;
     let new = identity(&client, &base, &token).await?;
     if pid(&new["pid"])? == server_pid || pid(&new["ptyPid"])? != pty_pid {
         return Err("The restarted Hub did not reconnect to the original PTY host.".into());

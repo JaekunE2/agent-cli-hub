@@ -1,0 +1,40 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),a=require('node:assert/strict');
+module.exports=async({dir,read,git,api})=>{
+  const base=path.dirname(dir);
+  a(/^native-ui-[a-z0-9]+$/i.test(path.basename(base)));
+  a.equal(fs.realpathSync.native(base),base);
+  const {body}=await read(false);
+  const add=name=>{
+    const folder=path.join(base,name);
+    a(!fs.existsSync(folder));
+    git('worktree','add','-q','--detach',folder,'HEAD');
+    a.equal(fs.realpathSync.native(folder),folder);
+    return folder;
+  };
+  const clean=add('clean'),dirty=add('dirty'),locked=add('locked');
+  git('worktree','lock',locked);
+  fs.writeFileSync(path.join(dirty,'fixture.txt'),'changed');
+  const list=async()=>{
+    const data=await api(false,'review',{id:body.id,view:'worktrees'});
+    a(!JSON.stringify(data).includes(JSON.stringify(base).slice(1,-1)));
+    return data;
+  };
+  const v=await list();
+  const pick=(name)=>v.worktreeDetails.find(t=>t.name===name).path;
+  a.deepEqual(v.worktreeCounts,{total:4,safe:1,protected:2,referenced:0});
+  const act=(name,status,extra={})=>api(false,'worktree/remove',{...body,treeKey:v.treeKey,path:pick(name),...extra},status);
+  await act('dirty',403);
+  await act('locked',403,{force:true});
+  await act('clean',409,{treeKey:'stale'});
+  fs.writeFileSync(path.join(clean,'keep'),'untracked');
+  await act('clean',409);
+  fs.renameSync(path.join(clean,'keep'),path.join(base,'moved-fixture'));
+  await act('clean',200);
+  a(!fs.existsSync(clean));
+  a(fs.existsSync(dirty)&&fs.existsSync(locked));
+  const next=await list();
+  a.equal(next.worktreeCounts.total,3);
+  a.equal(next.worktreeCounts.safe,0);
+  console.log('PASS live worktree state, opaque paths, lock/dirty, stale checks and safe removal in isolated repository');
+};

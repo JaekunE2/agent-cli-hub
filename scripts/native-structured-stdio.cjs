@@ -1,0 +1,35 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({dir,api})=>{
+  const root=path.join(dir,'vault-stdio'),script=path.join(dir,'private-fixture.cjs');
+  const marker=path.join(dir,'mock-mcp-started');
+  fs.mkdirSync(root);
+  const route=(op,b,status=200,h={})=>api(b,status,{},h,'vault/'+op);
+  const selected=await route('dir',{vaultDir:root});
+  a.equal(selected.state.mcpCheckPreview,true);
+  const name='fixture',preview=(status=200,h={})=>route('mcp/preview',{name,preview:true},status,h);
+  const run=(proof,status=200)=>route('mcp/check',{name,confirmed:true,proof},status);
+  const save=payload=>route('mcp',{name,action:'save',command:process.execPath,
+    args:[script,marker],targets:['local'],enabled:true,sync:false,...payload});
+  fs.copyFileSync(path.join(__dirname,'native-structured-stdio-fake.cjs'),script);
+  await save({env:{NODE_OPTIONS:'blocked'}});
+  await preview(403);
+  await save({args:['-e','throw 42']});
+  await preview(403);
+  await save({env:{MCP_FIXTURE_KEY:'never-displayed'}});
+  await preview(403,{'x-real-ip':'192.0.2.1'});
+  await route('mcp/check',{name,preview:true},400);
+  await route('mcp/preview',{name},400);
+  await route('mcp/check',{name},501);
+  const p=(await preview()).preview;
+  a.ok(p.proof&&p.label);
+  a.doesNotMatch(JSON.stringify(p),/never-displayed|private-fixture|MCP_FIXTURE_KEY/);
+  fs.appendFileSync(script,'\n// new edition\n');
+  await run(p.proof,403);
+  a.ok(!fs.existsSync(marker));
+  const {proof}=(await preview()).preview;
+  a.ok(!fs.existsSync(marker));
+  a.ok((await run(proof)).check.ok);
+  await run(proof,403);
+  a.equal(fs.readFileSync(marker,'utf8'),'initialize\nnotifications/initialized\n');
+};

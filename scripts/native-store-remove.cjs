@@ -1,0 +1,46 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),a=require('node:assert/strict');
+module.exports=async({h,dir,key})=>{
+  const join=p=>path.join(dir,p),write=(p,v)=>fs.writeFileSync(join(p),JSON.stringify(v));
+  const read=p=>fs.existsSync(join(p))?JSON.parse(fs.readFileSync(join(p))):{};
+  const db='data/apps.json',runs='data/app-runs.json',updates='data/app-updates.json';
+  const remove=async(id,status=200,query='')=>{
+    const r=await h.api('apps/'+id+query,{method:'DELETE',headers:{'x-token':key}});
+    const body=await r.json();
+    a.equal(r.status,status,body.error||'remove app');
+    return body;
+  };
+  const manual='remove-manual',src='local:remove-demo';
+  const id='loc-'+require('node:crypto').createHash('sha256').update(src+'/demo').digest('hex').slice(0,20);
+  const folder='data/store-apps/package-remove/files/demo',plugin='local/plugins/remove-test';
+  const data='data/plugins/remove-test',owner=join(plugin+'/.store-app');
+  for(const p of ['manual-test/out',folder+'/plug',plugin,data])fs.mkdirSync(join(p),{recursive:true});
+  write(folder+'/app.json',{id:'demo',hubPlugin:'plug'});
+  write(folder+'/plug/plugin.json',{id:'remove-test'});
+  write('manual-test/out/report.json',{});
+  write('manual-test/out/config.json',{});
+  write(data+'/report.json',{});
+  fs.writeFileSync(owner,'other');
+  const store=read(db);
+  store.apps.push({id:manual,cwd:join('manual-test'),outputs:{dataDir:'out'}},
+    {id,cwd:join(folder),hubPlugin:'plug',storeSource:{key:src,manifestId:'demo'}});
+  write(db,store);
+  write(runs,{...read(runs),[manual]:[{status:'running'}]});
+  const ledger=read(updates);
+  write(updates,{...ledger,apps:{...ledger.apps,[manual]:{}}});
+  await remove(manual,409,'?force=1');
+  write(runs,{...read(runs),[manual]:[]});
+  a.deepEqual((await remove(manual,200,'?purgeOutputs=1')).removedFiles,['report.json']);
+  a.ok(fs.existsSync(join('manual-test/out/config.json')));
+  a.ok(!read(runs)[manual]&&!read(updates).apps[manual]);
+  await remove(manual,404);
+  await remove(id,409,'?force=1&purgeData=1');
+  a.ok(fs.existsSync(join(data+'/report.json')));
+  fs.writeFileSync(owner,id);
+  fs.writeFileSync(join(folder+'/uninstall.ps1'),'# inert fixture');
+  await remove(id,409);
+  const gone=await remove(id,200,'?force=1&purgeData=1');
+  a.ok(gone.archivedPackage&&gone.restartRequired&&gone.purgedData&&!gone.removedPackage);
+  a.equal(gone.archivedPlugin,'remove-test');
+  for(const p of [folder,plugin,data])a.ok(!fs.existsSync(join(p)));
+};

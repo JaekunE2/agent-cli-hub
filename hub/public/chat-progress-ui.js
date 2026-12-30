@@ -55,6 +55,7 @@ window.ChatProgress = (() => {
     // The filter replaces its rows. Release the previous hover subscription.
     preview?.stop();
     preview=null;
+    if(current?.linked)return;
     if(!active && current?.shell.isConnected) active=open(current.shell,current.target);
     else active?.place();
   }
@@ -62,6 +63,7 @@ window.ChatProgress = (() => {
     const {shell,target}=current||{};
     if (!shell?.isConnected || !target.termId || String(target.termId)!==String(term.id) || term.restoring) return;
     if (term.operator || term.projectTask || term.research) return reset();
+    if(!!term.linkedTerm!==!!current.linked)return mount(shell,{termId:target.termId});
     const replaced=term.startedAt && term.startedAt!==target.startedAt;
     if (replaced || (term.sessionId && term.sessionId!==target.sessionId)) {
       mount(shell,{termId:target.termId});
@@ -75,6 +77,7 @@ window.ChatProgress = (() => {
     // A dock pane may reopen with the session captured when the terminal first opened.
     if (target.termId && state.sel?.kind==='term' && String(state.sel.id)===String(target.termId)) {
       const term=state.terms.find(t=>String(t.id)===String(target.termId));
+      if(term?.linkedTerm){current={shell,target,linked:true};return;}
       if (term && !term.restoring && (term.sessionId || (term.startedAt && term.startedAt!==target.startedAt))) {
         target={termId:target.termId,...(term.startedAt && {startedAt:term.startedAt}),...(term.sessionId && {sessionId:term.sessionId})};
       }
@@ -129,7 +132,9 @@ window.ChatProgress = (() => {
     toggle.className='ghost smart-switch';
     toggle.setAttribute('role','switch');
     toggle.setAttribute('aria-label','SMART · AI 작업 진행률');
-    toggle.title='AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
+    const readOnly=!!window.HUB_RELAY_READONLY;
+    toggle.disabled=readOnly;
+    toggle.title=readOnly?'읽기 전용 기기에서는 SMART 설정을 변경할 수 없습니다.':'AI가 현재 요청의 예상 진행률과 작업 내용을 보고합니다. 활성화하면 추가 토큰이 사용됩니다.';
     toggle.setAttribute('aria-description',toggle.title);
     toggle.innerHTML='SMART <i aria-hidden="true"></i>';
     const top = $('#bar .session-views') || $('#bar');
@@ -159,7 +164,7 @@ window.ChatProgress = (() => {
       if(toggle.getAttribute('aria-checked')!==String(data.enabled)) {
         toggle.setAttribute('aria-checked',String(data.enabled));
         window.hubSakuga?.toggle(toggle);
-        toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
+        if (!readOnly) toggle.title=data.enabled?'SMART 끄기':'SMART 켜기';
       }
       // A hidden SMART panel cannot shift the transcript. Keep the sidebar hint current.
       if (!data.enabled && host.hidden) {
@@ -259,6 +264,7 @@ window.ChatProgress = (() => {
             before?.tools===after?.tools && before?.activityAt===after?.activityAt &&
             before?.continuing===after?.continuing && before?.reason===after?.reason &&
             before?.iteration===after?.iteration && before?.toolCountsVersion===after?.toolCountsVersion &&
+            before?.roundTimes?.join(',')===after?.roundTimes?.join(',') &&
             before?.pageActivity?.partialTools===after?.pageActivity?.partialTools &&
             before?.pageActivity?.tools===after?.pageActivity?.tools &&
             before?.pageActivity?.activityAt===after?.pageActivity?.activityAt &&
@@ -323,6 +329,7 @@ window.ChatProgress = (() => {
       } finally { toggle.disabled=false; paint(); }
     }
     toggle.onclick=async()=>{
+      if (readOnly) return;
       const enabled=!data.enabled;
 
       if (target.draft) { data.enabled=enabled; paint(); return; }

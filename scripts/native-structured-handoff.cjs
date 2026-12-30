@@ -1,0 +1,42 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({api,get,dir,state,create,wait})=>{
+  const sid=require('node:crypto').randomUUID(),group='demo';
+  const groups=path.join(dir,'session-groups.json');
+  const assigned=()=>JSON.parse(fs.readFileSync(groups,'utf8')).assignments;
+  const before=state.calls.length;
+  fs.writeFileSync(groups,JSON.stringify({version:1,groups:[{id:group,name:'자료'},{id:'group1',name:'별도 그룹'}],
+    assignments:{['sid:'+sid]:group,'term:2424':'group1'}}));
+  const folder=path.join(dir,'.claude','projects','another');
+  fs.mkdirSync(folder,{recursive:true});
+  const file=path.join(folder,sid+'.jsonl');
+  const notes=Array.from({length:30},(_,i)=>JSON.stringify({
+    type:i%2?'assistant':'user',cwd:create.cwd,message:{content:'record '+i}})).join('\n')+'\n';
+  fs.writeFileSync(file,notes);
+  await api(null,200,{n:8,fresh:'1'},{},'recent');
+  const hand=(b,status=200,headers={})=>api(b,status,{},headers,'chat/handoff');
+  const input={target:'api',sessionId:sid,serverId:create.serverId,model:create.account};
+  await hand(input,403,{'x-real-ip':'192.0.2.1'});
+  await hand({...input,model:'missing'},400);
+  const {id}=await hand(input,201);
+  const chat=await get(id);
+  a.equal(chat.messages.length,24);
+  a.equal(chat.messages[0].text,'record 6');
+  a.equal(chat.messages.at(-1).text,'record 29');
+  a.equal(chat.cwd,create.cwd);
+  a.equal(chat.group,group);
+  a.equal(assigned()['sid:'+id],group);
+  const other=await api({...create,group:'group1'},201);
+  a.equal(assigned()['sid:'+other.id],'group1');
+  a.equal(assigned()['term:2424'],'group1');
+  await hand({target:'cli',agent:'cmd',sessionId:id},400);
+  await hand({target:'cli',agent:'codex',sessionId:other.id},400);
+  fs.writeFileSync(path.join(dir,'data','projects.json'),JSON.stringify({hidden:[sid]}));
+  await hand(input,404);
+  a.equal(state.calls.length,before);
+  await require('./native-structured-direct-local.cjs')({api,create,state,id,dir});
+  await require('./native-structured-cross-review.cjs').check({api,dir,state,create});
+  await require('./native-structured-switch.cjs')({api,get,wait,state,create});
+  await require('./native-structured-after.cjs')({api,state,id});
+  a.equal(fs.readFileSync(file,'utf8'),notes);
+};

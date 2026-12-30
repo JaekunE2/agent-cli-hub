@@ -8,7 +8,7 @@
     catch { return ''; }
   }
 
-  async function openCHBookRelayDrawer() {
+  async function openCHBookRelayDrawer({boardUrl=''}={}) {
     const life = new AbortController();
     const local = !window.HUB_RELAY && !window.HUB_RELAY_BASE && !location.pathname.startsWith('/h/')
       && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
@@ -32,8 +32,10 @@
           </div>
           <details data-rl-manage>
             <summary class="ums" style="cursor:pointer">릴레이 서버 주소 설정</summary>
+            <button type="button" class="btn-sm" data-rl-board hidden>저장된 CHBook 주소 불러오기</button>
+            <p class="ums">신뢰하는 서버만 연결하세요. 주소 변경 시 새 인증값을 발급하며 기기를 다시 등록해야 합니다.</p>
             <div class="row" style="gap:6px;margin-top:6px">
-              <input type="url" class="btn-sm" data-rl-server aria-label="릴레이 서버 주소 설정" style="flex:1;min-width:0" placeholder="https://web--chbook--2h22nb99gs2g.code.run">
+              <input type="url" class="btn-sm" data-rl-server aria-label="릴레이 서버 주소 설정" style="flex:1;min-width:0" placeholder="https://relay.example.org">
               <button type="button" class="btn-sm" data-rl-save-url disabled>적용</button>
             </div>
           </details>
@@ -88,6 +90,13 @@
     const copyText = (txt, msg) => window.writeHubClipboard(txt).then(() => toast(msg)).catch(() => toast('복사 실패'));
 
     const refreshBtn = $('[data-rl-refresh]', root);
+    const useBoard=$('[data-rl-board]',root);
+    useBoard.hidden=!boardUrl;
+    useBoard.onclick=()=>{
+      serverInp.value=boardUrl;
+      serverInp.dataset.edited='1';
+      serverInp.focus();
+    };
     serverInp.oninput = () => { serverInp.dataset.edited = '1'; };
     const unavailable = () => {
       devTitle.textContent = '등록된 외부 기기';
@@ -115,7 +124,11 @@
       toggleBtn.className = `btn-sm ${st.enabled ? 'ghost danger' : 'primary'}`;
       urlEl.textContent = st.fixedUrl || '-';
       urlEl.title = st.fixedUrl || '';
-      if (document.activeElement !== serverInp && !serverInp.dataset.edited) serverInp.value = st.relayUrl || '';
+      if(!st.relayUrl && !serverInp.dataset.edited){
+        serverInp.closest('details').open=true;
+        if(boardUrl && canManage)serverInp.value=boardUrl;
+      }
+      if (document.activeElement !== serverInp && !serverInp.dataset.edited) serverInp.value = st.relayUrl || (canManage?boardUrl:'');
       if (st.enabled && (!st.connected || unknown)) retry();
       if (st.lastError) {
         errEl.hidden = false;
@@ -130,7 +143,7 @@
         return unavailable();
       }
       devTitle.textContent = `등록된 외부 기기 (${devs.length} / ${maxDev})`;
-      pairBtn.disabled = devs.length >= maxDev;
+      pairBtn.disabled = !st.enabled || devs.length >= maxDev;
       pairBtn.title = devs.length >= maxDev ? `최대 ${maxDev}대 제한에 도달했습니다. 기존 기기의 등록을 해제하세요.` : '';
       devList.innerHTML = devs.length ? devs.map((dev) => `<div class="row" style="justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line);flex-wrap:wrap">
         <div style="min-width:0;flex:1">
@@ -185,6 +198,14 @@
         clearTimeout(retryStatus);
       }
       try {
+        if(changing && curStatus.relayUrl && (btn.hasAttribute('data-rl-save-url')||!curStatus.enabled)){
+          const target=serverInp.value.trim().replace(/\/+$/,'');
+          if(target!==curStatus.relayUrl && !await confirmHubAction({
+            title:'릴레이 서버 변경',target:target||'주소 삭제',
+            detail:'기존 앱 연결이 끊기며 새 서버에서 기기를 다시 등록해야 합니다.',action:'변경'
+          }))return;
+          if(life.signal.aborted||serverInp.value.trim().replace(/\/+$/,'')!==target)return;
+        }
         if (btn.hasAttribute('data-rl-copy')) {
           return copyText(curStatus?.fixedUrl || '', '고정 URL을 복사했습니다.');
         }
@@ -194,7 +215,7 @@
         if (btn.hasAttribute('data-rl-toggle')) {
           btn.disabled = true;
           const next = !curStatus?.enabled;
-          const st = await api('/api/relay/toggle', { method: 'POST', requireOk: true, body: { enabled: next } });
+          const st = await api('/api/relay/toggle', { method: 'POST', requireOk: true, body: { enabled: next, ...(next && {relayUrl:serverInp.value.trim()}) } });
           paint(st);
           window.syncRelayFallbackSW?.(st);
           toast(next ? '고정 URL 릴레이를 켰습니다.' : '고정 URL 릴레이를 껐습니다.');

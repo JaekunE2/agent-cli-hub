@@ -1,0 +1,51 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({api,wait,create,get})=>{
+  const make=async(agent,model)=>api({action:'create',agent,account:agent==='codex'?'default':'local',
+    cwd:create.cwd,...model&&{model,effort:'high'}},201);
+  const send=(id,text)=>api({id,text,action:'send',revision:0},202);
+  const ended=v=>['done','failed','stopped'].includes(v.status);
+  for(const agent of ['agy','cursor']){
+    const {id}=await make(agent);
+    await send(id,'acp fixture');
+    const complete=await wait(id,ended);
+    a.equal(complete.status,'done',complete.error);
+    a.equal(complete.messages.at(-1).text,'첫 답확인');
+  }
+  const broken=await make('cursor');
+  await send(broken.id,'acp fixture broken');
+  a.equal((await wait(broken.id,ended)).status,'failed');
+  const cancel=await make('agy');
+  await send(cancel.id,'acp fixture hold');
+  await wait(cancel.id,v=>v.partial==='첫 답');
+  await api({action:'stop',id:cancel.id,revision:1});
+  a.equal((await wait(cancel.id,ended)).status,'stopped');
+  const {id}=await make('codex','demo-ask');
+  await send(id,'Direct fixture');
+  const waiting=await wait(id,v=>v.status==='waiting');
+  a.equal(waiting.prompt.title,'Pick one');
+  a.equal(waiting.prompt.suggestions[0].value,'One');
+  a.doesNotMatch(JSON.stringify(waiting),/hidden|secret/);
+  const answer={action:'answer',id,promptId:waiting.prompt.id,value:'One'};
+  await api(answer,403,{},{'x-real-ip':'192.0.2.1'});
+  await api({...answer,promptId:'old'},409);
+  await api({...answer,value:' '},400);
+  a.equal((await get(id,{after:1,offset:0})).prompt.id,answer.promptId);
+  await api(answer);
+  const final=await wait(id,ended);
+  a.equal(final.messages.at(-1).text,'confirmed',final.error);
+  a.equal(final.prompt,undefined);
+  a.equal(final.revision,2);
+  const quota=await make('codex','demo-quota');
+  await send(quota.id,'Direct fixture');
+  const error=await wait(quota.id,ended);
+  a.equal(error.status,'failed');
+  a.match(error.error,/사용량 한도/);
+  a.equal(error.messages.at(-1).code,'CLI_QUOTA_EXHAUSTED');
+  const tryLogin=await make('codex','demo-login');
+  await send(tryLogin.id,'Direct fixture');
+  const login=await wait(tryLogin.id,ended);
+  a.equal(login.messages.at(-1).code,'CLI_AUTH');
+  a.doesNotMatch(login.error,/private-text/);
+  a.doesNotMatch(error.error,/hidden/);
+};

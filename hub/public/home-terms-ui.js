@@ -269,6 +269,7 @@ function loadHomeGroupMetrics(force = false) {
       state.groupMetrics = r.byGroup;
       state.groupMetricsTotalRam = Number(r.totalRamBytes || 0);
       state.groupMetricsSummary = r.summary || null;
+      state.canRemoveDriver = r.canRemoveDriver === true;
       state.groupMetricsAt = r.at || Date.now();
       if (state.sel.kind === 'home') refreshHomeWidget('homeGroupResources', false);
     }
@@ -294,6 +295,17 @@ const GROUP_RES_ROLES = {
   program: '프로그램 · 도구',
   other: '기타 리소스',
 };
+
+async function removeOrphanDriver(button) {
+  const pid=Number(button.dataset.orphanDriver), born=Number(button.dataset.born);
+  if (!window.confirm(`부모가 없는 Playwright 드라이버 PID ${pid}를 다시 확인한 뒤 종료할까요? 실행 중인 자동화가 중단될 수 있습니다.`)) return;
+  button.disabled=true;
+  try {
+    await api('/api/session-groups/orphan-driver',{method:'POST',body:{pid,born}});
+    toast(`드라이버 PID ${pid} 종료 완료`);
+  } catch (err) { toast(err.message,5000,'danger'); }
+  finally { button.disabled=false; loadHomeGroupMetrics(true); }
+}
 
 function homeGroupResourcesHTML() {
   const sg = typeof getSessionGroupsData === 'function' ? getSessionGroupsData() : (state.sessionGroups || { groups: [], assignments: {} });
@@ -525,16 +537,12 @@ function homeGroupResourcesHTML() {
     ...(unassignedTerms.length ? [renderLocalRow({ id: '__other__', name: '기타 (미배정 터미널)', color: 'var(--muted)', resources: [] }, unassignedTerms, { isOther: true })] : []),
   ].join('');
 
-  const orphanPwN = Number(state.groupMetricsSummary?.orphanPlaywrightProcs || 0);
-  const orphanPwBytes = Number(state.groupMetricsSummary?.orphanPlaywrightRamBytes || 0);
-  const orphanPwBanner = orphanPwN > 0
-    ? `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--panel2);font-size:12px">
-        <div class="row" style="gap:6px;align-items:center">
-          <span class="badge lim">고아 Playwright</span>
-          <span>종료된 세션에서 남은 브라우저 ${orphanPwN}개 · ${fmtMemBytes(orphanPwBytes)}</span>
-        </div>
-      </div>`
-    : '';
+  const orphanPwBanner = (state.groupMetricsSummary?.orphanDrivers || []).map(d =>
+    `<div class="row" style="flex-wrap:wrap;gap:var(--sp-2)">
+      <span class="badge lim">Playwright 드라이버 · 부모 없음</span>
+      <span>PID ${Number(d.pid)} · ${fmtMemBytes(Number(d.bytes))}</span>
+      ${state.canRemoveDriver ? `<button type="button" class="ghost btn-sm" data-orphan-driver="${Number(d.pid)}" data-born="${Number(d.born)}">확인 후 종료</button>` : '로컬에서만 종료 가능'}
+    </div>`).join('');
 
   if (!cards && !orphanPwBanner) return '<button type="button" class="ghost btn-sm" data-hgrp-manage="1">그룹 관리</button>';
   const bodyHtml = cards
@@ -883,12 +891,15 @@ function viewHome() {
     <div id="homeGroupResources"></div>
   </div>`;
   window.hubAsciiLandscape?.($('#view .h-hero'));
+  window.hubNeural?.();
   observeHomeWidgets();
   void loadCalendar();
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hfolder]')) return openFolderPickerDialog('', folder => openNewTermDrawer(folder));
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
-    if (e.target.closest('[data-hgrp-manage]')) return typeof openSessionGroupsManager === 'function' && openSessionGroupsManager();
+    if (e.target.closest('[data-hgrp-manage]')) return openSessionGroupModal();
+    const orphan=e.target.closest('[data-orphan-driver]');
+    if (orphan) return removeOrphanDriver(orphan);
     const addGrpRes = e.target.closest('[data-hgrp-add-res]');
     if (addGrpRes) { e.stopPropagation(); return openGroupResourceDrawer(addGrpRes.dataset.hgrpAddRes); }
     const delGrpRes = e.target.closest('[data-hgrp-del-res]');
@@ -1321,7 +1332,9 @@ function viewTerms() {
 
   $('#view').onclick = async (e) => {
     if (e.target.closest('[data-hopen-new]')) return openNewTermDrawer();
-    if (e.target.closest('[data-hgrp-manage]')) return typeof openSessionGroupsManager === 'function' && openSessionGroupsManager();
+    if (e.target.closest('[data-hgrp-manage]')) return openSessionGroupModal();
+    const orphan=e.target.closest('[data-orphan-driver]');
+    if (orphan) return removeOrphanDriver(orphan);
     const addGrpRes = e.target.closest('[data-hgrp-add-res]');
     if (addGrpRes) { e.stopPropagation(); return openGroupResourceDrawer(addGrpRes.dataset.hgrpAddRes); }
     const delGrpRes = e.target.closest('[data-hgrp-del-res]');

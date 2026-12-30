@@ -10,18 +10,27 @@ export function pageLink(p, attrs = '') {
   return `<button type="button" class="ghost" data-page="${esc(p.id)}" ${attrs}>${esc(p.title)}</button>`;
 }
 
-export function indexHTML(pages, current, query, matches) {
+export function indexHTML(pages, current, query, matches, {folded,stars,list}) {
   const key = query.trim().toLowerCase();
   const rows = [];
   function visit(p, depth) {
     const active = p.id === current ? 'aria-current="page"' : '';
-    rows.push(pageLink(p, `${active} style="--level:${Math.min(depth, 6)}"`));
-    if (!key) for (const child of pages) if (child.parent === p.id) visit(child, depth + 1);
+    const children=pages.filter(child=>child.parent===p.id);
+    const branch=!key && list==='all' && children.length;
+    const open=!folded.has(p.id);
+    const toggle=branch ? `<button class="ghost" data-fold="${esc(p.id)}" aria-expanded="${open}" aria-label="${esc(p.title)} 하위 문서">${open?'▾':'▸'}</button>` : '<span></span>';
+    rows.push(`<div class="wiki-row" style="--level:${Math.min(depth,5)}">${toggle}${pageLink(p,active)}</div>`);
+    if(branch && open) for(const child of children)visit(child,depth+1);
   }
-  if (!key) visit(pages[0], 0);
-  else for (const p of pages) {
-    if (p.title.toLowerCase().includes(key) || matches?.includes(p.id) || p.body?.toLowerCase().includes(key)) visit(p, 0);
+  if (!key && list==='all') visit(pages[0], 0);
+  else {
+    const items=list==='recent'?[...pages].sort((a,b)=>b.updatedAt-a.updatedAt):pages;
+    for (const p of items) {
+      if(list==='star'&&!stars.has(p.id))continue;
+      if (!key || p.title.toLowerCase().includes(key) || matches?.includes(p.id) || p.body?.toLowerCase().includes(key)) visit(p,0);
+    }
   }
+  if(!rows.length&&!key&&list==='star')return '<p class="ums">문서 제목 옆 ☆을 눌러 추가하세요.</p>';
   return rows.join('') || '<p class="ums">검색 결과가 없습니다.</p>';
 }
 
@@ -55,5 +64,23 @@ export function renderArticle(article, body, pages, current) {
   const refs = pages.filter(p => current.refs ? current.refs.includes(p.id) : p !== current && p.body?.toLowerCase().includes('[['+current.title.toLowerCase()+']]'));
   for (const [name, list] of [['하위 문서',children],['이 문서를 참조한 문서',refs]]) {
     if (list.length) article.insertAdjacentHTML('beforeend', `<section class="wiki-related"><strong>${name}</strong>${list.map(p => pageLink(p)).join('')}</section>`);
+  }
+}
+
+export function outline(box,article){
+  box.replaceChildren();
+  const headings=article.querySelectorAll('h1,h2,h3,h4,h5,h6');
+  if(headings.length<2)return;
+  box.textContent='목차';
+  for(const heading of headings){
+    const jump=document.createElement('button');
+    jump.className='ghost btn-sm';
+    jump.textContent=heading.textContent;
+    jump.onclick=()=>{
+      heading.tabIndex=-1;
+      heading.focus({preventScroll:true});
+      heading.scrollIntoView({block:'start'});
+    };
+    box.append(jump);
   }
 }

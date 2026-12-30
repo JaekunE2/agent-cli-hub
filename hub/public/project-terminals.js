@@ -309,14 +309,86 @@ async function requestProjectReview(p, task, button, drawer) {
   const label = button?.textContent;
   if (button) button.disabled = true;
   const retryMerge = task.reviewStatus?.startsWith('merge-');
-  if (button) button.textContent = retryMerge ? '병합 요청 중…' : '검토 요청 중…';
+  if (button) button.textContent = retryMerge ? '병합 확인 중…' : '검토 요청 중…';
   try {
-    const result = await api('/api/projects/autopilot/complete', { method: 'POST', body: { projectId: p.id, taskId: task.id, force: true, async: true, retryMerge } });
+    const run = extra => api('/api/projects/autopilot/complete', {method:'POST', requireOk:true,
+      body:{projectId:p.id, taskId:task.id, force:true, async:true, retryMerge, ...extra}});
+    const result = await run();
+    const finish = async message => {
+      drawer?.close();
+      toast(message);
+      await refreshProjects();
+      if (state.sel.kind === 'projects' && state.sel.id === p.id) openProject(p.id, projectTab);
+    };
+    if (retryMerge) {
+      const v=result.preview;
+      if (!v) throw new Error(result.error||'검토한 커밋을 확인하세요.');
+      const ready=v.ready && result.confirmMerge;
+      const target=esc(v.branch), hash=s=>esc(String(s).slice(0,10));
+      const resolver=!ready&&result.resolveMerge&&result.resolver;
+      const model=resolver&&[resolver.agent,resolver.model].filter(Boolean).join(' · ');
+      const why=resolver?'충돌 파일 '+v.conflicts+'개 · 요청하면 '+model+'에 파일명과 충돌 구간을 보냅니다. 해결안을 확인한 뒤 반영할 수 있습니다.':
+        v.reason+(v.conflicts>0?' 충돌 파일 '+v.conflicts+'개':'');
+      const picks=ready&&!v.already ? result.mergeCandidates||[] : [];
+      const choices=picks.length?`<details><summary>함께 반영할 작업 선택</summary>${picks.map((r,i)=>
+        `<label class="row"><input type="checkbox" name="merge" value="${i}"><span>${esc(r.title)} · <code>${hash(r.mergeCommit)}</code></span></label>`).join('')}</details>`:'';
+      const describe=row=>{
+        const files=(row.files||[]).map(s=>'<li>'+esc(s)+'</li>').join('');
+        const batch=row.batch?.map(r=>`<li>${esc(r.title)} · <code>${hash(r.mergeCommit)}</code></li>`).join('');
+        const code=s=>'<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(s||'(비어 있음)')+'</pre>';
+        const solutions=(row.sections||[]).map(part=>`<section><strong>${esc(part.file)} · #${Number(part.id)}</strong>
+          <details><summary>양쪽 변경 비교</summary>현재 브랜치${code(part.ours)}작업 브랜치${code(part.theirs)}</details>
+          해결안${code(part.replacement)}</section>`).join('');
+        const summary=row.already?'이 커밋은 이미 반영돼 있습니다. 카드를 완료로 표시합니다.':
+          batch?'선택한 작업을 한 커밋으로 반영합니다. 원격 저장소에는 푸시하지 않습니다.':
+          '검토한 변경을 현재 브랜치에 반영합니다. 원격 저장소에는 푸시하지 않습니다.';
+        const tests=Number(row.testCount);
+        const check=tests>0&&row.ready?`<p>승인하면 기존 동작 검증 ${tests}건을 통합 커밋에서 다시 확인합니다. 실패하면 반영하지 않습니다.</p>`:'';
+        return `<strong>${target}</strong>${check}
+          <p><code>${hash(row.head)} → ${batch?row.batch.length+'개 작업':hash(row.commit)}</code> · 파일 ${Number(row.fileCount)}개</p>
+          ${batch?'<ul>'+batch+'</ul>':''}${files?'<ul>'+files+'</ul>':''}<p>${esc(row.ready?summary:why)}</p>${solutions}`;
+      };
+      const html=`<div data-merge aria-live="polite" style="overflow-wrap:anywhere">${describe(v)}${choices}</div>`;
+      let confirmMerge=result.confirmMerge;
+      const primary=ready?(v.already?'완료로 표시':'브랜치에 반영'):resolver?'해결안 요청':'닫기';
+      const dialog=projectDialog('통합 확인',html,async form=>{
+        if(!ready&&!resolver)return;
+        const selected=form.getAll('merge').map(i=>picks[i].id);
+        const resolve=resolver&&!confirmMerge;
+        if(resolve||selected.length){
+          const mergeTaskIds=[task.id,...selected];
+          if(mergeTaskIds.length>6)throw new Error('한 번에 최대 6개 작업을 선택하세요.');
+          const action=dialog.querySelector('.primary');
+          const label=action.textContent;
+          action.textContent=resolve?'해결안 검토 중…':'통합 확인 중…';
+          let next;
+          try { next=await run(resolve?{resolveMerge:result.resolveMerge}:{mergeTaskIds}); } finally { action.textContent=label; }
+          const row=next.preview;
+          if(!next.confirmMerge||!row?.ready||row.branch!==v.branch||row.head!==v.head||
+              (resolve?row.commit!==v.commit||!row.sections?.length:
+              row.batch?.length!==mergeTaskIds.length||row.batch.some((r,i)=>r.id!==mergeTaskIds[i])))
+            throw new Error('작업 목록이 변경됐습니다. 다시 열어 확인하세요.');
+          dialog.querySelector('[data-merge]').innerHTML=describe(row);
+          dialog.querySelector('[role=alert]').textContent='';
+          confirmMerge=next.confirmMerge;
+          action.textContent=resolve?'해결안 반영':mergeTaskIds.length+'개 작업 반영';
+          dialog.querySelector('[data-merge]').tabIndex=-1;
+          dialog.querySelector('[data-merge]').focus();
+          return false;
+        }
+        const done=await run({confirmMerge});
+        if(!done.integrated)throw new Error(done.error||'브랜치와 커밋을 다시 확인하세요.');
+        await finish('검토한 커밋을 확인하고 카드를 완료했습니다.');
+      },'',primary);
+      dialog.onchange=()=>{
+        const count=dialog.querySelectorAll('[name=merge]:checked').length;
+        dialog.querySelector('.primary').textContent=count?(count+1)+'개 미리보기':primary;
+      };
+      if(button){button.disabled=false;button.textContent=label;}
+      return;
+    }
     if (!result.queued) throw new Error(result.error || '검토 요청을 시작하지 못했습니다.');
-    drawer?.close();
-    toast(retryMerge ? '통합을 요청했습니다.' : '자동 재검토를 시작했습니다');
-    await refreshProjects();
-    if (state.sel.kind === 'projects' && state.sel.id === p.id) openProject(p.id, projectTab);
+    await finish('자동 재검토를 시작했습니다');
   } catch (error) {
     toast(error.message, 5000, 'danger');
     if (button) {

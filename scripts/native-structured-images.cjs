@@ -1,0 +1,21 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({api,wait,create,state,dir})=>{
+  const {id}=await api({...create,account:'qwen4:demo'},201);
+  const image=path.join(create.cwd,'fixture.png');
+  const bytes=Buffer.from('89504e470d0a1a0a0000000d49484452','hex');
+  fs.writeFileSync(image,bytes);
+  const out=path.join(dir,'outside.png');
+  fs.writeFileSync(out,bytes);
+  const send={action:'send',id,revision:0,text:''};
+  await api({...send,imagePaths:[out]},400);
+  await api({...send,imagePaths:[image,image]},202);
+  const done=await wait(id,v=>v.status==='done'||v.status==='failed');
+  a.equal(done.status,'done',done.error);
+  a.equal(done.messages[0].imagePaths.length,1);
+  const sent=state.calls.at(-1).messages.at(-1).content;
+  a.equal(sent[1].image_url.url,'data:image/png;base64,'+bytes.toString('base64'));
+  const saved=fs.readFileSync(path.join(dir,'data','structured-chat',id+'.json'),'utf8');
+  a.doesNotMatch(saved,/data:image/);
+  fs.unlinkSync(image);
+};

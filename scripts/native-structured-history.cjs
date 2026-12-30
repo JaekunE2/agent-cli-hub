@@ -1,0 +1,40 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({api,dir,create,wait,run})=>{
+  const query=(q,status=200,headers={})=>api(null,status,{q:'살구재료',...q},headers,'search');
+  const sid=require('node:crypto').randomUUID();
+  const folder=path.join(dir,'.claude','projects','example');
+  const file=path.join(folder,sid+'.jsonl');
+  fs.mkdirSync(folder,{recursive:true});
+  const row=(i,text='살구재료')=>JSON.stringify({type:i%2?'assistant':'user',cwd:create.cwd,
+    timestamp:'2026-01-01T00:00:00Z',message:{content:text+' '+i}})+'\n';
+  fs.writeFileSync(file,Array.from({length:8},(_,i)=>row(i)).join(''));
+  await api(null,200,{n:4,fresh:'1'},{},'recent');
+  await query({},401,{'x-token':'forbidden'});
+  await query({},403,{'x-real-ip':'192.0.2.1'});
+  await query({regex:1,q:'('},400);
+  await query({session:sid,after:-2},400);
+  const scope={session:sid,after:-1};
+  const first=(await query(scope)).sessions[0];
+  a.equal(first.total,8);
+  a.equal(first.hits.length,6);
+  a.deepEqual((await query({...scope,after:5})).sessions[0].hits.map(v=>v.i),[6,7]);
+  a.equal((await query({...scope,role:'user'})).sessions[0].total,4);
+  a.equal((await query({...scope,regex:1,q:'살구재료 [12]'})).sessions[0].total,2);
+  a.equal((await query({...scope,code:1})).sessions.length,0);
+  a.equal((await query({...scope,cwd:path.join(dir,'other')})).sessions.length,0);
+  fs.appendFileSync(file,row(8));
+  a.equal((await query(scope)).sessions[0].total,9);
+  fs.appendFileSync(file,row(9).trimEnd());
+  a.equal((await query(scope)).sessions[0].total,10);
+  fs.writeFileSync(file,row(0,'new'));
+  a.equal((await query(scope)).sessions.length,0);
+
+  const {id}=await api(create,201);
+  await api({action:'send',id,revision:0,text:'살구재료'},202);
+  await wait(id,v=>v.status==='done');
+  const data=await run('hub_search',{query:'살구재료'});
+  a.deepEqual(data.sessions.find(s=>s.id===id)?.messageIndices,[0]);
+  fs.writeFileSync(path.join(dir,'data','projects.json'),JSON.stringify({hidden:[id]}));
+  a.equal((await query({session:id,after:-1})).sessions.length,0);
+};

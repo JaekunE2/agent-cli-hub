@@ -1,0 +1,21 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async({chat,send,branchFrom})=>{
+  const chatId=chat.id;
+  await send({chatId,branchFrom},409);
+  await send({chatId,previewBranch:true},409);
+  await send({chatId,applyBranch:true},409);
+  await send({chatId,applyBranch:true,closeWorkspace:true},400);
+  await send({chatId,branchFrom,closeWorkspace:true},400);
+  const shared=await send({chatId,branchFrom:{...branchFrom,isolated:false}});
+  a.equal(shared.chat.cwd,chat.cwd);
+  fs.writeFileSync(chat.cwd+'/retained.txt','local-only');
+  const closed=await send({chatId,closeWorkspace:true});
+  a.equal(closed.chats.filter(v=>v.isolation?.closed).length,2);
+  a.equal(closed.chat.isolation.archivedPath,chat.cwd);
+  a.equal(fs.readFileSync(chat.cwd+'/retained.txt','utf8'),'local-only');
+  await send({chatId,closeWorkspace:true},409);
+  await send({chatId,prompt:'blocked'},409);
+  const restored=await send({chatId,branchFrom:{...branchFrom,isolated:false}});
+  a(!restored.chat.isolation);
+};

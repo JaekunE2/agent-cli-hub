@@ -17,19 +17,25 @@ async function openSessionWorkspaceTool(cwd, tool='backups') {
   const drawer=openDrawer({title:'작업 폴더 백업',width:680,focus:true,
     bodyHTML:'<div class="pg-wrap" data-session-backups></div>'});
   const host=drawer.querySelector('[data-session-backups]');
-  let expectedRoot;
+  let expectedRoot, reviewed={};
   const bodyBase=()=>({cwd:activeCwd, ...(owner ? {
     ownerTerm:String(owner.id),ownerStarted:owner.startedAt,targetRevision:revision,
-    expectedRoot,sharedConfirmed:!!host.querySelector('[data-confirm-shared]')?.checked
+    expectedRoot,...reviewed,sharedConfirmed:!!host.querySelector('[data-confirm-shared]')?.checked
   } : {})});
   async function render() {
     if (!host.isConnected) return;
     host.innerHTML='<div role="status">백업을 불러오는 중…</div>';
     const query=new URLSearchParams({cwd:activeCwd,view:'checkpoints'});
-    if (owner) query.set('ownerTerm',owner.id);
+    if (owner) {
+      query.set('ownerTerm',owner.id);
+      query.set('ownerStarted',owner.startedAt);
+      query.set('targetRevision',revision);
+    }
     try {
       const r=await api('/api/git/review?'+query,{requireOk:true});
       if (!host.isConnected) return;
+      if(r.nativeGit&&!r.backups) throw Error('실행 중인 작업 세션에서 백업을 여세요.');
+      reviewed=r.nativeGit?{review:r.review,expectedHead:r.commits?.[0]?.hash,expectedBranch:r.branch}:{};
       expectedRoot=r.root;
       const checkpointDraft=(r.branch || '').slice(0,120);
       const recovery = '같은 폴더를 쓰는 모든 세션의 파일 변경이 포함됩니다. Git이 무시하는 새 파일은 제외됩니다.';
@@ -42,7 +48,7 @@ async function openSessionWorkspaceTool(cwd, tool='backups') {
             <button type="button" class="primary btn-sm" data-gr-save-ckpt>지금 저장</button>
           </div>
         </div>
-        <div class="ums" style="margin:0"><code style="overflow-wrap:anywhere">${esc(r.root)}</code><br>${esc(recovery)} 복원 전에 현재 상태를 자동 백업합니다.</div>
+        <div class="ums" style="margin:0"><code style="overflow-wrap:anywhere">${esc(r.root?.startsWith('hub-git/')?'세션 작업 폴더':r.root)}</code><br>${esc(recovery)} ${r.nativeGit?'인증 파일과 내부 작업 폴더는 백업에서 제외합니다. ':''}복원 전에 현재 상태를 자동 백업합니다.</div>
         <div class="pg-ckpt-list">
           ${checkpoints.length ? checkpoints.map((c) => `<div class="pg-ckpt-row">
             <div class="pg-ckpt-main">
@@ -494,7 +500,8 @@ window.HUB_UX = (() => {
     const raw = String(previewText || '').trim();
     const lines = raw ? raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
     const tail = lines.slice(-6).join('\n');
-    const lastTool = [...(messages || [])].reverse().find((m) => m.role === 'assistant' && String(m.text || '').startsWith('⚙'));
+    const latest = (messages || []).findLast(m=>m.role==='user'||m.role==='assistant');
+    const lastTool = latest?.role==='assistant' && String(latest.text || '').startsWith('⚙') ? latest : null;
     const probe = `${tail}\n${lastTool?.text || ''}`;
     const fileM = probe.match(/([\w.-]+\.(?:js|ts|tsx|jsx|css|html|json|py|md|sh|ps1|yaml|yml))\b/i);
     const fname = fileM ? fileM[1] : '';
@@ -686,10 +693,14 @@ window.HUB_UX = (() => {
     qCache.set(sid, rec);
     const timeout = AbortSignal.timeout(8000);
     const opts = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
-    rec.pending = api('/api/transcript/questions?id=' + encodeURIComponent(sid), opts).then(res => {
+    const path='/api/transcript/questions?id='+encodeURIComponent(sid);
+    const delta=typeof remoteHubReads!=='undefined'&&remoteHubReads;
+    rec.pending = api(path+(delta?'&rows='+encodeURIComponent(hit?.rowRevision||'new'):''),opts).then(async res => {
+      if(delta && res?.rowBase && !signal?.aborted)res=expandHubRows(res,hit,['questions'])||await api(path,opts);
       if (signal?.aborted || !res?.ok || !Array.isArray(res.questions)) return null;
       rec.total = Number(res.total) || total;
       rec.questions = res.questions;
+      rec.rowRevision=res.rowRevision;
       rec.at = Date.now();
       return rec;
     }).catch(() => cached).finally(() => {
@@ -1421,7 +1432,7 @@ window.HUB_UX = (() => {
       percent=null;
       if (data.enabled) {
         const {row,status,measured,label}=progressSummary(data,offline);
-        const reference=row?.channel==='goal' && progressWindow(row,measured,data.recent,data.timings);
+        const reference=isGoalRound(row) && progressWindow(row,measured,data.recent,data.timings);
         const {number,label:reading,basis,plan,title}=smartReading(row,measured,reference);
         const known=Number.isInteger(number) && number>=0 && number<=100;
         if (known) percent=number;

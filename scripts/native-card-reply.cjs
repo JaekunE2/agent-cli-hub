@@ -1,0 +1,27 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async({post,h,q,id,sid,file,wait})=>{
+  const projectId=q.id,taskId='a';
+  const read=async()=> (await h.api('projects/task-reply?'+new URLSearchParams({projectId,taskId}))).json();
+  const api=(v,status=200)=>post('/task-reply',v,status);
+  const body={projectId,taskId,termId:id,sessionId:sid,mode:'after',text:'보류할 답장',requestId:'a'.repeat(32)};
+  const view=await read();
+  a(view.canDefer&&view.canSend&&view.termId===id&&view.sessionId===sid);
+  a.equal((await api({...body,sessionId:'stale'},409)).state,undefined);
+  a.equal((await api(body)).state,'queued');
+  a((await read()).receipts.some(r=>r.requestId===body.requestId&&r.state==='queued'));
+  a.equal((await api({...body,mode:'cancel'})).state,'skipped');
+  a((await read()).receipts.some(r=>r.requestId===body.requestId&&r.state==='skipped'));
+  a.equal((await api(body)).state,'skipped');
+  a.equal((await api({...body,mode:'cancel'})).state,'skipped');
+  await api({...body,text:'같은 식별자의 다른 답장'},409);
+  const now={...body,requestId:'b'.repeat(32),text:'기기 간 답장',mode:'now'};
+  const results=await Promise.all([api(now),api(now)]);
+  a(results.every(r=>r.state==='accepted'));
+  const readInput=()=>fs.readFileSync(file+'.inputs','utf8');
+  await wait(()=>readInput().includes(now.text));
+  a.equal(readInput().split(now.text).length,2);
+  a(!readInput().includes(body.text));
+  a((await read()).receipts.some(r=>r.requestId===now.requestId&&r.state==='accepted'));
+  console.log('PASS card reply, scoped ownership, cancel and duplicate retry');
+};

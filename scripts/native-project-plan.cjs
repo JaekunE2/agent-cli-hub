@@ -1,0 +1,43 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict');
+module.exports=async({dir,work,key,post,h})=>{
+  a.ok(dir.includes('native-launch-')&&work.startsWith(dir));
+  fs.copyFileSync(__dirname+'/native-project-plan-cli.cjs',dir+'/pick.cjs');
+  const status=async()=>await (await h.api('projects/plan/status')).json();
+  a.equal((await status()).executionTargets,true);
+  const draft={name:'설계 테스트',goal:'합성 검증 '+key,agent:'codex',cwd:work,
+    autoModel:true,taskSize:'detailed'};
+  await post('/plan',{...draft,goal:''},400);
+  await post('/plan',{...draft,taskSize:'wrong'},400);
+  await post('/plan',draft,403,{'x-hub-relay-role':'full'});
+  const [x,y]=await Promise.all([post('/plan',draft),post('/plan',draft)]);
+  a.deepEqual(x,y);
+  a.equal(fs.readFileSync(dir+'/plans','utf8'),'plan\n');
+  a.equal(x.autoSelection.available,true);
+  a.equal(x.tasks.length,2);
+  const [first,next]=x.tasks;
+  a.deepEqual(next.after,[first.id]);
+  a.equal(first.aiChoice.effort,'high');
+  a.equal(first.apiExecution,undefined);
+  a.equal(first.account,null);
+  const {project}=await post('',{...draft,goal:'합성 검증',termIds:[],tasks:x.tasks});
+  a.equal(project.tasks[0].aiChoice.model,'test-choice');
+  const sub={projectId:project.id,taskId:first.id};
+  await post('/subtasks',{...sub,expectedPlanner:{agent:'other'}},409);
+  const split=await post('/subtasks',{...sub,expectedPlanner:null});
+  a.equal(split.tasks.length,2);
+  a.ok(split.tasks.every(t=>t.parentId===first.id));
+  await post('/plan',{...draft,goal:'wrong-order'},400);
+  await post('/plan',{...draft,goal:'invalid-path'},400);
+  const one=await post('/plan',{...draft,taskSize:'single'});
+  a.equal(one.tasks.length,1);
+  a.equal((await status()).active,false);
+  a.equal((await post('/plan/cancel',{name:draft.name})).cancelled,0);
+  const {project:isolated}=await post('',{name:'isolated',cwd:work,agent:'codex',termIds:[],worktreeIsolation:true,
+    tasks:[{id:'one',title:'작업 분리',stage:'planned',after:[],writePaths:['src']} ]});
+  const blocked=await post('/start',{projectId:isolated.id,taskId:'one'},409);
+  a.match(blocked.error,/격리/);
+  a.ok(!fs.existsSync(work+'/.hub-worktrees'));
+  await require('./native-project-plan-local.cjs')({dir,work,key,post,status,h});
+  console.log('Project planning OK: local model, cancellation, isolated CLI, dedup, saved choice, subtask, path and graph guards');
+};
