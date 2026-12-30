@@ -1,0 +1,800 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>try{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem('wp-color-scheme')||'light dark'}catch{}</script>
+<title>Agent CLI Hub (dev_rust) 작업계획 트래커</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#f6f7f9;--side-bg:#eff1f5;--panel:#ffffff;--panel2:#e9ecf2;
+  --line:rgba(15,23,42,.10);--line-strong:rgba(15,23,42,.20);
+  --text:#11151c;--muted:#525c6b;--soft:#647082;
+  --accent:#b24924;--on-accent:#ffffff;
+  --ok:#136f3a;--ok-bg:color-mix(in srgb,var(--ok) 12%,transparent);
+  --warn:#925604;--warn-bg:color-mix(in srgb,var(--warn) 13%,transparent);
+  --danger:#c62821;--danger-bg:color-mix(in srgb,var(--danger) 12%,transparent);
+  --info:#1d4ed8;--info-bg:color-mix(in srgb,var(--info) 11%,transparent);
+  --r-sm:6px;--r-md:8px;--r-lg:12px;
+  --mono:"JetBrains Mono","Cascadia Mono",Consolas,"D2Coding",ui-monospace,monospace;
+  --sans:"Pretendard Variable","Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+  --dur:150ms;--ease:cubic-bezier(.23,1,.32,1);
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]){color-scheme:dark}
+:root:has(> head > meta[name="color-scheme"][content="light"]){color-scheme:light}
+@media (prefers-color-scheme:dark){
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])){
+    --bg:#0c0e13;--side-bg:#10131a;--panel:#161922;--panel2:#1f2430;
+    --line:rgba(241,245,249,.10);--line-strong:rgba(241,245,249,.20);
+    --text:#eef1f6;--muted:#a4afc0;--soft:#8794a8;
+    --accent:#e07a54;--on-accent:#11151c;
+    --ok:#4ade80;--warn:#fbbf24;--danger:#f87171;--info:#60a5fa;
+  }
+}
+:root:has(> head > meta[name="color-scheme"][content="dark"]){
+  --bg:#0c0e13;--side-bg:#10131a;--panel:#161922;--panel2:#1f2430;
+  --line:rgba(241,245,249,.10);--line-strong:rgba(241,245,249,.20);
+  --text:#eef1f6;--muted:#a4afc0;--soft:#8794a8;
+  --accent:#e07a54;--on-accent:#11151c;
+  --ok:#4ade80;--warn:#fbbf24;--danger:#f87171;--info:#60a5fa;
+}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:13.5px/1.5 var(--sans)}
+button,input,select,textarea{font:inherit;color:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex="0"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.num{font-variant-numeric:tabular-nums}
+.wrap{max-width:1360px;margin:0 auto;padding:16px 18px 40px}
+header.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.brand{min-width:0}
+.brand h1{margin:0;font-size:17px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.brand p{margin:3px 0 0;color:var(--muted);font-size:12px}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font-size:11px;font-weight:600;white-space:nowrap}
+.pill.accent{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent)}
+.top-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;padding:0 10px;border-radius:var(--r-sm);border:1px solid var(--line-strong);background:var(--panel);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),transform var(--dur) var(--ease)}
+.btn:hover{background:var(--panel2)}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent);background:var(--ok-bg)}
+.btn.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,transparent);background:var(--danger-bg)}
+.btn.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent);background:var(--warn-bg)}
+.btn.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.btn.sm{min-height:26px;padding:0 8px;font-size:11.5px}
+.theme-seg{display:inline-flex;border:1px solid var(--line-strong);border-radius:var(--r-sm);overflow:hidden;background:var(--panel)}
+.theme-seg button{border:0;background:transparent;padding:0 8px;min-height:28px;font-size:11.5px;cursor:pointer;color:var(--muted)}
+.theme-seg button[aria-pressed="true"]{background:var(--panel2);color:var(--text);font-weight:700}
+
+.kpi-bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);margin:14px 0;overflow:hidden}
+.kpi{padding:12px 14px;border-right:1px solid var(--line);min-width:0}
+.kpi:last-child{border-right:0}
+.kpi .label{font-size:11.5px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.kpi .val{font-size:22px;font-weight:800;margin-top:2px;letter-spacing:-.02em}
+.kpi .sub{font-size:11.5px;color:var(--soft);margin-top:2px}
+.progress-track{height:6px;border-radius:999px;background:var(--panel2);overflow:hidden;margin-top:6px}
+.progress-fill{height:100%;background:var(--accent);border-radius:999px;transition:width 220ms var(--ease)}
+.progress-fill.ok{background:var(--ok)}
+
+.tablist{display:flex;gap:4px;border-bottom:1px solid var(--line);overflow-x:auto;padding-bottom:0;margin-bottom:12px}
+.tablist button{position:relative;flex:none;border:0;background:transparent;padding:10px 12px;font-size:12.5px;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap}
+.tablist button:hover{color:var(--text)}
+.tablist button[aria-selected="true"]{color:var(--accent)}
+.tablist button[aria-selected="true"]::after{content:"";position:absolute;inset:auto 0 0;border-block-end:2px solid var(--accent)}
+
+.wave-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:12px}
+.wave-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:9px 11px;min-width:0}
+.wave-card .wt{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;font-weight:700}
+.wave-card .wg{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);margin-bottom:12px}
+.filters input[type="search"],.filters select{min-height:30px;padding:0 9px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--bg);font-size:12px}
+.filters input[type="search"]{flex:1 1 200px;min-width:160px}
+.filters label.chk{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer;white-space:nowrap;padding:0 4px}
+.filter-count{margin-left:auto;font-size:11.5px;color:var(--muted);white-space:nowrap}
+
+.item-list{display:flex;flex-direction:column;gap:8px}
+.item-card{border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);overflow:hidden}
+.item-head{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px}
+.item-id{font-family:var(--mono);font-size:12px;font-weight:700;color:var(--muted);background:var(--side-bg);border:1px solid var(--line);border-radius:var(--r-sm);padding:4px 0;text-align:center}
+.item-main{min-width:0}
+.item-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.item-title{font-weight:700;font-size:13.5px;word-break:break-word}
+.item-meta{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px;font-size:11px;color:var(--muted)}
+.item-actions{display:flex;flex-wrap:wrap;gap:4px;align-items:center;justify-content:flex-end}
+.badge{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--line);white-space:nowrap}
+.st-pending{color:var(--muted);background:var(--side-bg)}
+.st-in_progress{color:var(--info);background:var(--info-bg);border-color:color-mix(in srgb,var(--info) 35%,transparent)}
+.st-work_done{color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
+.st-verified_pass{color:var(--ok);background:var(--ok-bg);border-color:color-mix(in srgb,var(--ok) 40%,transparent)}
+.st-verified_fail{color:var(--danger);background:var(--danger-bg);border-color:color-mix(in srgb,var(--danger) 40%,transparent)}
+.st-retry{color:var(--warn);background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn) 40%,transparent)}
+.st-deferred{color:var(--soft);background:var(--panel2)}
+
+.item-body{border-top:1px solid var(--line);background:var(--side-bg);padding:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.item-body .full{grid-column:1 / -1}
+.sec{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;min-width:0}
+.sec h4{margin:0 0 6px;font-size:11.5px;color:var(--muted);text-transform:none;letter-spacing:.01em}
+.sec p,.sec li{margin:0;font-size:12.5px;word-break:break-word;overflow-wrap:anywhere}
+.sec ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
+.check-row{display:flex;align-items:flex-start;gap:7px;font-size:12.5px;padding:3px 0;cursor:pointer}
+.check-row input{margin-top:3px;accent-color:var(--accent)}
+.check-row.done span{text-decoration:line-through;color:var(--soft)}
+.file-chip{display:inline-block;font-family:var(--mono);font-size:11px;padding:2px 6px;margin:0 4px 4px 0;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--side-bg);word-break:break-all}
+.ver-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px dashed var(--line);font-size:12px}
+.ver-row:last-child{border-bottom:0}
+.ver-cmd{font-family:var(--mono);font-size:11.5px;word-break:break-word}
+.note-box{width:100%;min-height:58px;padding:7px 9px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--bg);font-size:12px;resize:vertical}
+.pct-ctrl{display:flex;align-items:center;gap:8px;font-size:12px}
+.pct-ctrl input[type="range"]{flex:1;accent-color:var(--accent)}
+
+.table-wrapper{overflow:auto;max-inline-size:100%;max-block-size:70vh;border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);container-type:inline-size}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}
+thead th{position:sticky;inset-block-start:0;z-index:2;background:var(--side-bg);border-bottom:1px solid var(--line-strong);padding:8px 10px;text-align:left;font-weight:700;white-space:nowrap}
+tbody th,tbody td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top;word-break:break-word}
+tbody tr:last-child th,tbody tr:last-child td{border-bottom:0}
+tbody th{position:sticky;inset-inline-start:0;background:var(--panel);z-index:1;font-family:var(--mono);font-size:12px;white-space:nowrap}
+@container (width < 600px){
+  table,thead,tbody,tr,th,td{display:block}
+  thead{display:none}
+  tr{border-bottom:2px solid var(--line-strong);padding:6px 0}
+  tbody th{position:static;background:var(--side-bg);padding:6px 10px}
+  td::before{content:attr(data-label) ": ";font-weight:700;color:var(--muted)}
+}
+
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:12px;min-width:0}
+.card h3{margin:0 0 6px;font-size:13.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.card p{margin:0 0 6px;font-size:12.5px;color:var(--muted)}
+.pre{font-family:var(--mono);font-size:11.5px;background:var(--side-bg);border:1px solid var(--line);border-radius:var(--r-sm);padding:10px;white-space:pre-wrap;word-break:break-word;margin:0}
+.empty{padding:28px 16px;text-align:center;color:var(--muted);border:1px dashed var(--line-strong);border-radius:var(--r-md);background:var(--panel)}
+.toast{position:fixed;inset-block-end:16px;inset-inline-end:16px;z-index:99;padding:9px 14px;border-radius:var(--r-md);background:var(--text);color:var(--bg);font-size:12px;font-weight:600;box-shadow:0 10px 28px rgba(0,0,0,.22);opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity var(--dur) var(--ease),transform var(--dur) var(--ease)}
+.toast.show{opacity:1;transform:translateY(0)}
+@media (max-width:760px){
+  .kpi-bar{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpi:nth-child(2){border-right:0}
+  .kpi:nth-child(-n+2){border-bottom:1px solid var(--line)}
+  .item-head{grid-template-columns:46px minmax(0,1fr)}
+  .item-actions{grid-column:1 / -1;justify-content:flex-start}
+  .item-body{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){
+  *{transition:none!important;animation:none!important}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>
+        <span>Agent CLI Hub 작업계획 트래커</span>
+        <span class="pill accent num" id="metaBranch">dev_rust</span>
+        <span class="pill num" id="metaUpdated">-</span>
+      </h1>
+      <p>원요청 66건(실행 63 · 보류 3) · OMH 선별 71건 · 공통 하네스(R1~R6, W1~W6) · 로컬 판정 자동 저장</p>
+    </div>
+    <div class="top-actions">
+      <div class="theme-seg" role="group" aria-label="테마 선택">
+        <button type="button" data-theme-set="light dark" aria-pressed="false">시스템</button>
+        <button type="button" data-theme-set="light" aria-pressed="false">라이트</button>
+        <button type="button" data-theme-set="dark" aria-pressed="false">다크</button>
+      </div>
+      <button type="button" class="btn" id="btnRefresh">지금 새로고침</button>
+      <button type="button" class="btn" id="btnAuto" aria-pressed="false">자동 갱신: 꺼짐</button>
+    </div>
+  </header>
+
+  <section class="kpi-bar" aria-label="전체 진행 요약" id="kpiBar"></section>
+
+  <div class="tablist" role="tablist" aria-label="작업계획 섹션">
+    <button type="button" role="tab" id="tab-board" aria-selected="true" tabindex="0">전체 작업 보드 (66)</button>
+    <button type="button" role="tab" id="tab-parallel" aria-selected="false" tabindex="-1">병렬 실행 · 소유권</button>
+    <button type="button" role="tab" id="tab-omh" aria-selected="false" tabindex="-1">#66 Hermes/OMH 선별 (71)</button>
+    <button type="button" role="tab" id="tab-harness" aria-selected="false" tabindex="-1">#62 공통 하네스 초안</button>
+    <button type="button" role="tab" id="tab-retry" aria-selected="false" tabindex="-1">재시도 큐 · 내보내기 <span id="retryTabCount" class="num">(0)</span></button>
+  </div>
+
+  <main>
+    <section role="tabpanel" id="panel-board" aria-labelledby="tab-board">
+      <div class="wave-strip" id="waveStrip"></div>
+      <div class="filters">
+        <input type="search" id="qSearch" placeholder="번호(#65), 제목, 파일명, 원인 검색..." aria-label="작업 검색">
+        <select id="fGroup" aria-label="그룹 필터"></select>
+        <select id="fWave" aria-label="Wave 필터"></select>
+        <select id="fTrack" aria-label="트랙 필터"></select>
+        <select id="fStatus" aria-label="상태 필터">
+          <option value="all">모든 상태</option>
+          <option value="pending">⏳ 대기</option>
+          <option value="in_progress">🔧 작업중</option>
+          <option value="work_done">📦 작업완료</option>
+          <option value="verified_pass">✅ 통과</option>
+          <option value="verified_fail">❌ 실패</option>
+          <option value="retry">🔁 다시하기</option>
+          <option value="deferred">⏸ 방향 대기</option>
+        </select>
+        <label class="chk"><input type="checkbox" id="fIncludeDeferred" checked> 보류(3건) 포함</label>
+        <span class="filter-count num" id="filterCount">66 / 66</span>
+      </div>
+      <div class="item-list" id="itemList"></div>
+    </section>
+
+    <section role="tabpanel" id="panel-parallel" aria-labelledby="tab-parallel" hidden="until-found">
+      <div id="parallelView"></div>
+    </section>
+
+    <section role="tabpanel" id="panel-omh" aria-labelledby="tab-omh" hidden="until-found">
+      <div id="omhView"></div>
+    </section>
+
+    <section role="tabpanel" id="panel-harness" aria-labelledby="tab-harness" hidden="until-found">
+      <div id="harnessView"></div>
+    </section>
+
+    <section role="tabpanel" id="panel-retry" aria-labelledby="tab-retry" hidden="until-found">
+      <div id="retryView"></div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="./plan-state.js"></script>
+<script>
+'use strict';
+(() => {
+  const OVERRIDE_KEY = 'wp-dev-rust-overrides-v1';
+  const THEME_KEY = 'wp-color-scheme';
+  const STATUS_META = {
+    pending:       { label: '대기',       icon: '⏳', cls: 'st-pending' },
+    in_progress:   { label: '작업중',     icon: '🔧', cls: 'st-in_progress' },
+    work_done:     { label: '작업완료',   icon: '📦', cls: 'st-work_done' },
+    verified_pass: { label: '통과',       icon: '✅', cls: 'st-verified_pass' },
+    verified_fail: { label: '실패',       icon: '❌', cls: 'st-verified_fail' },
+    retry:         { label: '다시하기',   icon: '🔁', cls: 'st-retry' },
+    deferred:      { label: '방향 대기',  icon: '⏸', cls: 'st-deferred' }
+  };
+  const OMH_META = {
+    adopt: { label: 'Adopt · 채택', cls: 'st-verified_pass' },
+    adapt: { label: 'Adapt · 변형', cls: 'st-in_progress' },
+    defer: { label: 'Defer · 보류', cls: 'st-retry' },
+    skip:  { label: 'Skip · 제외',  cls: 'st-pending' }
+  };
+
+  let state = window.WORKPLAN_STATE;
+  let overrides = loadOverrides();
+  let expanded = new Set();
+  let autoTimer = null;
+  let omhFilter = 'all';
+  let omhQuery = '';
+  let toastTimer = null;
+
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function showToast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+  function loadOverrides() {
+    try { return JSON.parse(localStorage.getItem(OVERRIDE_KEY) || '{}') || {}; } catch { return {}; }
+  }
+  function saveOverrides() {
+    try { localStorage.setItem(OVERRIDE_KEY, JSON.stringify(overrides)); } catch {}
+  }
+  function getItem(base) {
+    const ov = overrides[base.id] || {};
+    return {
+      ...base,
+      ...ov,
+      checksDone: ov.checksDone || base.checksDone || {},
+      verState: ov.verState || base.verState || {},
+      retryCount: typeof ov.retryCount === 'number' ? ov.retryCount : base.retryCount,
+      retryNote: typeof ov.retryNote === 'string' ? ov.retryNote : base.retryNote,
+      progress: typeof ov.progress === 'number' ? ov.progress : base.progress,
+      status: ov.status || base.status
+    };
+  }
+  function patchItem(id, patch) {
+    const cur = overrides[id] || {};
+    overrides[id] = { ...cur, ...patch, updatedAt: new Date().toISOString() };
+    saveOverrides();
+  }
+  function allItems() {
+    return (state?.items || []).map(getItem);
+  }
+
+  function applyTheme(mode) {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.content = mode;
+    try {
+      if (mode === 'light dark') localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, mode);
+    } catch {}
+    document.querySelectorAll('[data-theme-set]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.themeSet === mode));
+    });
+  }
+
+  function initFilters() {
+    const gSel = $('#fGroup'), wSel = $('#fWave'), tSel = $('#fTrack');
+    gSel.innerHTML = '<option value="all">모든 그룹</option>' + state.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.id)} · ${esc(g.name)} (${g.count})</option>`).join('');
+    wSel.innerHTML = '<option value="all">모든 Wave</option>' + state.waves.map((w) => `<option value="${esc(w.id)}">${esc(w.id)} · ${esc(w.name.replace(/^Wave \d+ · /,''))}</option>`).join('');
+    tSel.innerHTML = '<option value="all">모든 트랙</option>' + state.tracks.map((t) => `<option value="${esc(t.id)}">${esc(t.id)} (${t.items.length})</option>`).join('');
+  }
+
+  function renderKPI() {
+    const items = allItems();
+    const active = items.filter((i) => i.status !== 'deferred');
+    const pass = items.filter((i) => i.status === 'verified_pass').length;
+    const workDone = items.filter((i) => i.status === 'work_done').length;
+    const fail = items.filter((i) => i.status === 'verified_fail').length;
+    const retry = items.filter((i) => i.status === 'retry').length;
+    const prog = items.filter((i) => i.status === 'in_progress').length;
+    const deferred = items.filter((i) => i.status === 'deferred').length;
+    const avgPct = active.length ? Math.round(active.reduce((s, i) => s + (i.status === 'verified_pass' ? 100 : i.status === 'work_done' ? Math.max(85, i.progress) : i.progress), 0) / active.length) : 0;
+    const passPct = active.length ? Math.round((pass / active.length) * 100) : 0;
+    $('#metaBranch').textContent = state.meta.branch + (state.meta.version ? ' · v' + state.meta.version : '');
+    $('#metaUpdated').textContent = '갱신 ' + String(state.meta.updatedAt || '').slice(0, 16).replace('T', ' ');
+    $('#retryTabCount').textContent = `(${fail + retry})`;
+    $('#kpiBar').innerHTML = `
+      <div class="kpi">
+        <div class="label"><span>전체 진행률 (실행 ${active.length}건 기준)</span><span class="num">${avgPct}%</span></div>
+        <div class="val num">${avgPct}%</div>
+        <div class="progress-track"><div class="progress-fill" style="width:${avgPct}%"></div></div>
+        <div class="sub num">작업완료 ${workDone} · 통과 ${pass}</div>
+      </div>
+      <div class="kpi">
+        <div class="label"><span>검증 통과 (Pass)</span><span class="num">${passPct}%</span></div>
+        <div class="val num" style="color:var(--ok)">${pass} / ${active.length}</div>
+        <div class="progress-track"><div class="progress-fill ok" style="width:${passPct}%"></div></div>
+        <div class="sub">실제 확인·검증 완료</div>
+      </div>
+      <div class="kpi">
+        <div class="label"><span>진행 · 재시도 대기</span></div>
+        <div class="val num" style="color:var(--info)">${prog + retry}</div>
+        <div class="sub num">작업중 ${prog} · 다시하기 ${retry}</div>
+      </div>
+      <div class="kpi">
+        <div class="label"><span>실패 · 방향 대기</span></div>
+        <div class="val num" style="color:${fail ? 'var(--danger)' : 'var(--muted)'}">${fail} <span style="font-size:14px;color:var(--soft)">/ 보류 ${deferred}</span></div>
+        <div class="sub">실패 항목은 재시도 큐로 이동</div>
+      </div>`;
+  }
+
+  function renderWaves() {
+    const items = allItems();
+    $('#waveStrip').innerHTML = state.waves.map((w) => {
+      const list = items.filter((i) => i.wave === w.id);
+      const done = list.filter((i) => i.status === 'verified_pass' || i.status === 'work_done').length;
+      const pct = list.length ? Math.round((done / list.length) * 100) : 0;
+      return `<div class="wave-card">
+        <div class="wt"><span>${esc(w.id)}</span><span class="num">${done}/${list.length} (${pct}%)</span></div>
+        <div class="wg" title="${esc(w.goal)}">${esc(w.goal)}</div>
+        <div class="progress-track"><div class="progress-fill${pct === 100 ? ' ok' : ''}" style="width:${pct}%"></div></div>
+      </div>`;
+    }).join('');
+  }
+
+  function filteredItems() {
+    const q = $('#qSearch').value.trim().toLowerCase();
+    const g = $('#fGroup').value, w = $('#fWave').value, t = $('#fTrack').value, st = $('#fStatus').value;
+    const incDef = $('#fIncludeDeferred').checked;
+    return allItems().filter((i) => {
+      if (!incDef && i.status === 'deferred') return false;
+      if (g !== 'all' && i.group !== g) return false;
+      if (w !== 'all' && i.wave !== w) return false;
+      if (t !== 'all' && i.track !== t) return false;
+      if (st !== 'all' && i.status !== st) return false;
+      if (q) {
+        const hay = [`#${i.id}`, i.code, i.title, i.summary, i.rootCause, ...(i.files || []), ...(i.tasks || [])].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderBoard() {
+    renderKPI();
+    renderWaves();
+    const rows = filteredItems();
+    $('#filterCount').textContent = `${rows.length} / ${state.items.length}`;
+    if (!rows.length) {
+      $('#itemList').innerHTML = '<div class="empty">조건에 맞는 작업 항목이 없습니다. 필터를 초기화하거나 검색어를 바꿔보세요.</div>';
+      return;
+    }
+    $('#itemList').innerHTML = rows.map((i) => {
+      const sm = STATUS_META[i.status] || STATUS_META.pending;
+      const isOpen = expanded.has(i.id);
+      const checkedCount = (i.checks || []).filter((_, idx) => i.checksDone[idx]).length;
+      return `<article class="item-card" data-id="${i.id}">
+        <div class="item-head">
+          <div class="item-id num">#${i.id}</div>
+          <div class="item-main">
+            <div class="item-title-row">
+              <span class="badge ${sm.cls}">${sm.icon} ${sm.label}</span>
+              <span class="badge num">${esc(i.priority)}</span>
+              <span class="badge">${esc(i.wave)} · ${esc(i.track)}</span>
+              <span class="item-title">${esc(i.title)}</span>
+            </div>
+            <div class="item-meta">
+              <span>${esc(i.group)}</span>
+              <span>·</span>
+              <span class="num">진행 ${i.progress}%</span>
+              <span>·</span>
+              <span class="num">확인 ${checkedCount}/${(i.checks || []).length}</span>
+              ${i.retryCount ? `<span>·</span><span style="color:var(--warn)" class="num">재시도 ${i.retryCount}회</span>` : ''}
+              ${i.deferredReason ? `<span>·</span><span style="color:var(--soft)">${esc(i.deferredReason)}</span>` : ''}
+            </div>
+          </div>
+          <div class="item-actions">
+            <button type="button" class="btn sm${i.status === 'work_done' ? ' active' : ''}" data-act="work_done" data-id="${i.id}">작업완료</button>
+            <button type="button" class="btn sm ok${i.status === 'verified_pass' ? ' active' : ''}" data-act="verified_pass" data-id="${i.id}">통과</button>
+            <button type="button" class="btn sm danger${i.status === 'verified_fail' ? ' active' : ''}" data-act="verified_fail" data-id="${i.id}">실패</button>
+            <button type="button" class="btn sm warn${i.status === 'retry' ? ' active' : ''}" data-act="retry" data-id="${i.id}">다시하기</button>
+            <button type="button" class="btn sm" data-toggle="${i.id}" aria-expanded="${isOpen}">${isOpen ? '접기' : '상세'}</button>
+          </div>
+        </div>
+        ${isOpen ? `<div class="item-body">
+          <div class="sec"><h4>요약 · 현상</h4><p>${esc(i.summary)}</p></div>
+          <div class="sec"><h4>추정 원인 · 배경</h4><p>${esc(i.rootCause)}</p></div>
+          <div class="sec"><h4>세부 작업 계획</h4><ul>${(i.tasks || []).map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>
+          <div class="sec"><h4>수정 대상 파일</h4><div>${(i.files || []).map((f) => `<span class="file-chip">${esc(f)}</span>`).join('')}</div></div>
+          <div class="sec"><h4>확인 체크리스트 (클릭해 체크)</h4>
+            ${(i.checks || []).map((c, idx) => {
+              const ok = !!i.checksDone[idx];
+              return `<label class="check-row${ok ? ' done' : ''}"><input type="checkbox" data-chk="${i.id}:${idx}"${ok ? ' checked' : ''}><span>${esc(c)}</span></label>`;
+            }).join('')}
+          </div>
+          <div class="sec"><h4>검증 기준 (개별 통과/실패)</h4>
+            ${(i.verifications || []).map((v, idx) => {
+              const vs = i.verState[idx] || '';
+              return `<div class="ver-row">
+                <span class="ver-cmd">${esc(v)}</span>
+                <span style="display:flex;gap:4px;flex:none">
+                  <button type="button" class="btn sm ok${vs === 'pass' ? ' active' : ''}" data-ver="${i.id}:${idx}:pass">통과</button>
+                  <button type="button" class="btn sm danger${vs === 'fail' ? ' active' : ''}" data-ver="${i.id}:${idx}:fail">실패</button>
+                </span>
+              </div>`;
+            }).join('')}
+          </div>
+          <div class="sec full" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;align-items:start">
+            <div>
+              <h4>진행률 조정 (<span class="num" id="pctLbl-${i.id}">${i.progress}%</span>)</h4>
+              <div class="pct-ctrl">
+                <input type="range" min="0" max="100" step="5" value="${i.progress}" data-pct="${i.id}" aria-label="#${i.id} 진행률">
+                <button type="button" class="btn sm" data-act="in_progress" data-id="${i.id}">작업중</button>
+                <button type="button" class="btn sm" data-act="pending" data-id="${i.id}">대기</button>
+              </div>
+            </div>
+            <div>
+              <h4>실패 사유 · 재시도 지시 메모</h4>
+              <textarea class="note-box" data-note="${i.id}" placeholder="확인 결과, 재현 조건, 다시하기 사유를 기록하세요...">${esc(i.retryNote || '')}</textarea>
+            </div>
+          </div>
+        </div>` : ''}
+      </article>`;
+    }).join('');
+  }
+
+  function renderParallel() {
+    const items = allItems();
+    const cards = state.tracks.map((t) => {
+      const list = items.filter((i) => i.track === t.id);
+      const pass = list.filter((i) => i.status === 'verified_pass').length;
+      const done = list.filter((i) => i.status === 'verified_pass' || i.status === 'work_done').length;
+      const pct = list.length ? Math.round((done / list.length) * 100) : 0;
+      return `<div class="card">
+        <h3><span>${esc(t.id)} · ${esc(t.name)}</span><span class="badge num">${esc(t.wave)} · ${pass}/${list.length} 통과 (${pct}%)</span></h3>
+        <div class="progress-track" style="margin-bottom:8px"><div class="progress-fill${pct === 100 ? ' ok' : ''}" style="width:${pct}%"></div></div>
+        <p><strong>통합 게이트:</strong> ${esc(t.sharedGate)}</p>
+        <p><strong>포함 항목:</strong> ${t.items.map((id) => `#${id}`).join(', ')}</p>
+        <div>${t.ownedFiles.map((f) => `<span class="file-chip">${esc(f)}</span>`).join('')}</div>
+      </div>`;
+    }).join('');
+    $('#parallelView').innerHTML = `
+      <div class="card" style="margin-bottom:10px">
+        <h3>병렬 실행 원칙</h3>
+        <p>Wave 0(<code>#62, #18</code>) 반영 후 Wave 1의 <strong>Track A~E 5개 트랙을 동시 병렬</strong> 실행합니다. 공유 파일(<code>index.html</code>, <code>styles.css</code>, <code>sidebar-ui.js</code> 등)은 Wave 2에서 <strong>Track-F1이 독점 수정 → 머지 → Track-F2 착수</strong> 순으로 충돌을 원천 차단합니다.</p>
+      </div>
+      <div class="grid-2">${cards}</div>`;
+  }
+
+  function renderOMH() {
+    const counts = { all: state.omhScreening.length, adopt: 0, adapt: 0, defer: 0, skip: 0 };
+    for (const r of state.omhScreening) counts[r.decision]++;
+    const rows = state.omhScreening.filter((r) => {
+      if (omhFilter !== 'all' && r.decision !== omhFilter) return false;
+      if (omhQuery) {
+        const hay = `${r.id} ${r.section} ${r.name} ${r.taskGroup} ${r.reason}`.toLowerCase();
+        if (!hay.includes(omhQuery)) return false;
+      }
+      return true;
+    });
+    const adoptedCount = counts.adopt + counts.adapt;
+    const firstTaskId = state.omhTasks[0]?.id || '';
+    const lastTaskId = state.omhTasks[state.omhTasks.length - 1]?.id || '';
+    $('#omhView').innerHTML = `
+      <div class="card" style="margin-bottom:10px">
+        <h3>채택·변형 ${adoptedCount}건 → ${state.omhTasks.length}개 실행 태스크 (${esc(firstTaskId)} ~ ${esc(lastTaskId)})</h3>
+        <p>hermes-omh-reference의 실제 번호 항목 <strong>${counts.all}건</strong>(A~J 55건 + K~L 16건)을 전수 선별했습니다. Adopt ${counts.adopt} · Adapt ${counts.adapt} · Defer ${counts.defer} · Skip ${counts.skip}</p>
+        <div class="grid-2" style="margin-top:8px">
+          ${state.omhTasks.map((t) => `<div style="border:1px solid var(--line);border-radius:var(--r-sm);padding:8px;background:var(--side-bg)">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;flex-wrap:wrap;font-weight:700;font-size:12.5px">
+              <span>${esc(t.id)} · ${esc(t.name)}</span>
+              <span style="display:flex;gap:4px;flex-wrap:wrap">
+                <span class="badge num">${esc(t.wave)} · ${esc(t.track)}</span>
+                <span class="badge">${esc(t.omhIds.join(','))}</span>
+              </span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(t.summary)}</div>
+          </div>`).join('')}
+        </div>
+      </div>
+      <div class="filters">
+        <input type="search" id="omhSearch" value="${esc(omhQuery)}" placeholder="OMH ID(V1, K2), 항목명, 사유 검색..." aria-label="OMH 검색">
+        ${['all', 'adopt', 'adapt', 'defer', 'skip'].map((k) => `<button type="button" class="btn sm${omhFilter === k ? ' active' : ''}" data-omh-f="${k}">${k === 'all' ? '전체' : OMH_META[k].label} (${counts[k]})</button>`).join('')}
+      </div>
+      <div class="table-wrapper" tabindex="0" role="region" aria-label="OMH 71건 전수 선별표">
+        <table>
+          <thead><tr><th>ID</th><th>영역</th><th>항목명</th><th>판정</th><th>태스크</th><th>연계</th><th>선별 사유</th></tr></thead>
+          <tbody>
+            ${rows.map((r) => {
+              const m = OMH_META[r.decision];
+              return `<tr>
+                <th>${esc(r.id)}</th>
+                <td data-label="영역">${esc(r.section)}</td>
+                <td data-label="항목명">${esc(r.name)}</td>
+                <td data-label="판정"><span class="badge ${m.cls}">${m.label}</span></td>
+                <td data-label="태스크" class="num">${esc(r.taskGroup || '—')}</td>
+                <td data-label="연계" class="num">${(r.linkedItems || []).map((x) => `#${x}`).join(', ')}</td>
+                <td data-label="선별 사유">${esc(r.reason)}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  function harnessMarkdown() {
+    const h = state.harnessDraft;
+    return [
+      '# Agent CLI Hub 공통 에이전트 하네스 (#62 초안)',
+      '',
+      h.summary,
+      '',
+      '## 동기화 대상',
+      ...h.targets.map((t) => `- ${t}`),
+      '',
+      '## 공통 규칙 (R1 ~ R6)',
+      ...h.rules.map((r) => `### ${r.id}. ${r.title}\n${r.body}\n`),
+      '## 공통 워크플로우 (W1 ~ W6)',
+      ...h.workflows.map((w) => `### ${w.id}. ${w.title}\n${w.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n`)
+    ].join('\n');
+  }
+
+  function renderHarness() {
+    const h = state.harnessDraft;
+    $('#harnessView').innerHTML = `
+      <div class="card" style="margin-bottom:10px">
+        <h3><span>#62 공통 에이전트 하네스 신규 초안</span><button type="button" class="btn primary sm" id="btnCopyHarness">전체 마크다운 복사</button></h3>
+        <p>${esc(h.summary)}</p>
+        <div>${h.targets.map((t) => `<span class="file-chip">${esc(t)}</span>`).join('')}</div>
+      </div>
+      <h3 style="margin:12px 0 8px;font-size:14px">공통 규칙 (R1 ~ R6)</h3>
+      <div class="grid-2">${h.rules.map((r) => `<div class="card"><h3>${esc(r.id)}. ${esc(r.title)}</h3><p style="color:var(--text)">${esc(r.body)}</p></div>`).join('')}</div>
+      <h3 style="margin:14px 0 8px;font-size:14px">공통 워크플로우 (W1 ~ W6)</h3>
+      <div class="grid-2">${h.workflows.map((w) => `<div class="card"><h3>${esc(w.id)}. ${esc(w.title)}</h3><ol style="margin:0;padding-left:18px;font-size:12.5px;display:flex;flex-direction:column;gap:4px">${w.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>`).join('')}</div>`;
+  }
+
+  function buildRetryPrompt(list) {
+    if (!list.length) return '현재 재시도/실패 큐에 대기 중인 항목이 없습니다.';
+    return [
+      '아래 Agent CLI Hub (dev_rust) 작업계획 항목들이 검증 실패 또는 다시하기(Retry)로 표시되었습니다. 각 항목의 사유를 확인해 최소 수정 후 검증 결과를 plan-state.js에 반영해주세요.',
+      '',
+      ...list.map((i) => `- #${i.id} [${i.wave}/${i.track}] ${i.title}\n  상태: ${STATUS_META[i.status].label} (재시도 ${i.retryCount}회)\n  사유/메모: ${i.retryNote || '(미입력)'}\n  검증 기준: ${(i.verifications || []).join(' | ')}`)
+    ].join('\n');
+  }
+
+  function renderRetry() {
+    const queue = allItems().filter((i) => i.status === 'verified_fail' || i.status === 'retry');
+    const prompt = buildRetryPrompt(queue);
+    $('#retryView').innerHTML = `
+      <div class="card" style="margin-bottom:10px">
+        <h3><span>재시도 · 실패 큐 (${queue.length}건)</span>
+          <span style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn primary sm" id="btnCopyRetry">재시도 지시 프롬프트 복사</button>
+            <button type="button" class="btn sm" id="btnExportState">plan-state.js 내보내기</button>
+            <button type="button" class="btn danger sm" id="btnResetLocal">로컬 판정 초기화</button>
+          </span>
+        </h3>
+        <p>판정·체크리스트·메모는 이 브라우저의 localStorage에 자동 저장됩니다. 다른 에이전트나 PC와 공유하려면 <code>plan-state.js 내보내기</code>로 덮어쓰세요.</p>
+      </div>
+      ${queue.length ? `<div class="item-list" style="margin-bottom:12px">${queue.map((i) => `
+        <div class="card">
+          <h3><span>#${i.id} · ${esc(i.title)}</span><span class="badge ${STATUS_META[i.status].cls}">${STATUS_META[i.status].icon} ${STATUS_META[i.status].label} · 재시도 ${i.retryCount}회</span></h3>
+          <p><strong>메모:</strong> ${esc(i.retryNote || '(사유 미입력)')}</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn sm ok" data-act="verified_pass" data-id="${i.id}">통과로 변경</button>
+            <button type="button" class="btn sm" data-act="in_progress" data-id="${i.id}">작업중으로 복귀</button>
+          </div>
+        </div>`).join('')}</div>` : '<div class="empty" style="margin-bottom:12px">현재 실패하거나 다시하기 요청된 항목이 없습니다.</div>'}
+      <div class="card">
+        <h3>에이전트 전달용 재시도 프롬프트 미리보기</h3>
+        <pre class="pre">${esc(prompt)}</pre>
+      </div>`;
+  }
+
+  function renderAll() {
+    renderBoard();
+    renderParallel();
+    renderOMH();
+    renderHarness();
+    renderRetry();
+  }
+
+  function selectTab(id, moveFocus = false) {
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    for (const tab of tabs) {
+      const active = tab.id === id;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      const panel = document.getElementById(tab.getAttribute('aria-controls') || ('panel-' + tab.id.slice(4)));
+      if (panel) panel.hidden = active ? false : 'until-found';
+      if (active && moveFocus) tab.focus();
+    }
+  }
+
+  function reloadStateFile() {
+    const s = document.createElement('script');
+    s.src = './plan-state.js?t=' + Date.now();
+    s.onload = () => {
+      state = window.WORKPLAN_STATE;
+      initFilters();
+      renderAll();
+      showToast('plan-state.js 최신 상태를 반영했습니다.');
+      s.remove();
+    };
+    s.onerror = () => { showToast('plan-state.js 다시 읽기에 실패했습니다.'); s.remove(); };
+    document.head.appendChild(s);
+  }
+
+  function downloadState() {
+    const merged = {
+      ...state,
+      meta: { ...state.meta, updatedAt: new Date().toISOString() },
+      items: allItems().map(({ checksDone, verState, ...rest }) => ({ ...rest, checksDone, verState }))
+    };
+    const body = "'use strict';\nwindow.WORKPLAN_STATE = " + JSON.stringify(merged, null, 2) + ";\n";
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([body], { type: 'text/javascript;charset=utf-8' }));
+    a.download = 'plan-state.js';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    showToast('plan-state.js를 다운로드했습니다.');
+  }
+
+  async function copyText(text, okMsg) {
+    try { await navigator.clipboard.writeText(text); showToast(okMsg); }
+    catch { showToast('클립보드 복사에 실패했습니다. 미리보기 영역에서 직접 복사하세요.'); }
+  }
+
+  // Events
+  document.addEventListener('click', (e) => {
+    const th = e.target.closest('[data-theme-set]');
+    if (th) { applyTheme(th.dataset.themeSet); return; }
+    const tab = e.target.closest('[role="tab"]');
+    if (tab) { selectTab(tab.id, false); return; }
+    const tog = e.target.closest('[data-toggle]');
+    if (tog) {
+      const id = Number(tog.dataset.toggle);
+      if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+      renderBoard();
+      return;
+    }
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const id = Number(act.dataset.id);
+      const next = act.dataset.act;
+      const cur = getItem(state.items.find((x) => x.id === id));
+      const patch = { status: next };
+      if (next === 'retry') patch.retryCount = (cur.retryCount || 0) + 1;
+      if (next === 'verified_pass') patch.progress = 100;
+      else if (next === 'work_done') patch.progress = Math.max(90, cur.progress || 0);
+      else if (next === 'pending') patch.progress = 0;
+      patchItem(id, patch);
+      if (next === 'verified_fail' || next === 'retry') expanded.add(id);
+      renderAll();
+      showToast(`#${id} → ${STATUS_META[next].label} 저장됨`);
+      return;
+    }
+    const ver = e.target.closest('[data-ver]');
+    if (ver) {
+      const [id, idx, val] = ver.dataset.ver.split(':');
+      const cur = getItem(state.items.find((x) => x.id === Number(id)));
+      const verState = { ...(cur.verState || {}) };
+      verState[idx] = verState[idx] === val ? '' : val;
+      patchItem(Number(id), { verState });
+      renderBoard();
+      return;
+    }
+    const omhf = e.target.closest('[data-omh-f]');
+    if (omhf) { omhFilter = omhf.dataset.omhF; renderOMH(); return; }
+    if (e.target.id === 'btnRefresh') { reloadStateFile(); return; }
+    if (e.target.id === 'btnAuto') {
+      const on = !autoTimer;
+      if (on) autoTimer = setInterval(reloadStateFile, 5000);
+      else { clearInterval(autoTimer); autoTimer = null; }
+      e.target.setAttribute('aria-pressed', String(on));
+      e.target.textContent = on ? '자동 갱신: 5초 ON' : '자동 갱신: 꺼짐';
+      return;
+    }
+    if (e.target.id === 'btnCopyHarness') { copyText(harnessMarkdown(), '하네스 마크다운을 복사했습니다.'); return; }
+    if (e.target.id === 'btnCopyRetry') {
+      const queue = allItems().filter((i) => i.status === 'verified_fail' || i.status === 'retry');
+      copyText(buildRetryPrompt(queue), '재시도 지시 프롬프트를 복사했습니다.');
+      return;
+    }
+    if (e.target.id === 'btnExportState') { downloadState(); return; }
+    if (e.target.id === 'btnResetLocal') {
+      if (confirm('이 브라우저에 저장된 모든 판정·체크·메모를 초기화할까요?')) {
+        overrides = {}; saveOverrides(); renderAll(); showToast('로컬 판정을 초기화했습니다.');
+      }
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target.dataset.chk) {
+      const [id, idx] = e.target.dataset.chk.split(':');
+      const cur = getItem(state.items.find((x) => x.id === Number(id)));
+      patchItem(Number(id), { checksDone: { ...(cur.checksDone || {}), [idx]: e.target.checked } });
+      renderBoard();
+      return;
+    }
+    if (['fGroup', 'fWave', 'fTrack', 'fStatus', 'fIncludeDeferred'].includes(e.target.id)) renderBoard();
+  });
+
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'qSearch') { renderBoard(); return; }
+    if (e.target.id === 'omhSearch') { omhQuery = e.target.value.trim().toLowerCase(); renderOMH(); return; }
+    if (e.target.dataset.pct) {
+      const id = Number(e.target.dataset.pct);
+      const val = Number(e.target.value);
+      const lbl = document.getElementById('pctLbl-' + id);
+      if (lbl) lbl.textContent = val + '%';
+      patchItem(id, { progress: val });
+      renderKPI(); renderWaves();
+      return;
+    }
+    if (e.target.dataset.note) {
+      patchItem(Number(e.target.dataset.note), { retryNote: e.target.value });
+      renderRetry();
+    }
+  });
+
+  document.querySelector('.tablist').addEventListener('keydown', (e) => {
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next >= 0) { e.preventDefault(); selectTab(tabs[next].id, true); }
+  });
+
+  document.querySelectorAll('[role="tabpanel"]').forEach((p) => {
+    p.addEventListener('beforematch', () => selectTab('tab-' + p.id.slice(6), false));
+  });
+
+  const savedTheme = (() => { try { return localStorage.getItem(THEME_KEY) || 'light dark'; } catch { return 'light dark'; } })();
+  applyTheme(savedTheme);
+  initFilters();
+  renderAll();
+})();
+</script>
+</body>
+</html>

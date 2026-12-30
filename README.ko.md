@@ -16,7 +16,9 @@
 
 ### 빌드 공간 관리
 
-Rust 빌드는 `--target-dir dist/native-target`을 재사용합니다. 예를 들어 `cargo check --locked --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --bin hub-server`로 서버만 검사합니다.
+Rust 빌드는 `--target-dir dist/native-target`을 재사용합니다. 일상 개발 점검은 `scripts/build-fast.ps1 -CheckOnly -Target server -Health -Sources`처럼 수정 대상만 빠르게 실행할 수 있으며, `desktop`은 `HUB_DESKTOP_TARGET`(또는 메인 저장소 `desktop/target`)을 자동 재사용합니다.
+
+수정 파일의 비대화 회귀(신규 2,000줄 초과·레거시 파일 증가)는 `node scripts/check-code-health.cjs`로 점검합니다.
 
 `scripts/package-desktop.ps1`은 실행마다 생성한 작업 폴더에 TEMP·TMP를 지정하고 종료 시 정리합니다. 검증된 설치 파일은 `dist/Agent-CLI-Hub-Setup.exe`에 저장합니다. 기존 빌드 폴더와 컴파일 캐시는 삭제하지 않습니다. 강제 종료 시 작업 폴더가 남을 수 있습니다.
 

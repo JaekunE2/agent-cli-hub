@@ -84,3 +84,4 @@ Codex works the same way: `ccd new codex --cwd …`, then `send` / `wait` / `log
 4. **Account switching is user-triggered only.** Run `ccd switch` only when the user asks. Don't rotate accounts because a limit was hit — report it instead ("5h limit hit, resets at …").
 5. **GPU jobs go through `ccd gpu run`.** Never kill or interrupt processes you didn't start.
 6. `ccd close` only for terminals you created, once they're done. Don't share the URL or token (`.token`, `url.txt`).
+7. **Separate reported vs verified completion.** Never report a task or fix as verified without running the relevant syntax, unit, or runtime check, and distinguish `introduced` vs `pre_existing` failures.

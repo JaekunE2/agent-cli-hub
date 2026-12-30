@@ -16,7 +16,9 @@ From the repository root, run `node scripts/native-cutover.cjs --counts` to insp
 
 ### Build storage
 
-Reuse `--target-dir dist/native-target` for native builds. For a server-only check, run `cargo check --locked --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --bin hub-server`.
+Reuse `--target-dir dist/native-target` for native builds. For fast day-to-day checks, run `scripts/build-fast.ps1 -CheckOnly -Target server -Health -Sources`; it reuses `dist/native-target` and `HUB_DESKTOP_TARGET` (or the main repository's `desktop/target`) and cleans up its scoped temp folder on exit.
+
+Check modified files for code health ratchet regressions (new files over 2,000 lines or growth in oversized legacy files) with `node scripts/check-code-health.cjs`.
 
 `scripts/package-desktop.ps1` scopes TEMP and TMP to its staging directory and cleans that directory on exit. It publishes the verified installer to `dist/Agent-CLI-Hub-Setup.exe`. Existing build directories and compiler caches are preserved. A forced termination may leave staging files behind.
 

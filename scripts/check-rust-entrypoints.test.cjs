@@ -4,7 +4,7 @@ const fs=require('node:fs'),path=require('node:path').posix;
 const read=file=>fs.readFileSync(file,'utf8');
 test('native launchers and release checks do not load retired JS',()=>{
   const retired=new Set(require('./retired-scripts.json'));
-  for(const file of ['start.bat','stop.bat','launch.vbs','desktop/src/backend/source.rs','desktop/src/service.rs','scripts/start-native.ps1','guidance/CLAUDE-block.md','skills/agent-cli-hub/SKILL.md'])
+  for(const file of ['start.bat','stop.bat','launch.vbs','desktop/src/backend/source.rs','desktop/src/service.rs','scripts/start-native.ps1','guidance/CLAUDE-block.md','guidance/shared-harness.md','skills/agent-cli-hub/SKILL.md'])
     a.doesNotMatch(read(file),/\b(?:ccd|server|ptyhost)\.js\b/,file);
   a.match(read('scripts/start-native.ps1'),/ccd\.exe" up/);
   const seen=new Set();

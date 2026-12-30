@@ -8,6 +8,8 @@ This PC runs Agent CLI Hub (http://127.0.0.1:7777): it sees every Claude Code / 
 - Account switching (`ccd switch`) only when the user asks for it.
 - Use `ccd files find <name> --cwd <folder>` to locate workspace files, `ccd artifact add <file> --session t:<id>` to register results, and `ccd harness status` to inspect Hub deployment.
 - Facts about this PC (GPUs, network, disks, tools, where things live) are in `{{REPO}}\operator\ENVIRONMENT.md`, kept up to date by the hub's operator session. Hub notices (maintenance, full disks, network changes): `"{{CCD}}" notices`.
+- Common harness rules and workflows (`R1~R6`, `W1~W6`, `reported` vs `verified`, cache reuse, GemLatch worktree fallback) live in `{{REPO}}\guidance\shared-harness.md`.
+- For `dev_rust` development checks, reuse `dist/native-target` via `scripts/build-fast.ps1` and check modified files with `node scripts/check-code-health.cjs`.
 
 ## GPU jobs go through the queue
 GPUs on this PC are shared by several sessions and jobs. Run anything that uses the GPU through the queue:
