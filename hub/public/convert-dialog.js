@@ -6,24 +6,31 @@ export function openConversion(item,url,refresh,mount){
   dialog.className='dlg artifact-dialog';
   dialog.setAttribute('aria-label','F_Converter');
   dialog.innerHTML=`<div class="box" style="width:min(680px,96vw);height:90dvh;padding:12px">
-    <div class="dlg-head"><h3 style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">F_Converter</h3><button class="ghost btn-sm">${tr('닫기','Close')}</button></div>
+    <div class="dlg-head"><h3 style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">F_Converter</h3><span class="badge ok" data-conv-engine>${tr('내장 도구','Built-in')}</span><button class="ghost btn-sm" data-conv-close>${tr('닫기','Close')}</button></div>
     <div style="flex:1;min-height:0">${tr('준비 중…','Loading…')}</div>
     <div class="dlg-foot"><output class="sp" aria-live="polite"></output>
-    <button class="primary btn-sm" disabled>${tr('산출물에 사본 저장','Save a copy to outputs')}</button></div></div>`;
+    <button class="primary btn-sm" data-conv-save disabled>${tr('산출물에 사본 저장','Save a copy to outputs')}</button></div></div>`;
   dialog.querySelector('h3').textContent+=' · '+item.name;
-  const [close,save]=dialog.querySelectorAll('button');
+  const close=dialog.querySelector('[data-conv-close]');
+  const save=dialog.querySelector('[data-conv-save]');
+  const engineBadge=dialog.querySelector('[data-conv-engine]');
   const note=dialog.querySelector('output');
   let result,saving=false,active;
   let base=item.name;
   function bind(kind,files){
     base=files.length===1?files[0].name:'files';
     dialog.querySelector('h3').textContent='F_Converter'+(files.length?' · '+(files.length===1?base:files.length+tr('개',' files')):'');
+    if(engineBadge){
+      const meta=kind==='jelly'?['badge dormant','Open Jellykit']:kind==='filee'?['badge c','Filee CLI']:['badge ok',tr('✓ 내장 도구','✓ Built-in')];
+      engineBadge.className=meta[0];
+      engineBadge.textContent=meta[1];
+    }
     active?.close();
     const {port1,port2}=new MessageChannel();
     active=port1;
     result=null;
     save.disabled=true;
-    note.textContent='';
+    note.textContent=kind==='jelly'?tr('외부 편집기 결과는 다운로드를 이용해 주세요.','Use download for external editor output.'):'';
     dialog.firstChild.style.width=kind==='jelly'?'96vw':'min(680px,96vw)';
     save.hidden=kind==='jelly'||!(session||term);
     port1.onmessage=({data})=>{
@@ -57,8 +64,8 @@ export function openConversion(item,url,refresh,mount){
       note.textContent=tr('산출물에 사본을 저장했습니다.','Copy saved to outputs.');
       result=null;
       refresh?.();
-    }catch{
-      note.textContent=tr('저장 실패 · 다운로드로 보관하세요.','Save failed. Use download instead.');
+    }catch(err){
+      note.textContent=err?.message||tr('저장 실패 · 다운로드로 보관하세요.','Save failed. Use download instead.');
       save.disabled=false;
     }finally{content.inert=saving=close.disabled=false}
   };

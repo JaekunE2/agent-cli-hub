@@ -1,3 +1,4 @@
+addon-gate.js
 android-test-ui.js
 app-core.js
 app-store-ui.js
@@ -51,6 +52,7 @@ gpu-time.js
 group-wiki.js
 home-terms-ui.js
 hub-event-client.js
+hub-integrity-ui.js
 hub-ops-ui.js
 hub-update-ui.js
 icon-192.png

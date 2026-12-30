@@ -1,7 +1,12 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const base=path.resolve(process.argv[2]),root=path.join(base,'payload');
-require('./check-native-payload.cjs').requireClean(root,{beforeLauncher:true});
+const args=process.argv.slice(2);
+const base=path.resolve(args[0]),root=path.join(base,'payload');
+const updateManifestFlag=args.indexOf('--update-manifest');
+const onlyUpdateManifest=args.includes('--only-update-manifest');
+const archiveArg=updateManifestFlag>=0&&args[updateManifestFlag+1]&&!args[updateManifestFlag+1].startsWith('--')
+  ?path.resolve(args[updateManifestFlag+1]):null;
+require('./check-native-payload.cjs').requireClean(root,onlyUpdateManifest?undefined:{beforeLauncher:true});
 const files=[];
 function visit(dir){
   for(const d of fs.readdirSync(dir,{withFileTypes:true})){
@@ -19,5 +24,33 @@ for(const core of [...require('./package-extras.json'),...require('./browser-ven
   'runtime/ptyhost.exe','runtime/research-hook.exe','runtime/verify-bib.exe','runtime/paper-review.exe','runtime/hub-server.exe','runtime/hub-import.exe','runtime/ccd.exe','hub/public/index.html']){
   if(!files.some(([name])=>name===core))throw Error('Missing required file '+core);
 }
-fs.writeFileSync(path.join(base,'integrity.json'),JSON.stringify(files));
-console.log('Startup integrity checks:',files.length);
+if(!onlyUpdateManifest){
+  fs.writeFileSync(path.join(base,'integrity.json'),JSON.stringify(files));
+  console.log('Startup integrity checks:',files.length);
+}
+if(updateManifestFlag>=0){
+  const repoRoot=path.resolve(__dirname,'..');
+  let version='';
+  try{
+    const conf=JSON.parse(fs.readFileSync(path.join(repoRoot,'desktop','tauri.conf.json'),'utf8').replace(/^\uFEFF/,''));
+    if(typeof conf.version==='string'&&conf.version.trim())version=conf.version.trim();
+  }catch{}
+  if(!version){
+    try{
+      version=fs.readFileSync(path.join(repoRoot,'VERSION'),'utf8').replace(/^\uFEFF/,'').trim().replace(/^[vV]/,'');
+    }catch{}
+  }
+  const manifest={
+    version:version||'0.0.0',
+    generatedAt:new Date().toISOString(),
+    fileCount:files.length,
+    entries:files.map(([name,digest])=>({path:name,sha256:Buffer.from(digest).toString('hex')})),
+  };
+  if(archiveArg&&fs.existsSync(archiveArg)){
+    const buf=fs.readFileSync(archiveArg);
+    manifest.archive=path.basename(archiveArg);
+    manifest.archiveSha256=crypto.createHash('sha256').update(buf).digest('hex');
+  }
+  fs.writeFileSync(path.join(base,'update-manifest.json'),JSON.stringify(manifest,null,2)+'\n');
+  console.log('Update manifest written:',manifest.version,'files:',manifest.fileCount);
+}

@@ -28,6 +28,24 @@ fn serve(b:Option<V>,terms:Vec<V>,cancel:Cancel)->Result<V>{
             copy(&src,Some(&cancel))?.ok_or(ERROR)
         }
         "list"=>paths::list(&target(text(&config()?["folder"]))?),
+        "validate"=>{
+            let Some(folder)=b["folder"].as_str() else { return Err(INVALID) };
+            Ok(rescue::validate_target(folder))
+        }
+        "seed"=>{
+            static SEED:Mutex<()>=Mutex::new(());
+            let _one=SEED.try_lock().map_err(|_|busy)?;
+            let name=text(&b["name"]);
+            if paths::parse(name).is_none(){
+                return Err((Code::BAD_REQUEST,"올바른 백업 파일 이름을 지정하세요."))
+            }
+            let dir=target(text(&config()?["folder"]))?;
+            let path=dir.join(name);
+            rescue::build_seed_payload(&path,text(&b["id"])).map_err(|msg|{
+                let code=if msg=="백업 파일을 찾을 수 없습니다."{Code::NOT_FOUND}else{Code::BAD_REQUEST};
+                (code,msg)
+            })
+        }
         "preview"=>{
             static PREVIEW:Mutex<()>=Mutex::new(());
             let _one=PREVIEW.try_lock().map_err(|_|busy)?;

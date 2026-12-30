@@ -111,16 +111,50 @@ Run-Checked node scripts/check-release.cjs $base.FullName
 Run-Checked node scripts/uninstall-files.cjs $base.FullName
 & ./scripts/installer/compile.ps1 -Build $base.FullName
 & ./scripts/sign-desktop.ps1 "$base/Agent-CLI-Hub-Setup.exe"
+$version = ''
+$tauriConfPath = Join-Path $PWD 'desktop/tauri.conf.json'
+if (Test-Path -LiteralPath $tauriConfPath) {
+    $tauriConf = Get-Content -LiteralPath $tauriConfPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($tauriConf.version) { $version = ([string]$tauriConf.version).Trim() }
+}
+if (-not $version -and (Test-Path -LiteralPath (Join-Path $PWD 'VERSION'))) {
+    $version = (Get-Content -LiteralPath (Join-Path $PWD 'VERSION') -Raw -Encoding UTF8).Trim().TrimStart('v', 'V')
+}
+if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+    throw "Invalid release version: '$version'"
+}
+$updateZipName = "Agent-CLI-Hub-Update-$version.zip"
+$updateZip = Join-Path $stage $updateZipName
+$sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+Push-Location (Join-Path $stage 'payload')
+try {
+    Run-Checked $sevenZip a -tzip -mx=5 $updateZip '*'
+} finally {
+    Pop-Location
+}
+$updateZipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $updateZip).Hash.ToLowerInvariant()
+$updateZipShaPath = "$updateZip.sha256"
+[IO.File]::WriteAllText($updateZipShaPath, "$updateZipHash  $updateZipName`n", [Text.UTF8Encoding]::new($false))
+Run-Checked node scripts/release-manifest.cjs $base.FullName --only-update-manifest --update-manifest $updateZip
 Run-Checked node scripts/check-distribution.cjs $base.FullName
-$source = Join-Path $stage 'Agent-CLI-Hub-Setup.exe'
-$installer = Join-Path $dist 'Agent-CLI-Hub-Setup.exe'
-if ([IO.File]::Exists($installer)) {
-    if ((Get-Item -LiteralPath $installer).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'Refusing a redirected installer.'
+function Move-AtomicFile([string]$src, [string]$dst) {
+    if ([IO.File]::Exists($dst)) {
+        if ((Get-Item -LiteralPath $dst).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing a redirected destination: $dst"
+        }
+        [IO.File]::Replace($src, $dst, [System.Management.Automation.Language.NullString]::Value)
+    } else {
+        [IO.File]::Move($src, $dst)
     }
-    [IO.File]::Replace($source, $installer, [System.Management.Automation.Language.NullString]::Value)
-} else {
-    [IO.File]::Move($source, $installer)
+}
+$installer = Join-Path $dist 'Agent-CLI-Hub-Setup.exe'
+Move-AtomicFile (Join-Path $stage 'Agent-CLI-Hub-Setup.exe') $installer
+Move-AtomicFile (Join-Path $stage 'Agent-CLI-Hub-Setup.exe.sha256') (Join-Path $dist 'Agent-CLI-Hub-Setup.exe.sha256')
+Move-AtomicFile $updateZip (Join-Path $dist $updateZipName)
+Move-AtomicFile $updateZipShaPath (Join-Path $dist "$updateZipName.sha256")
+Move-AtomicFile (Join-Path $stage 'update-manifest.json') (Join-Path $dist 'update-manifest.json')
+if (Test-Path -LiteralPath (Join-Path $stage 'integrity.json')) {
+    Move-AtomicFile (Join-Path $stage 'integrity.json') (Join-Path $dist 'integrity.json')
 }
 Write-Output $installer
 } finally {

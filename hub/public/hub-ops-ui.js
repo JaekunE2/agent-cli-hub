@@ -1090,6 +1090,8 @@
     document.getElementById('btnEventInbox')?.addEventListener('click', openEventInbox);
     document.getElementById('btnCHBook')?.addEventListener('click', openCHBookWeb);
     document.getElementById('btnShortcuts')?.addEventListener('click', openShortcutsModal);
+    document.getElementById('btnBugReport')?.addEventListener('click', () => window.HUB_INTEGRITY_UI?.openBugReport?.());
+    document.getElementById('btnHubCheck')?.addEventListener('click', () => window.HUB_INTEGRITY_UI?.openIntegrityCheck?.());
     syncInboxBadge();
     setInterval(() => { if (!document.hidden) syncInboxBadge(); }, 3000);
     setTimeout(mountDotsFloat, 1000);

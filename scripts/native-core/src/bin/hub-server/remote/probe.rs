@@ -39,7 +39,10 @@ pub(super) fn sample(id:&str,max_age:u64)->Result<V>{
     if s["slurm"].is_object(){query.push_str(&slurm::query(&s)?)}
     let data=match ssh::execute(&s,&query,15){
         Ok(out)=>parse::result(&s,&out),
-        Err((_,msg))=>json!({"ok":false,"id":id,"name":s["name"],"error":msg,"probedAt":crate::usage::millis()})
+        Err((_,msg))=>{
+            let (code,diagnosed)=browse::diagnose_ssh_error(msg);
+            json!({"ok":false,"id":id,"name":s["name"],"error":diagnosed,"errorCode":code,"probedAt":crate::usage::millis()})
+        }
     };
     if version(&servers::find(id)?)!=stamp{return Err(CHANGED)}
     STORE.lock().map_err(|_|IO)?.insert(id.into(),(stamp,Instant::now(),data.clone()));

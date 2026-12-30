@@ -4,6 +4,7 @@ use tokio::sync::mpsc;
 mod file;
 mod mail;
 mod groups;
+pub mod report;
 #[cfg(test)]mod tests;
 
 static STATE:LazyLock<Mutex<groups::Groups>>=LazyLock::new(Default::default);

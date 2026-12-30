@@ -8,6 +8,7 @@ pub(super) use proof::Proof;
 mod preview;
 mod cache;
 mod paths;
+mod rescue;
 mod api;
 mod permit;
 pub(crate) use api::{get,post};

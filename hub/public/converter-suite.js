@@ -136,14 +136,20 @@ export function tabs(view,status,quick,file,bind,sourceBar){
     small=files.reduce((n,f)=>n+f.size,0)<=33554432;
     canQuick=small&&files.every(f=>/\.(jpe?g|png|webp|bmp|pdf)$/i.test(f.name));
     buttons.tools.disabled=!small;
-    buttons.quick.disabled=!canQuick&&!status.filee;
-    buttons.jelly.disabled=!status.jelly||!small;
+    buttons.quick.disabled=!canQuick&&!status.filee&&!small;
+    buttons.jelly.disabled=false;
     const multi=files.length>1;
     const docs=files.some(f=>/\.(csv|txt|json|md|log)$/i.test(f.name));
     const kind=small&&(docs||multi&&!canQuick||multi&&files.every(f=>/\.pdf$/i.test(f.name)))?'tools':
       canQuick?'quick':status.filee?'filee':'tools';
     render(kind);
   });
+  const engineBar=document.createElement('div');
+  engineBar.className='row';
+  engineBar.style.cssText='padding:4px 8px;gap:6px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line);font-size:11.5px';
+  engineBar.innerHTML=`<span class="badge ok">✓ ${tr('내장 도구 (JS/Rust)','Built-in (JS/Rust)')}</span>
+    <span class="badge ${status.filee?'ok':'dormant'}">${status.filee?'✓':'○'} Filee CLI ${status.filee?tr('사용 가능','Ready'):tr('미설치','Not installed')}</span>
+    <span class="badge ${status.jelly?'ok':'dormant'}">${status.jelly?'✓':'○'} Open Jellykit ${status.jelly?tr('사용 가능','Ready'):tr('미설치','Not installed')}</span>`;
   const row=document.createElement('div'),rail=document.createElement('nav'),buttons={};
   const body=document.createElement('div');
   const flex='flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:auto';
@@ -151,27 +157,62 @@ export function tabs(view,status,quick,file,bind,sourceBar){
   rail.style.cssText='display:flex;flex-direction:column;gap:6px;padding:4px;border-right:1px solid var(--line-strong)';
   body.style.cssText=flex;
   row.append(rail,body);
-  view.append(row);
+  view.append(engineBar,row);
   for(const [key,label] of [['quick',tr('변환','Convert')],['tools',tr('정리','Organize')],['jelly',tr('편집','Edit')]]){
     const b=document.createElement('button');
     b.dataset.task=key;
     b.textContent=label;
     b.style.cssText='padding:12px 6px;min-height:44px';
-    b.onclick=()=>{if(b.ariaPressed!=='true')render(key==='quick'&&!canQuick?'filee':key)};
+    if(key==='jelly'&&!status.jelly)b.title=tr('Open Jellykit 미설치 · 대체 도구 안내 보기','Open Jellykit not installed · view fallback');
+    b.onclick=()=>{if(b.ariaPressed!=='true')render(key==='quick'&&!canQuick?(status.filee?'filee':'quick'):key)};
     buttons[key]=b;
     rail.append(b);
+  }
+  function showFallback(host,title,desc){
+    const box=document.createElement('div');
+    box.style.cssText='padding:14px;display:flex;flex-direction:column;gap:10px;align-items:flex-start';
+    box.innerHTML=`<span class="badge warn">△ ${tr('외부 엔진 미설치','External engine not installed')}</span>
+      <strong>${title}</strong>
+      <p class="ums" style="margin:0">${desc}</p>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button type="button" class="primary btn-sm" data-fb="tools">${tr('내장 정리 도구 열기','Open built-in Organize')}</button>
+        <button type="button" class="btn-sm ghost" data-fb="quick">${tr('기본 이미지·PDF 변환','Basic Image/PDF Convert')}</button>
+      </div>`;
+    box.querySelector('[data-fb="tools"]').onclick=()=>render('tools');
+    box.querySelector('[data-fb="quick"]').onclick=()=>render('quick');
+    host.replaceChildren(box);
   }
   async function render(kind){
     const active=kind==='filee'?'quick':kind;
     for(const [key,b] of Object.entries(buttons)){
       b.className='btn-sm '+(active===key?'primary':'ghost');
       b.ariaPressed=String(active===key);
-      b.title=b.disabled?(key==='jelly'&&!status.jelly?tr('허브 PC 전용','Hub PC only'):tr('현재 선택으로 사용할 수 없습니다.','Unavailable for this selection')):b.textContent;
+      b.title=key==='jelly'&&!status.jelly
+        ? tr('Open Jellykit 미설치 · 내장 도구로 대체 가능','Open Jellykit not installed · fallback available')
+        : (b.disabled?tr('현재 선택으로 사용할 수 없습니다.','Unavailable for this selection'):b.textContent);
     }
     const port=bind?.(kind,files);
     body.replaceChildren();
     if(buttons[active].disabled){
       body.textContent=tr('32MB 이하로 선택하세요.','Select up to 32MB.');
+      return;
+    }
+    if(kind==='jelly'&&(!status.jelly||!small)){
+      showFallback(
+        body,
+        !status.jelly?tr('Open Jellykit이 설치되지 않았습니다','Open Jellykit is not installed'):tr('32MB 이하 파일만 편집할 수 있습니다','Only files up to 32MB can be edited'),
+        !status.jelly
+          ? tr('편집기는 선택형 외부 엔진(허브 PC 전용)입니다. 내장 JS/Rust 정리·이미지·PDF 변환 도구는 설치 없이 바로 사용할 수 있습니다.','The editor is an optional external engine (Hub PC only). Built-in JS/Rust organize and image/PDF tools work immediately.')
+          : tr('파일 크기를 줄이거나 나누어 선택하세요.','Select fewer or smaller files.')
+      );
+      return;
+    }
+    if(kind==='quick'&&!canQuick&&!status.filee){
+      showFallback(
+        body,
+        tr('Filee CLI 미설치 · 기본 변환 형식 외 파일','Filee CLI not installed · unsupported format for basic converter'),
+        tr('기본 내장 변환기는 이미지(JPG/PNG/WebP/BMP)와 PDF를 지원합니다. 다른 형식은 Filee CLI를 설치하거나 내장 정리 도구를 이용해 주세요.','Built-in conversion supports images (JPG/PNG/WebP/BMP) and PDF. Install Filee CLI for other formats or use built-in Organize.')
+      );
       return;
     }
     if(active==='quick'&&canQuick&&status.filee){

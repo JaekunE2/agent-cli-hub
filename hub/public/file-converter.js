@@ -1,6 +1,6 @@
 (() => {
   const extensions=['jpg','jpeg','png','webp','bmp','pdf'];
-  const app={id:'f-converter',name:'F_Converter',description:document.documentElement.lang==='en'?'Convert, organize and edit files':'파일 변환, 문서 정리 및 편집'};
+  const app={id:'f-converter',name:'F_Converter',builtin:true,description:document.documentElement.lang==='en'?'Convert, organize and edit files':'파일 변환, 문서 정리 및 편집'};
   function sourceBar(view,initial,update){
     const en=document.documentElement.lang==='en';
     const bar=document.createElement('div');
@@ -61,7 +61,7 @@
   status.then(tools=>{
     if(tools?.filee||tools?.jelly)actions[0].extensions=['*'];
   });
-  window.hubConvert={app,accepts:item=>actions[0].extensions.some(ext=>ext==='*'||ext===item.name?.split('.').pop().toLowerCase()),open};
+  window.hubConvert={app,builtin:true,accepts:item=>actions[0].extensions.some(ext=>ext==='*'||ext===item.name?.split('.').pop().toLowerCase()),open};
   async function open(item,url,refresh){
     const {openConversion}=await import('./convert-dialog.js');
     openConversion(item,url,refresh,async(host,source,bind)=>{
@@ -85,9 +85,9 @@
     await display(view.firstChild);
   }
   async function display(host,file,bind){
-    const tools=await status;
+    const tools=await status.catch(()=>({}));
     if(!host.isConnected)return;
-    const enabled=tools||{};
+    const enabled={...(tools||{}),builtin:true};
     const {tabs}=await import('./converter-suite.js');
     tabs(host,enabled,mount,file,bind,sourceBar);
   }

@@ -247,25 +247,29 @@ window.HubSidebarApps = {
   },
   defaultPinnedForApp(app) {
     const key = this.keyForApp(app);
+    if (key === 'convert') return true;
+    if (key === 'chbook') return Boolean(window.HUB_ADDONS?.isChbookConfigured?.());
     if (key === 'dots' || key === 'notebook' || !key.startsWith('apps:')) return true;
     return key === 'apps:muse-dots' || !!app?.sidebar;
   },
   listAllItems(installedApps = _sidebarInstalledApps) {
     const pins = readSidebarAppPins();
     const order = readSidebarAppOrder();
+    const chbookReady = Boolean(window.HUB_ADDONS?.isChbookConfigured?.());
     const items = [];
     const seen = new Set();
     for (const n of HubPlugins.nav()) {
       const key = String(n.key);
       if ((key === 'dots' || key === 'pickle') && installedApps?.some(a=>a.aiRelay||a.id==='ai-relay')) continue;
       if (key === 'ai-relay' && !installedApps?.some(a=>a.aiRelay||a.id==='ai-relay')) continue;
+      if (key === 'chbook' && !chbookReady) continue;
       if (seen.has(key)) continue;
       seen.add(key);
       const fixedBottom = isBottomFixedNav(n);
-      const pinned = fixedBottom ? true : (key in pins ? !!pins[key] : true);
+      const pinned = key === 'convert' ? (key in pins ? !!pins[key] : true) : (fixedBottom ? true : (key in pins ? !!pins[key] : true));
       items.push({ key, label: n.label, icon: n.icon || '🧩', kind: 'plugin', pinned, fixedBottom });
     }
-    if (!seen.has('chbook')) {
+    if (!seen.has('chbook') && chbookReady) {
       seen.add('chbook');
       const key = 'chbook';
       items.push({ key, label: 'CHBook', icon: '📘', kind: 'builtin', pinned: key in pins ? !!pins[key] : true, fixedBottom: false });
@@ -273,6 +277,7 @@ window.HubSidebarApps = {
     for (const app of installedApps || []) {
       if (!app?.id) continue;
       const key = this.keyForApp(app);
+      if (key === 'chbook' && !chbookReady) continue;
       if (seen.has(key)) continue;
       seen.add(key);
       const defPin = this.defaultPinnedForApp(app);
@@ -671,7 +676,7 @@ HubPlugins.register({
 
 HubPlugins.register({
   id: 'chbook',
-  nav: [{ key: 'chbook', icon: '📘', label: 'CHBook' }],
+  nav: [{ key: 'chbook', icon: '📘', label: 'CHBook', when: () => Boolean(window.HUB_ADDONS?.isChbookConfigured?.()) }],
   views: {
     async chbook() {
       setBar(`<div class="ops-toolbar chbook-head">
@@ -706,7 +711,7 @@ HubPlugins.register({
         $('[data-config]',v).onclick=()=>select({kind:'appearance',focusSection:'chbook'});
         return;
       }
-      const setName=()=>window.HUB_OPS.openCHBookWeb({config:cfg,onSave:retry});
+      const setName=()=>window.HUB_OPS.openCHBookWeb({config:cfg,onSave:()=>{void window.HUB_ADDONS?.refresh?.();retry();}});
       if(!cfg?.launchUrl||!cfg.displayName?.trim()){
         v.innerHTML=`<div class="empty chbook-connect">접속 명칭을 설정하면 외부 CHBook을 열 수 있습니다.
           <button data-chbook-connect>접속 명칭 설정</button></div>`;
@@ -734,6 +739,11 @@ HubPlugins.register({
     if (param === 'chbook') { select({ kind: 'chbook' }); return true; }
     return false;
   },
+});
+
+// Re-evaluate addon-gated sidebar entries (e.g., CHBook) when addon configuration changes.
+window.addEventListener('hub:addons-updated', () => {
+  try { addPluginNav(true); } catch {}
 });
 
 // ?open=<param> links (phone app, notifications) that the core does not know

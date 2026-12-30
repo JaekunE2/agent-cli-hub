@@ -26,6 +26,25 @@
           <p class="ums">기존 허브에서 한 번 저장한 뒤 설치본의 데이터 가져오기를 선택하세요. 글꼴, 사이드바, 분할 창 순서와 크기를 옮깁니다.</p>
           <button type="button" class="ghost btn-sm" data-bk-layout>현재 화면 배치 저장</button>
         </section>
+        <section class="pg-card" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px" data-bk-session-sec>
+          <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>3. 세션 백업 (외부/저장 드라이브)</strong>
+            <span class="badge dormant">원본 보존</span>
+          </div>
+          <label for="bkSessFolder" class="ums" style="margin:0">대상 폴더 경로</label>
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+            <input id="bkSessFolder" type="text" data-bk-sess-folder placeholder="예: E:\HubBackups" style="flex:1;min-width:160px">
+            <button type="button" class="btn-sm" data-bk-sess-validate>경로 검증</button>
+            <button type="button" class="btn-sm ghost" data-bk-sess-list>목록 조회</button>
+          </div>
+          <div data-bk-sess-diag class="ums" role="status" aria-live="polite" hidden></div>
+          <div data-bk-sess-list-host style="display:flex;flex-direction:column;gap:6px;max-height:180px;overflow:auto" hidden></div>
+          <div data-bk-sess-preview class="ums" style="border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--panel);white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto" hidden></div>
+          <div data-bk-gdrive-wrap data-addon-gate="gdrive"${window.HUB_ADDONS?.isDriveConnected?.() ? '' : ' hidden'} style="padding-top:6px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="ums" style="margin:0">☁ Google Drive 연결됨</span>
+            <button type="button" class="btn-sm" data-bk-gdrive>Google Drive로 백업</button>
+          </div>
+        </section>
         <div data-bk-status role="status" class="ums"></div>
       </div>`,
     });
@@ -35,7 +54,51 @@
     const previewEl = $('[data-bk-preview]', root);
     const applyBtn = $('[data-bk-apply]', root);
     const statusEl = $('[data-bk-status]', root);
+    const sessFolderEl = $('[data-bk-sess-folder]', root);
+    const sessDiagEl = $('[data-bk-sess-diag]', root);
+    const sessListEl = $('[data-bk-sess-list-host]', root);
+    const sessPrevEl = $('[data-bk-sess-preview]', root);
+    const gdriveWrap = $('[data-bk-gdrive-wrap]', root);
     let parsedBundle = null;
+
+    const fmtBytes = (b) => {
+      const n = Number(b);
+      if (!Number.isFinite(n) || n < 0) return '';
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+    };
+    const syncDriveGate = () => {
+      if (gdriveWrap) gdriveWrap.hidden = !window.HUB_ADDONS?.isDriveConnected?.();
+    };
+    window.addEventListener('hub:addons-updated', syncDriveGate);
+    d.addEventListener('close', () => window.removeEventListener('hub:addons-updated', syncDriveGate), { once: true });
+
+    const renderSessionList = (items, folder) => {
+      const list = Array.isArray(items) ? items : (Array.isArray(items?.backups) ? items.backups : (Array.isArray(items?.items) ? items.items : []));
+      sessListEl.hidden = false;
+      if (!list.length) {
+        sessListEl.innerHTML = '<p class="ums" style="margin:0">표시할 .gz 세션 백업 파일이 없습니다.</p>';
+        return;
+      }
+      sessListEl.innerHTML = list.map((it) => {
+        const name = String(it?.name || '');
+        const when = it?.mtime ? new Date(it.mtime).toLocaleString() : '';
+        const sizeTxt = fmtBytes(it?.bytes ?? it?.size);
+        return `<div style="display:flex;flex-direction:column;gap:4px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--panel)">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <code style="font-size:11.5px;min-width:0;overflow-wrap:anywhere">${esc(name)}</code>
+            ${sizeTxt ? `<span class="badge" style="font-variant-numeric:tabular-nums">${esc(sizeTxt)}</span>` : ''}
+          </div>
+          ${when ? `<span class="ums" style="margin:0">${esc(when)}${it?.agent ? ` · ${esc(it.agent)}` : ''}</span>` : ''}
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn-sm ghost" data-bk-sess-open="${esc(name)}" data-bk-sess-dir="${esc(folder)}">임시 열기 (읽기 전용)</button>
+            <button type="button" class="btn-sm" data-bk-sess-seed="${esc(name)}" data-bk-sess-dir="${esc(folder)}">요약으로 새 세션</button>
+          </div>
+        </div>`;
+      }).join('');
+    };
 
     fileInp.onchange = async () => {
       parsedBundle = null;
@@ -69,6 +132,154 @@
     };
 
     root.onclick = async (ev) => {
+      const valBtn = ev.target.closest('[data-bk-sess-validate]');
+      if (valBtn) {
+        const folder = sessFolderEl.value.trim();
+        valBtn.disabled = true;
+        sessDiagEl.hidden = false;
+        sessDiagEl.textContent = '경로를 검증하는 중…';
+        try {
+          const r = await api('/api/session/backup', {
+            method: 'POST', requireOk: true, body: { action: 'validate', folder },
+          });
+          const writable = r?.writable !== false && r?.ok !== false;
+          const freeTxt = fmtBytes(r?.freeBytes);
+          const msg = r?.message || r?.error || (writable ? '쓰기 가능한 백업 폴더입니다.' : '이 폴더에 쓸 수 없습니다.');
+          sessDiagEl.innerHTML = `<span class="badge ${writable ? 'ok' : 'lim'}">${writable ? '✓ 쓰기 가능' : '✕ 쓰기 불가'}</span>`
+            + `${freeTxt ? ` <span class="badge" style="font-variant-numeric:tabular-nums">여유 ${esc(freeTxt)}</span>` : ''}`
+            + ` <span style="margin-left:4px">${esc(msg)}</span>`;
+        } catch (err) {
+          sessDiagEl.innerHTML = `<span class="badge lim">✕ 검증 실패</span> <span style="margin-left:4px">${esc(err?.message || '경로를 확인할 수 없습니다.')}</span>`;
+        } finally {
+          valBtn.disabled = false;
+        }
+        return;
+      }
+      const listBtn = ev.target.closest('[data-bk-sess-list]');
+      if (listBtn) {
+        const folder = sessFolderEl.value.trim();
+        listBtn.disabled = true;
+        sessDiagEl.hidden = false;
+        sessDiagEl.textContent = '.gz 백업 목록을 조회하는 중…';
+        sessPrevEl.hidden = true;
+        try {
+          const r = await api('/api/session/backup', {
+            method: 'POST', requireOk: true, body: { action: 'list', ...(folder ? { folder } : {}) },
+          });
+          const count = Array.isArray(r) ? r.length : ((r?.backups || r?.items || []).length);
+          sessDiagEl.innerHTML = `<span class="badge ok">✓ 목록 조회 완료</span> <span style="font-variant-numeric:tabular-nums">${count}개</span>`;
+          renderSessionList(r, folder);
+        } catch (err) {
+          sessDiagEl.innerHTML = `<span class="badge lim">✕ 목록 실패</span> ${esc(err?.message || '목록을 불러오지 못했습니다.')}`;
+        } finally {
+          listBtn.disabled = false;
+        }
+        return;
+      }
+      const openBtn = ev.target.closest('[data-bk-sess-open]');
+      if (openBtn) {
+        const name = openBtn.dataset.bkSessOpen;
+        const folder = openBtn.dataset.bkSessDir || sessFolderEl.value.trim();
+        openBtn.disabled = true;
+        sessPrevEl.hidden = false;
+        sessPrevEl.textContent = '읽기 전용으로 여는 중…';
+        try {
+          const r = await api('/api/session/backup', {
+            method: 'POST', requireOk: true, body: { action: 'preview', name, ...(folder ? { folder } : {}) },
+          });
+          const rows = Array.isArray(r?.rows) ? r.rows : [];
+          const bodyTxt = rows.length
+            ? rows.map((row) => `${row.role === 'user' ? '나' : 'AI'} · ${row.text}`).join('\n\n')
+            : (r?.summary || r?.text || '표시할 대화 내용이 없습니다.');
+          sessPrevEl.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
+            <span class="badge c">👁 임시 열기 · 읽기 전용</span>
+            <button type="button" class="btn-sm ghost" data-bk-sess-clear>닫기</button>
+          </div><div>${esc(bodyTxt)}</div>`;
+        } catch (err) {
+          sessPrevEl.innerHTML = `<span class="badge lim">✕ 열기 실패</span> ${esc(err?.message || '백업을 열지 못했습니다.')}`;
+        } finally {
+          openBtn.disabled = false;
+        }
+        return;
+      }
+      if (ev.target.closest('[data-bk-sess-clear]')) {
+        sessPrevEl.hidden = true;
+        sessPrevEl.replaceChildren();
+        return;
+      }
+      const seedBtn = ev.target.closest('[data-bk-sess-seed]');
+      if (seedBtn) {
+        const name = seedBtn.dataset.bkSessSeed;
+        const folder = seedBtn.dataset.bkSessDir || sessFolderEl.value.trim();
+        seedBtn.disabled = true;
+        sessPrevEl.hidden = false;
+        sessPrevEl.textContent = '비파괴 시드 요약을 생성하는 중…';
+        try {
+          const r = await api('/api/session/backup', {
+            method: 'POST', requireOk: true, body: { action: 'seed', name, ...(folder ? { folder } : {}) },
+          });
+          const promptText = String(r?.seedPrompt || r?.prompt || r?.summary || '');
+          const lineageObj = r?.lineage && typeof r.lineage === 'object' ? r.lineage : null;
+          const lineageLabel = lineageObj
+            ? `${lineageObj.sourceBackup || name}${lineageObj.verifiedSha256 ? ` · ${String(lineageObj.verifiedSha256).slice(0, 8)}` : ''}`
+            : (r?.lineage || r?.parentId || name);
+          const turnBadge = lineageObj && Number.isFinite(Number(lineageObj.turnCount))
+            ? `<span class="badge" style="font-variant-numeric:tabular-nums">대화 ${Number(lineageObj.turnCount)}턴</span>`
+            : '';
+          sessPrevEl.innerHTML = `<div style="display:flex;flex-direction:column;gap:6px">
+            <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+              <span class="badge ok">🌱 비파괴 시드 생성됨</span>
+              <span class="badge dormant">원본: ${esc(lineageLabel)}</span>
+              ${turnBadge}
+            </div>
+            <div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(promptText || '요약 텍스트가 비어 있습니다.')}</div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn-sm primary" data-bk-seed-copy>시드 프롬프트 복사</button>
+              <button type="button" class="btn-sm ghost" data-bk-seed-insert>입력창에 넣기</button>
+            </div>
+          </div>`;
+          const copyBtn = $('[data-bk-seed-copy]', sessPrevEl);
+          const insertBtn = $('[data-bk-seed-insert]', sessPrevEl);
+          if (copyBtn) {
+            copyBtn.onclick = () => {
+              if (typeof window.copyText === 'function') void window.copyText(promptText, copyBtn);
+              else navigator.clipboard?.writeText(promptText).then(() => toast('시드 프롬프트를 복사했습니다.'));
+            };
+          }
+          if (insertBtn) {
+            insertBtn.onclick = () => {
+              const target = document.querySelector('#chatInput, [data-chat-input], textarea[name="prompt"]');
+              if (!target) { toast('현재 열린 대화 입력창이 없습니다. 복사해서 새 세션에 붙여넣으세요.'); return; }
+              target.value = target.value ? `${target.value}\n\n${promptText}` : promptText;
+              target.dispatchEvent(new Event('input', { bubbles: true }));
+              target.focus();
+              toast('시드 프롬프트를 입력창에 넣었습니다.');
+            };
+          }
+        } catch (err) {
+          sessPrevEl.innerHTML = `<span class="badge lim">✕ 시드 실패</span> ${esc(err?.message || '시드 요약을 만들지 못했습니다.')}`;
+        } finally {
+          seedBtn.disabled = false;
+        }
+        return;
+      }
+      const gdriveBtn = ev.target.closest('[data-bk-gdrive]');
+      if (gdriveBtn) {
+        gdriveBtn.disabled = true;
+        statusEl.textContent = 'Google Drive 백업을 준비하는 중…';
+        try {
+          const r = await api('/api/session/backup', {
+            method: 'POST', requireOk: true, body: { action: 'gdrive', folder: sessFolderEl.value.trim() },
+          });
+          statusEl.textContent = r?.message || 'Google Drive 백업을 완료했습니다.';
+          toast('Google Drive 백업을 완료했습니다.');
+        } catch (err) {
+          statusEl.textContent = err?.message || 'Google Drive 백업에 실패했습니다.';
+        } finally {
+          gdriveBtn.disabled = false;
+        }
+        return;
+      }
       const layoutButton = ev.target.closest('[data-bk-layout]');
       if (layoutButton) {
         layoutButton.disabled = true;

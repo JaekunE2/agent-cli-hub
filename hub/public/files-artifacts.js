@@ -1498,7 +1498,7 @@ function buildArtifactContextEntries(item, { sid = '', termId = '', itemUrl = ''
     } }] : []),
     ...(filePath ? [{ label: '경로 복사', icon: ICO.copy || '', action: () => copyText(filePath) }] : []),
     { divider: true },
-    { label: 'Google Drive에 업로드', icon: ICO.upload || '', action: () => dialog ? $('#avDrive', dialog).click() : uploadArtifactToDrive(item, { sid, termId }) },
+    ...(window.HUB_ADDONS?.isDriveConnected?.() ? [{ label: 'Google Drive에 업로드', icon: ICO.upload || '', action: () => dialog ? $('#avDrive', dialog).click() : uploadArtifactToDrive(item, { sid, termId }) }] : []),
     ...(filePath ? [{ label: '세션에 보내기', icon: ICO.arrowUpRight || '', action: () => dialog ? $('#avSend', dialog).click() : sendPathDialog(filePath) }] : []),
     ...(target ? [{ label: '이 결과에 질문', icon: ICO.chat || '', action: () => dialog ? $('[data-av-ask]', dialog).click() : askArtifactQuestion([item], target) }] : []),
     ...(onHide ? [{ divider: true }, { label: '목록에서 숨기기', icon: ICO.close || '', danger: true, action: onHide }] : []),
@@ -2002,7 +2002,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
         ${reviewable ? '<button type="button" class="btn-sm" data-av-refresh>새로고침</button>' : ''}
       </div>
       <div class="art-line"><strong>전달</strong>
-        <button type="button" class="btn-sm" id="avDrive">${ICO.upload} Google Drive에 업로드</button>
+        <button type="button" class="btn-sm" id="avDrive" data-addon-gate="gdrive"${window.HUB_ADDONS?.isDriveConnected?.() ? '' : ' hidden'}>${ICO.upload} Google Drive에 업로드</button>
         <button type="button" class="btn-sm" id="avSend">${ICO.arrowUpRight} 세션 선택 후 전송</button>
       </div>
       ${reviewable ? `<div class="art-line"><strong>검토</strong>

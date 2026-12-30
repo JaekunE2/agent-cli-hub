@@ -23,6 +23,7 @@ static HOSTS:tokio::sync::RwLock<()>=tokio::sync::RwLock::const_new(());
 mod credentials;
 mod ssh;
 pub(crate) use ssh::debug_python;
+pub mod browse;
 mod probe;
 mod slurm;
 mod api;
@@ -37,6 +38,7 @@ pub(crate) fn observe(h:Hub){jobs::observe(h.clone());access::restore(h)}
 pub(crate) fn routes()->Router<Hub>{
     Router::new().merge(access::routes())
         .route("/api/remote-cli/hosts",get(api::list))
+        .route("/api/remote-cli/ls",post(browse::list))
         .route("/api/term/remote-reattach",post(launch::reattach))
         .route("/api/gpu/remote",get(api::list))
         .route("/api/remote-cli/probe",post(api::update))

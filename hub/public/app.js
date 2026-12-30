@@ -2064,60 +2064,31 @@ async function toggleLang() {
   setTimeout(() => location.reload(), 4000);
 }
 async function openPhoneDrawer() {
-  const d = openDrawer({ title: '다른 기기에서 열기', bodyHTML: '<div class="remote-share" data-remote-share aria-busy="true">확인 중…</div>', width: 360, focus: true });
+  const d = openDrawer({ title: '다른 기기에서 열기', bodyHTML: '<div class="remote-share" data-remote-share aria-busy="true">확인 중…</div>', width: 380, focus: true });
   d.classList.add('drw-compact', 'remote-share-drawer');
-  const tunnel=document.createElement('section');
-  tunnel.className='quick-tunnel';
-  tunnel.hidden=true;
-  $('[data-remote-share]',d).after(tunnel);
-  const relayShortcut = document.createElement('div');
-  relayShortcut.style.cssText = 'margin-top:8px;padding-top:8px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px';
-  relayShortcut.innerHTML = '<span class="ums" style="margin:0">주소가 안 바뀌는 CHBook 고정 URL 릴레이 (외부 기기 관리)</span><button type="button" class="btn-sm primary" data-open-chbook-relay>열기</button>';
-  relayShortcut.querySelector('[data-open-chbook-relay]').onclick = () => { d.close(); window.openCHBookRelayDrawer?.(); };
-  tunnel.after(relayShortcut);
-  mountQuickTunnel(tunnel);
+  const body = $('[data-remote-share]', d);
   const r = await api('/api/remote').catch((e) => ({ error: e.message }));
   if (!d.isConnected) return;
-  const body = $('[data-remote-share]', d);
   body.removeAttribute('aria-busy');
-  const links = Array.isArray(r.urls) ? r.urls.flatMap(url => {
-    try {
-      const link = new URL(url);
-      return ['http:', 'https:'].includes(link.protocol) && !link.username && !link.password ? [link] : [];
-    } catch { return []; }
-  }) : [];
-  if (r.error || !links.length) {
-    body.textContent = r.error || (r.tailscaleInstalled
-      ? 'Tailscale은 설치됐지만 아직 연결되지 않았습니다. 트레이 아이콘에서 로그인/Connect 하세요.'
-      : 'Tailscale이 아직 설치되지 않았습니다.');
-    return;
+  if (window.HUB_PHONE_UI?.renderSimpleDrawer) {
+    return window.HUB_PHONE_UI.renderSimpleDrawer(body, r, {
+      mountQuickTunnel: (el) => mountQuickTunnel(el),
+      mountRelay: (el) => {
+        el.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="ums" style="margin:0">CHBook 고정 URL 릴레이</span><button type="button" class="btn-sm primary" data-open-chbook-relay>열기</button></div>';
+        el.querySelector('[data-open-chbook-relay]').onclick = () => { d.close(); window.openCHBookRelayDrawer?.(); };
+      },
+      resolveTarget: (entry) => {
+        if (r.nativeRemote) {
+          const target = r.targets?.[entry.index];
+          if (typeof target !== 'string' || !target.startsWith(entry.origin + '/?t=')) return null;
+          const q = new URL(target);
+          return q.origin === entry.origin && q.pathname === '/' && /^[a-f0-9]{64}$/.test(q.searchParams.get('t')) ? q.href : null;
+        }
+        const u = new URL(entry.url); u.searchParams.set('t', TOKEN); return u.href;
+      },
+    });
   }
-  const condition=link=>{
-    const h=link.hostname;
-    if(h.endsWith('.ts.net')||/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)||h.startsWith('[fd7a:115c:a1e0:'))return '같은 Tailscale 네트워크';
-    if(/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|\[f[cd])/.test(h)||h.endsWith('.local'))return '같은 내부 네트워크';
-    return '등록한 원격 주소에 접속 가능한 기기';
-  };
-  body.innerHTML=`<p class="remote-share-note">내 기기에서만 사용하세요. ${r.nativeRemote?'링크와 QR 코드는 5분간 한 기기에서 한 번만 사용할 수 있습니다.':'링크와 QR 코드에 접속 권한이 포함됩니다.'}</p>
-    <div class="remote-share-links">${links.map((link,i)=>`<section>
-      <strong>${condition(link)}</strong><small>${esc(link.host)} · ${link.protocol==='https:'?'HTTPS':'HTTP'}</small>
-      <button type="button" class="${!i?'primary':''}" data-remote-copy="${i}">${ICO.copy} 접속 링크 복사</button>
-      ${!i&&r.qr?`<details><summary>이 주소의 QR 코드 보기</summary><div class="qr" role="img" aria-label="접속 QR 코드">${r.qr}</div></details>`:''}
-    </section>`).join('')}</div>`;
-  body.querySelectorAll('[data-remote-copy]').forEach((button) => {
-    button.onclick = () => {
-      const link = links[Number(button.dataset.remoteCopy)];
-      if(r.nativeRemote){
-        const target=r.targets?.[Number(button.dataset.remoteCopy)];
-        if(typeof target!=='string'||!target.startsWith(link.origin+'/?t='))return;
-        const q=new URL(target);
-        if(q.origin!==link.origin||q.pathname!=='/'||!/^[a-f0-9]{64}$/.test(q.searchParams.get('t')))return;
-        return void copyText(q.href,button);
-      }
-      link.searchParams.set('t', TOKEN);
-      void copyText(link.href,button);
-    };
-  });
+  body.textContent = r.error || '접속 정보를 불러올 수 없습니다.';
 }
 const preferenceViewState = { expanded:new Set(), search:'', advanced:false };
 function markSettingMatches(view, words) {
@@ -4428,6 +4399,8 @@ function applyTopRightApp(appId, opts = {}) {
     setOpen(true);
   }
 
+  const syncGate = () => { btn.hidden = currentId === 'none' || (currentId === 'chbook' && window.HUB_ADDONS && !window.HUB_ADDONS.isChbookConfigured()); };
+  window.addEventListener('hub:addons-updated', syncGate); syncGate();
   btn.onclick = (e) => { e.stopPropagation(); void openPopup(); };
   closeBtn.onclick = () => setOpen(false);
   fullBtn.onclick = () => {

@@ -261,8 +261,10 @@ async function openCHBookActivity(scope) {
   $('[data-note]',drawer).onclick = () => chbookCompose('note',run);
   $('[data-request]',drawer).onclick = () => chbookCompose('request',run);
   await run();
+  if (scope !== 'local' && window.HUB_ADDONS && !window.HUB_ADDONS.isChbookConfigured()) return;
   const timer = setInterval(() => {
     if (!drawer.isConnected) clearInterval(timer);
+    else if (scope !== 'local' && window.HUB_ADDONS && !window.HUB_ADDONS.isChbookConfigured()) return;
     else if (!busy && !host.contains(document.activeElement) && !host.querySelector('details[open]')) run();
   }, 60000);
 }

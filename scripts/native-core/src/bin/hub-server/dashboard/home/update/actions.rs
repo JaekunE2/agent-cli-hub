@@ -15,7 +15,7 @@ use std::{
         LazyLock, Mutex,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Reply = (StatusCode, Json<V>);
@@ -36,6 +36,9 @@ static PROGRESS: LazyLock<Mutex<V>> = LazyLock::new(|| {
     }))
 });
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static PREFLIGHT_CACHE: LazyLock<Mutex<Option<(Instant, PathBuf, V)>>> =
+    LazyLock::new(|| Mutex::new(None));
+const PREFLIGHT_CACHE_TTL: Duration = Duration::from_secs(5);
 
 struct RunningGuard;
 impl Drop for RunningGuard {
@@ -332,6 +335,146 @@ fn local_info(repo_root: &Path, base_dir: &Path) -> V {
     })
 }
 
+fn read_git_dir(repo_root: &Path) -> Option<PathBuf> {
+    let dot_git = repo_root.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    if dot_git.is_file() {
+        let content = fs::read_to_string(&dot_git).ok()?;
+        let rest = content.trim().strip_prefix("gitdir:")?.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(rest);
+        return Some(if path.is_absolute() {
+            path
+        } else {
+            repo_root.join(path)
+        });
+    }
+    None
+}
+
+fn read_git_ref_commit(git_dir: &Path, ref_name: &str) -> String {
+    let common_dir = fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|s| {
+            let p = PathBuf::from(s.trim());
+            if p.is_absolute() { p } else { git_dir.join(p) }
+        });
+    let mut dirs = vec![git_dir.to_path_buf()];
+    if let Some(cd) = common_dir {
+        if cd != git_dir {
+            dirs.push(cd);
+        }
+    }
+    for dir in &dirs {
+        let loose = dir.join(ref_name);
+        if let Ok(raw) = fs::read_to_string(loose) {
+            let hex = raw.trim();
+            if hex.len() >= 7 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return hex.chars().take(7).collect();
+            }
+        }
+    }
+    for dir in &dirs {
+        if let Ok(packed) = fs::read_to_string(dir.join("packed-refs")) {
+            for line in packed.lines() {
+                if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                    continue;
+                }
+                if let Some((sha, name)) = line.split_once(' ') {
+                    if name.trim() == ref_name && sha.len() >= 7 {
+                        return sha.chars().take(7).collect();
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// Fast, subprocess-free local summary for GET `/api/system/update`.
+pub(super) fn fast_local_summary() -> V {
+    let (base_dir, repo_root) = current_dirs();
+    let root_version = fs::read_to_string(repo_root.join("VERSION"))
+        .ok()
+        .map(|s| {
+            let trimmed = s.trim_start_matches('\u{feff}').trim();
+            trimmed
+                .strip_prefix(['v', 'V'])
+                .unwrap_or(trimmed)
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let pkg = read_json_file(&base_dir.join("package.json"));
+    let version = if parse_semver(&root_version).is_some() {
+        root_version
+    } else {
+        pkg["version"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(crate::store::hub_version)
+    };
+    let mut is_git_repo = false;
+    let mut branch = String::new();
+    let mut commit = String::new();
+    if let Some(git_dir) = read_git_dir(&repo_root) {
+        is_git_repo = true;
+        if let Ok(head_raw) = fs::read_to_string(git_dir.join("HEAD")) {
+            let head = head_raw.trim();
+            if let Some(ref_name) = head.strip_prefix("ref:") {
+                let r = ref_name.trim();
+                branch = r
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(r)
+                    .to_owned();
+                commit = read_git_ref_commit(&git_dir, r);
+            } else if head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()) {
+                branch = "HEAD".to_owned();
+                commit = head.chars().take(7).collect();
+            }
+        }
+    }
+    json!({
+        "version": version,
+        "displayVersion": format!("v{version}"),
+        "isGitRepo": is_git_repo,
+        "branch": branch,
+        "commit": commit,
+    })
+}
+
+fn invalidate_preflight_cache() {
+    if let Ok(mut guard) = PREFLIGHT_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+pub(super) fn cached_preflight(terms: &[V]) -> V {
+    let (base_dir, repo_root) = current_dirs();
+    let running_terms = terms
+        .iter()
+        .filter(|t| t["exited"].is_null() && t["hibernation"].is_null())
+        .count();
+    if let Ok(guard) = PREFLIGHT_CACHE.lock() {
+        if let Some((at, ref cached_root, ref cached)) = *guard {
+            if cached_root == &repo_root && at.elapsed() < PREFLIGHT_CACHE_TTL {
+                let mut out = cached.clone();
+                out["runningTerms"] = json!(running_terms);
+                return out;
+            }
+        }
+    }
+    let fresh = preflight_info(&repo_root, &base_dir, terms);
+    if let Ok(mut guard) = PREFLIGHT_CACHE.lock() {
+        *guard = Some((Instant::now(), repo_root, fresh.clone()));
+    }
+    fresh
+}
+
 pub(super) fn preflight_info(repo_root: &Path, base_dir: &Path, terms: &[V]) -> V {
     let local = local_info(repo_root, base_dir);
     let is_git_repo = local["isGitRepo"].as_bool().unwrap_or(false);
@@ -367,7 +510,7 @@ pub(super) fn preflight_info(repo_root: &Path, base_dir: &Path, terms: &[V]) -> 
     })
 }
 
-fn current_progress() -> V {
+pub(super) fn current_progress() -> V {
     PROGRESS.lock().map(|p| p.clone()).unwrap_or_else(|_| {
         json!({
             "active": false,
@@ -432,6 +575,8 @@ fn build_local_state(st: &V, local: &V, terms: &[V]) -> V {
     let available = target.is_object()
         && compare_semver(text(&target["version"]), local_ver).is_gt();
     let pending = available && setting != "off" && st["skip"] != target["version"];
+    let (running_hash, disk_hash, restart_pending) =
+        crate::dashboard::home::integrity::binary_status();
     out["local"] = local.clone();
     out["available"] = if available { target.clone() } else { V::Null };
     out["pending"] = json!(pending);
@@ -441,12 +586,122 @@ fn build_local_state(st: &V, local: &V, terms: &[V]) -> V {
     } else {
         V::Null
     };
+    out["restartPending"] = json!(restart_pending);
+    out["runningHash"] = json!(running_hash);
+    out["diskHash"] = json!(disk_hash);
+    if st["audit"].is_object() {
+        out["audit"] = st["audit"].clone();
+    }
     out
 }
 
-fn is_desktop_asset(name: &str) -> bool {
+fn is_setup_asset(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".exe") || lower.ends_with(".msi") || lower.ends_with(".zip")
+    lower.ends_with(".exe") || lower.ends_with(".msi")
+}
+
+fn is_update_zip_asset(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".zip")
+}
+
+fn is_checksum_asset(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".sha256")
+        || lower.ends_with(".sha256sum")
+        || lower == "sha256sums.txt"
+}
+
+fn is_manifest_asset(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "update-manifest.json" || lower.ends_with("-manifest.json")
+}
+
+fn asset_sha256(asset: &V) -> Option<String> {
+    let digest = asset["digest"].as_str()?;
+    let hex = digest
+        .strip_prefix("sha256:")
+        .or_else(|| digest.strip_prefix("SHA256:"))
+        .unwrap_or(digest)
+        .trim();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+fn asset_json(a: &V) -> V {
+    let mut obj = json!({
+        "name": a["name"].as_str().unwrap_or(""),
+        "url": a["browser_download_url"].as_str().unwrap_or(""),
+        "size": a["size"].as_u64().unwrap_or(0),
+    });
+    if let Some(sha) = asset_sha256(a) {
+        obj["sha256"] = json!(sha);
+    }
+    obj
+}
+
+fn find_release_asset<'a>(
+    assets: Option<&'a [V]>,
+    pred: fn(&str) -> bool,
+    prefer: fn(&str) -> bool,
+) -> Option<&'a V> {
+    let list = assets?;
+    list.iter()
+        .find(|a| {
+            let n = a["name"].as_str().unwrap_or("");
+            a["state"].as_str() == Some("uploaded") && pred(n) && prefer(n)
+        })
+        .or_else(|| {
+            list.iter().find(|a| {
+                let n = a["name"].as_str().unwrap_or("");
+                a["state"].as_str() == Some("uploaded") && pred(n)
+            })
+        })
+        .or_else(|| {
+            list.iter().find(|a| {
+                let n = a["name"].as_str().unwrap_or("");
+                pred(n) && prefer(n)
+            })
+        })
+        .or_else(|| list.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))))
+}
+
+fn classify_release_assets(assets: Option<&Vec<V>>) -> V {
+    let slice = assets.map(Vec::as_slice);
+    let setup_raw = find_release_asset(slice, is_setup_asset, |n| {
+        let l = n.to_ascii_lowercase();
+        l.contains("setup") || l.contains("installer")
+    });
+    let update_raw = find_release_asset(slice, is_update_zip_asset, |n| {
+        n.to_ascii_lowercase().contains("update")
+    });
+    let checksum_raw = find_release_asset(slice, is_checksum_asset, |n| {
+        let l = n.to_ascii_lowercase();
+        l.contains("update") || l.contains("setup")
+    });
+    let manifest_raw = find_release_asset(slice, is_manifest_asset, |n| {
+        n.eq_ignore_ascii_case("update-manifest.json")
+    });
+
+    let desktop_asset = setup_raw.or(update_raw).map(asset_json);
+    let update_asset = update_raw.map(asset_json);
+    let checksum_asset = checksum_raw.map(asset_json);
+    let manifest_asset = manifest_raw.map(asset_json);
+    let primary_sha = update_raw
+        .and_then(asset_sha256)
+        .or_else(|| setup_raw.and_then(asset_sha256));
+
+    json!({
+        "desktopAsset": desktop_asset,
+        "updateAsset": update_asset,
+        "checksumAsset": checksum_asset,
+        "manifestAsset": manifest_asset,
+        "sha256": primary_sha,
+        "checksum": primary_sha,
+        "assetCount": assets.map_or(0, Vec::len),
+    })
 }
 
 enum FetchOutcome {
@@ -511,22 +766,7 @@ async fn fetch_latest_from_github(repo: &str, force: bool) -> Result<FetchOutcom
         return Err(format!("유효하지 않은 릴리즈 태그 형식입니다: {display}"));
     }
     let version = tag.strip_prefix(['v', 'V']).unwrap_or(&tag).to_owned();
-    let assets = rel["assets"].as_array();
-    let desktop_raw = assets.and_then(|list| {
-        list.iter()
-            .find(|a| {
-                is_desktop_asset(a["name"].as_str().unwrap_or(""))
-                    && a["state"].as_str() == Some("uploaded")
-            })
-            .or_else(|| list.iter().find(|a| is_desktop_asset(a["name"].as_str().unwrap_or(""))))
-    });
-    let desktop_asset = desktop_raw.map(|a| {
-        json!({
-            "name": a["name"].as_str().unwrap_or(""),
-            "url": a["browser_download_url"].as_str().unwrap_or(""),
-            "size": a["size"].as_u64().unwrap_or(0),
-        })
-    });
+    let classified = classify_release_assets(rel["assets"].as_array());
     Ok(FetchOutcome::Release(json!({
         "source": "release",
         "tag": tag,
@@ -535,7 +775,21 @@ async fn fetch_latest_from_github(repo: &str, force: bool) -> Result<FetchOutcom
         "notes": rel["body"].as_str().unwrap_or("").trim(),
         "url": rel["html_url"].as_str().unwrap_or(""),
         "publishedAt": rel["published_at"].as_str().unwrap_or(""),
-        "desktopAsset": desktop_asset,
+        "desktopAsset": classified["desktopAsset"].clone(),
+        "updateAsset": classified["updateAsset"].clone(),
+        "checksumAsset": classified["checksumAsset"].clone(),
+        "manifestAsset": classified["manifestAsset"].clone(),
+        "checksum": classified["checksum"].clone(),
+        "sha256": classified["sha256"].clone(),
+        "audit": {
+            "checkedAt": now_iso(),
+            "stage": "check",
+            "scope": "release-metadata",
+            "assetCount": classified["assetCount"].clone(),
+            "hasSetupAsset": classified["desktopAsset"].is_object(),
+            "hasUpdateAsset": classified["updateAsset"].is_object(),
+            "hasChecksumAsset": classified["checksumAsset"].is_object(),
+        },
     })))
 }
 
@@ -550,7 +804,20 @@ async fn preflight_handler(State(h): State<Hub>, headers: HeaderMap) -> Reply {
         .map(|(t, _)| t)
         .unwrap_or_default();
     let (base_dir, repo_root) = current_dirs();
-    match tokio::task::spawn_blocking(move || preflight_info(&repo_root, &base_dir, &terms)).await {
+    match tokio::task::spawn_blocking(move || {
+        let mut info = preflight_info(&repo_root, &base_dir, &terms);
+        let (running_hash, disk_hash, restart_pending) =
+            crate::dashboard::home::integrity::binary_status();
+        info["restartPending"] = json!(restart_pending);
+        info["runningHash"] = json!(running_hash);
+        info["diskHash"] = json!(disk_hash);
+        if let Ok(mut guard) = PREFLIGHT_CACHE.lock() {
+            *guard = Some((Instant::now(), repo_root, info.clone()));
+        }
+        info
+    })
+    .await
+    {
         Ok(info) => (StatusCode::OK, Json(info)),
         Err(_) => json_err(StatusCode::SERVICE_UNAVAILABLE, ERR_IO),
     }
@@ -611,6 +878,9 @@ async fn check_handler(State(h): State<Hub>, headers: HeaderMap, body: Bytes) ->
                 }
                 Ok(Some(FetchOutcome::Release(mut latest))) => {
                     st["error"] = V::Null;
+                    if latest["audit"].is_object() {
+                        st["audit"] = latest["audit"].clone();
+                    }
                     let latest_ver = text(&latest["version"]).to_owned();
                     if compare_semver(&latest_ver, &local_ver).is_gt() {
                         let found_at = if st["available"]["version"] == latest_ver {
@@ -763,7 +1033,25 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
         }
 
         set_progress("save", 94, "업데이트 로그 저장 중…", None, false);
+        invalidate_preflight_cache();
         let after_local = local_info(&repo_root, &base_dir);
+        let after_dirty_count = dirty_files(&repo_root).len();
+        let (running_hash, disk_hash, restart_pending) =
+            crate::dashboard::home::integrity::binary_status();
+        let audit = json!({
+            "stage": "apply",
+            "scope": "git-worktree",
+            "updatedAt": now_iso(),
+            "beforeCommit": text(&local["commit"]),
+            "afterCommit": text(&after_local["commit"]),
+            "beforeDirtyCount": dirty.len(),
+            "afterDirtyCount": after_dirty_count,
+            "stashed": stashed,
+            "usedFastForward": used_ff,
+            "restartPending": restart_pending,
+            "runningHash": running_hash,
+            "diskHash": disk_hash,
+        });
         let saved = {
             let Ok(_lock) = LOCK.lock() else {
                 set_progress("error", 0, "업데이트 상태 저장 실패", Some(ERR_IO), false);
@@ -781,6 +1069,7 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
                 } else {
                     V::Null
                 };
+                next["audit"] = audit.clone();
                 next["postUpdateNote"] = json!({
                     "version": tag,
                     "previousVersion": prev_display,
@@ -788,9 +1077,15 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
                     "notes": target["notes"].as_str().unwrap_or(""),
                     "url": target["url"].as_str().unwrap_or(""),
                     "desktopAsset": target["desktopAsset"].clone(),
+                    "updateAsset": target["updateAsset"].clone(),
+                    "checksumAsset": target["checksumAsset"].clone(),
+                    "manifestAsset": target["manifestAsset"].clone(),
+                    "checksum": target["checksum"].clone(),
+                    "sha256": target["sha256"].clone(),
                     "versionMismatch": after_local["versionMismatch"].clone(),
                     "detachedHead": after_local["isDetachedHead"].clone(),
                     "stashed": stashed,
+                    "audit": audit.clone(),
                     "updatedAt": now_iso(),
                 });
                 next["available"] = V::Null;
@@ -809,7 +1104,17 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
             None,
             false,
         );
-        (StatusCode::OK, Json(json!({ "ok": true, "version": tag })))
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "version": tag,
+                "restartPending": restart_pending,
+                "runningHash": running_hash,
+                "diskHash": disk_hash,
+                "audit": audit,
+            })),
+        )
     })
     .await;
 
@@ -895,6 +1200,20 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, err);
         }
 
+        invalidate_preflight_cache();
+        let after_local = local_info(&repo_root, &base_dir);
+        let (running_hash, disk_hash, restart_pending) =
+            crate::dashboard::home::integrity::binary_status();
+        let audit = json!({
+            "stage": "rollback",
+            "scope": "git-worktree",
+            "updatedAt": now_iso(),
+            "beforeCommit": text(&local["commit"]),
+            "afterCommit": text(&after_local["commit"]),
+            "restartPending": restart_pending,
+            "runningHash": running_hash,
+            "diskHash": disk_hash,
+        });
         let saved = {
             let Ok(_lock) = LOCK.lock() else {
                 set_progress("error", 0, "롤백 상태 저장 실패", Some(ERR_IO), false);
@@ -902,11 +1221,13 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
             };
             save_state_with_locked(|next| {
                 next["rollback"] = V::Null;
+                next["audit"] = audit.clone();
                 next["postUpdateNote"] = json!({
                     "version": rb_label,
                     "previousVersion": prev_display,
                     "name": format!("{rb_label} (롤백 완료)"),
                     "notes": "이전 버전으로 복구되었습니다.",
+                    "audit": audit.clone(),
                     "updatedAt": now_iso(),
                 });
             })
@@ -916,7 +1237,16 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
             return json_err(StatusCode::SERVICE_UNAVAILABLE, ERR_IO);
         }
         set_progress("done", 100, "이전 버전으로 복구되었습니다.", None, false);
-        (StatusCode::OK, Json(json!({ "ok": true })))
+        (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "restartPending": restart_pending,
+                "runningHash": running_hash,
+                "diskHash": disk_hash,
+                "audit": audit,
+            })),
+        )
     })
     .await;
 
@@ -1053,5 +1383,46 @@ mod tests {
         let list = dirty["dirtyFiles"].as_array().expect("dirtyFiles array");
         assert_eq!(list.len(), 1);
         assert!(list[0].as_str().unwrap_or("").contains("dirty.txt"));
+    }
+
+    #[test]
+    fn classify_release_assets_distinguishes_setup_zip_and_checksum() {
+        let assets = vec![
+            json!({
+                "name": "Agent-CLI-Hub-Setup.exe",
+                "browser_download_url": "https://github.com/o/r/releases/download/v1.0.0/Agent-CLI-Hub-Setup.exe",
+                "size": 1000,
+                "state": "uploaded",
+            }),
+            json!({
+                "name": "Agent-CLI-Hub-Update-1.0.0.zip",
+                "browser_download_url": "https://github.com/o/r/releases/download/v1.0.0/Agent-CLI-Hub-Update-1.0.0.zip",
+                "size": 500,
+                "state": "uploaded",
+                "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            }),
+            json!({
+                "name": "Agent-CLI-Hub-Update-1.0.0.zip.sha256",
+                "browser_download_url": "https://github.com/o/r/releases/download/v1.0.0/Agent-CLI-Hub-Update-1.0.0.zip.sha256",
+                "size": 90,
+                "state": "uploaded",
+            }),
+            json!({
+                "name": "update-manifest.json",
+                "browser_download_url": "https://github.com/o/r/releases/download/v1.0.0/update-manifest.json",
+                "size": 250,
+                "state": "uploaded",
+            }),
+        ];
+        let out = classify_release_assets(Some(&assets));
+        assert_eq!(out["desktopAsset"]["name"], "Agent-CLI-Hub-Setup.exe");
+        assert_eq!(out["updateAsset"]["name"], "Agent-CLI-Hub-Update-1.0.0.zip");
+        assert_eq!(out["checksumAsset"]["name"], "Agent-CLI-Hub-Update-1.0.0.zip.sha256");
+        assert_eq!(out["manifestAsset"]["name"], "update-manifest.json");
+        assert_eq!(
+            out["sha256"],
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(out["assetCount"], 4);
     }
 }

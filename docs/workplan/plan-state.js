@@ -6,7 +6,7 @@ window.WORKPLAN_STATE = {
     "branch": "dev_rust",
     "worktreePath": "D:\\Gitsource\\개인\\agent-cli-hub\\.hub-worktrees\\dev_rust",
     "sourcePrompt": "hub/data/project-prompts/22bdcb8672ed326a86d9a25620d948fd1613a84551f61000df5e99bc3e8b5f94.md",
-    "updatedAt": "2026-12-30T17:11:00+09:00",
+    "updatedAt": "2026-12-30T17:45:00+09:00",
     "totalItems": 66,
     "activeItems": 63,
     "deferredItems": 3,
@@ -1865,8 +1865,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-I",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "설치되거나 활성화되지 않은 애드온(#7, CHBook 알림, 구글 드라이브 등)의 버튼·배지·업데이트 알림을 자동 숨김 처리한다.",
       "rootCause": "가용성 플래그 게이트 없이 UI 컴포넌트가 정적으로 노출된다.",
@@ -1891,7 +1891,19 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-I — addon-gate.js(HUB_ADDONS 캐시/게이트, 릴레이/읽기전용 시 로컬 전용 호출 스킵), plugin-host.js(CHBook 사이드바 게이트, F_Converter 상시 노출), chbook-ui.js(미설정 시 백그라운드 폴링 스킵), app.js(#topRightAppBtn 게이트)",
+        "검증: check-native-chbook.cjs PASS, check-native-wave3-qa.cjs PASS (chbook=false, drive=false, convertAlwaysOn=true), build-fast -Release -Target server exit 0 (727.20s), hub-server 400/400 통과, check-native-wave3-qa WAVE3_QA_OK, check-code-health 0 위반(31파일), check-sources exit 0",
+        "미실행(R3): Playwright CHBook 설정 on→off→on 즉시 재등장/숨김 토글 확인 필요"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": false
+      },
+      "verState": {
+        "0": "",
+        "1": "pass"
+      }
     },
     {
       "id": 9,
@@ -2029,8 +2041,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-I",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "SSH/SFTP 원격 호스트 및 원격 폴더 지정 흐름을 간소화해 세션 연결을 쉽게 만든다.",
       "rootCause": "원격 경로 입력·자격증명 확인·폴더 탐색 동선이 분리되어 불편하다.",
@@ -2053,7 +2065,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-I — remote/browse.rs(POST /api/remote-cli/ls, 셸 인젝션 엄격 차단, 200개 상한), remote/probe.rs(diagnose_ssh_error 한국어 진단·시크릿 비노출), switch-gpu-ui.js(원격 폴더 즐겨찾기+폴더 찾아보기)",
+        "검증: check-native-remote.cjs PASS, check-native-wave3-qa.cjs PASS (remoteLsInjectionRejected=true), hub-server 400/400 PASS"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": "pass",
+        "1": "pass"
+      }
     },
     {
       "id": 13,
@@ -2150,8 +2172,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-I",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "백업 세션 저장 위치를 지정 드라이브(로컬/외부)로 설정하고, 불러올 때 원본을 덮어쓰지 않고 메모리 임시 조회 또는 정리 데이터 기반 새 세션을 만든다.",
       "rootCause": "백업 저장 타깃이 제한적이고 복원 시 무거운 원본 전체를 복원하는 경로뿐이다.",
@@ -2173,7 +2195,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-I + I5 — sessions/backup/rescue.rs(validate_target 비파괴 쓰기 프로브·여유공간·경로 탈출 차단, build_seed_payload SHA-256 계보 메타·시크릿 마스킹), backup/api.rs(action: validate/seed), backup-ui.js(세션 백업 섹션)",
+        "검증: check-native-backup.cjs PASS, check-native-wave3-qa.cjs PASS (backupValidate ok/writable/freeBytes/rejectedTraversal), hub-server 400/400 PASS",
+        "미실행(R3): 실제 .gz 세션 백업 파일 대상 임시 열기 및 요약 기반 새 세션 생성 UI 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 16,
@@ -2313,8 +2345,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-I",
       "priority": "P3",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "미연동/미사용 시 구글 드라이브 UI를 접거나 숨겨 공간을 절약하고, 사용 시 백업(#15)·산출물 저장과 바로 연동한다.",
       "rootCause": "실사용 빈도가 낮은 상태에서 고정 UI 공간을 차지한다.",
@@ -2336,7 +2368,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-I — files-artifacts.js(#avDrive 및 컨텍스트 메뉴 HUB_ADDONS.isDriveConnected 게이트), backup-ui.js(연결 시에만 Google Drive 백업 옵션 노출)",
+        "검증: check-native-gdrive.cjs PASS, check-native-wave3-qa.cjs PASS (drive=false), build-fast -Release -Target server exit 0 (727.20s), hub-server 400/400 통과, check-native-wave3-qa WAVE3_QA_OK, check-code-health 0 위반(31파일), check-sources exit 0",
+        "미실행(R3): Playwright Google Drive 연결됨 상태에서의 백업/업로드 UI 노출 확인 필요"
+      ],
+      "checksDone": {
+        "0": true
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 20,
@@ -2346,8 +2388,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-I",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "같은 네트워크·Tailscale·릴레이 링크가 여러 개여도 최적 접속 URL 1개를 자동 선택해 QR/링크로 제공하고 세부 주소는 접어둔다.",
       "rootCause": "접속 가능한 모든 URL과 옵션이 한 화면에 펼쳐져 복잡하다.",
@@ -2368,7 +2410,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-I — addon-gate.js(HUB_PHONE_UI.pickBestUrl 우선순위 Tailscale HTTPS→Tailscale HTTP/100.x→LAN→Relay, renderSimpleDrawer 단일 추천 QR/복사+<details> 접힘), app.js(openPhoneDrawer 위임, -27줄)",
+        "검증: check-native-wave3-qa.cjs PASS (bestUrl=https://my-pc.tail1234.ts.net), build-fast -Release -Target server exit 0 (727.20s), hub-server 400/400 통과, check-native-wave3-qa WAVE3_QA_OK, check-code-health 0 위반(31파일), check-sources exit 0",
+        "미실행(R3): Playwright #btnPhone 드로어 다중 주소 모킹 시 QR 표시 및 펼침 확인 필요"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 21,
@@ -2698,8 +2750,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-I",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "F_Converter의 Filee/Jellykit 변환·편집 기능을 별도 앱이 아닌 Hub 기본 도구로 편입해 산출물·파일 액션에서 바로 쓴다.",
       "rootCause": "강력한 변환 엔진이 이미 있음에도 별도 앱 진입점으로 분리되어 활용도가 떨어진다.",
@@ -2724,7 +2776,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-I — file-converter.js(builtin: true 상시 활성), converter-suite.js(내장 JS/Rust 도구 vs 선택 Filee/Jellykit 상태 분리), convert-dialog.js(엔진 배지·저장 안내)",
+        "검증: check-native-wave3-qa.cjs PASS (convertAlwaysOn=true), build-fast -Release -Target server exit 0 (727.20s), hub-server 400/400 통과, check-native-wave3-qa WAVE3_QA_OK, check-code-health 0 위반(31파일), check-sources exit 0",
+        "미실행(R3): converter 릴리스 체크 및 실제 파일 변환→산출물 등록 Playwright E2E 미실행"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": "",
+        "1": ""
+      }
     },
     {
       "id": 29,
@@ -2734,8 +2797,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-H",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "#57 업데이트 산출물과 연계해 업데이트 확인→변경 내용→다운로드→안전 적용 흐름을 정상화하고 깔끔한 UI로 개편한다.",
       "rootCause": "업데이트 패키지 산출과 클라이언트 상태 표기·적용 절차가 분리·노후화되어 있다.",
@@ -2760,7 +2823,18 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-H + OMH-12(I4) + K5 — update/view.rs(live progress/local.isGitRepo/preflight/rollback/K5/I4 감사 연결), update/actions.rs(릴리스 자산 분류·cached_preflight·restartPending), hub-update-ui.js(5상태 배지·체크섬·감사 요약·원복 안내)",
+        "검증: check-native-hub-update.cjs PASS (preflight/check ETag 304/dirty 409/rollback 400/remote 403), check-native-wave3-qa.cjs PASS (updateApi restartPending/isGitRepo/preflight), hub-server 400/400 PASS"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": "pass",
+        "1": "pass"
+      }
     },
     {
       "id": 30,
@@ -2890,8 +2964,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-H",
       "priority": "P2",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "오류 로그를 민감정보 마스킹·압축하고 상한 있는 정상 이미지만 첨부해 Discord 웹훅으로 전달한다(CHBook 선적재→Discord 릴레이 설계 포함).",
       "rootCause": "현재 메일 중심 리포트는 유연성이 낮고 로그/이미지 첨부 검증이 부족하다.",
@@ -2916,7 +2990,19 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-H — diagnostics/report.rs(server.log 마스킹+zip 압축<=4MiB, 매직바이트 PNG/JPEG/WebP<=5MiB/4096x4096 검증, CHBook 선적재, 수동 multipart Discord 웹훅), main.rs(DefaultBodyLimit 16MiB), hub-integrity-ui.js(openBugReport), #btnBugReport",
+        "검증: hub-server 400/400 PASS (scrub/forged/oversized/zip/multipart/webhook 단위 테스트), check-native-wave3-qa.cjs PASS (forged 400, valid PNG zipBytes=758/scrubbed=1/chbookStaged=true/discordHits=1, #btnBugReport 드로어 오픈/Esc 닫기), check-native-webhooks.cjs PASS"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true,
+        "2": true
+      },
+      "verState": {
+        "0": "pass",
+        "1": "pass"
+      }
     },
     {
       "id": 34,
@@ -3918,8 +4004,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-H",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "work_done",
+      "progress": 90,
       "deferredReason": "",
       "summary": "package-desktop.ps1 실행 시 Setup.exe뿐 아니라 경량 업데이트 아티팩트(update zip/manifest + SHA-256)도 함께 생성·검증한다.",
       "rootCause": "현재 전체 설치본만 산출해 인앱 업데이트(#29) 흐름과 연결되지 않는다.",
@@ -3941,7 +4027,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-H — release-manifest.cjs(--update-manifest), package-desktop.ps1(Agent-CLI-Hub-Update-<ver>.zip/.sha256/update-manifest.json/Setup.exe.sha256 고정 dist/ 이동), check-distribution.cjs(업데이트 아티팩트 검증 추가)",
+        "검증: node --check(release-manifest.cjs, check-distribution.cjs) 및 PowerShell 파서 검사 exit 0",
+        "미실행(R3): 전체 릴리스 package-desktop.ps1 실행 및 7z 아티팩트 실검증 미실행 (디스크/시간 절약, 릴리스 시 실행)"
+      ],
+      "checksDone": {
+        "0": false
+      },
+      "verState": {
+        "0": ""
+      }
     },
     {
       "id": 58,
@@ -4070,8 +4166,8 @@ window.WORKPLAN_STATE = {
       "wave": "W3",
       "track": "Track-H",
       "priority": "P1",
-      "status": "pending",
-      "progress": 0,
+      "status": "verified_pass",
+      "progress": 100,
       "deferredReason": "",
       "summary": "버그 리포트 버튼 옆에 설치 파일 무결성을 검사하고 누락·손상 시 복구/업데이트를 안내·진행하는 버튼을 추가한다.",
       "rootCause": "이미 존재하는 integrity.json / --verify-package 검증 로직이 UI 버튼으로 노출되어 있지 않다.",
@@ -4095,7 +4191,17 @@ window.WORKPLAN_STATE = {
       ],
       "retryCount": 0,
       "retryNote": "",
-      "workLog": []
+      "workLog": [
+        "2026-12-30: Track-H + OMH-12(I4) + K5 — dashboard/home/integrity.rs(설치 모드 integrity.json SHA-256 감사·개발 모드 코어 바이너리 감사·시작 해시 대비 restartPending), main.rs(init_startup_hash + GET /api/system/verify-integrity), hub-integrity-ui.js(openIntegrityCheck), #btnHubCheck",
+        "검증: hub-server 400/400 PASS (restart_pending_detection/verify_dev_mode/verify_installed_manifest_all_ok), check-native-wave3-qa.cjs PASS (mode=dev, checked=3, okCount=3, #btnHubCheck 드로어 오픈/모드 표시/Esc 닫기)"
+      ],
+      "checksDone": {
+        "0": true,
+        "1": true
+      },
+      "verState": {
+        "0": "pass"
+      }
     },
     {
       "id": 62,

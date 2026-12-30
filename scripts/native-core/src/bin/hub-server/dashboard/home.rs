@@ -2,6 +2,7 @@ use super::{Hub,State,Json,StatusCode,V,json};
 use axum::{extract::OriginalUri,http::HeaderMap};
 use crate::{history::policy,sessions};
 pub(crate) mod delegation;
+pub(crate) mod integrity;
 pub(crate) mod update;
 pub(crate) mod calendar;
 mod calendar_text;

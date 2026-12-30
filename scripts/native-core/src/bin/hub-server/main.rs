@@ -121,6 +121,7 @@ async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         schedule_write::watch(hub.clone());
     }
     store::updates::start(requested,hub.stop.subscribe());
+    dashboard::home::integrity::init_startup_hash();
     let app=Router::new()
         .merge(lifecycle::routes())
         .merge(remote::routes())
@@ -140,6 +141,9 @@ async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         .route("/api/system/update",get(dashboard::home::get))
         .route("/api/system/update/policy",post(dashboard::home::post))
         .route("/api/system/update/dismiss-note",post(dashboard::home::get))
+        .route("/api/system/verify-integrity",get(dashboard::home::integrity::handler))
+        .route("/api/diagnostics/report",post(diagnostics::report::handler)
+            .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/api/upload",post(upload::local))
         .route("/api/git/target",get(git_review::get).post(git_review::set))
         .route("/api/git/workspace",get(git_review::get))

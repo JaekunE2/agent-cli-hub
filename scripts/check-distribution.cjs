@@ -61,4 +61,38 @@ child.on('close',code=>{
   assert.equal(digest(),before,'Installer changed during verification');
   fs.writeFileSync(exe+'.sha256',before+'  '+path.basename(exe)+'\n');
   console.log('Verified installer payload files:',i);
+  const base=path.resolve(root,'..');
+  const manifestPath=path.join(base,'update-manifest.json');
+  if(fs.existsSync(manifestPath)){
+    const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+    assert(manifest&&typeof manifest==='object','Invalid update-manifest.json');
+    assert(typeof manifest.version==='string'&&manifest.version.trim().length>0,'Missing manifest version');
+    assert(Number.isInteger(manifest.fileCount)&&Array.isArray(manifest.entries),'Invalid manifest entries');
+    assert.equal(manifest.entries.length,manifest.fileCount,'Manifest fileCount mismatch');
+    for(const entry of manifest.entries){
+      assert(entry&&typeof entry==='object','Invalid manifest entry');
+      const rel=entry.path;
+      const hash=entry.sha256;
+      assert(typeof rel==='string'&&rel.length>0&&!path.isAbsolute(rel)&&!rel.split(/[\\/]/).includes('..'),'Invalid manifest entry path: '+rel);
+      assert(typeof hash==='string'&&/^[0-9a-f]{64}$/i.test(hash),'Invalid manifest entry sha256: '+rel);
+      const target=path.join(root,rel);
+      assert(fs.existsSync(target),'Manifest entry missing from payload: '+rel);
+      const actual=require('node:crypto').createHash('sha256').update(fs.readFileSync(target)).digest('hex');
+      assert.equal(actual.toLowerCase(),hash.toLowerCase(),'Manifest entry digest mismatch: '+rel);
+    }
+    if(manifest.archive){
+      assert.equal(path.basename(manifest.archive),manifest.archive,'Invalid manifest archive name');
+      assert(typeof manifest.archiveSha256==='string'&&/^[0-9a-f]{64}$/i.test(manifest.archiveSha256),'Invalid manifest archiveSha256');
+      const archivePath=path.join(base,manifest.archive);
+      assert(fs.existsSync(archivePath),'Update archive missing: '+manifest.archive);
+      const archiveHash=require('node:crypto').createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex');
+      assert.equal(archiveHash.toLowerCase(),manifest.archiveSha256.toLowerCase(),'Update archive SHA-256 mismatch');
+      const sidecar=archivePath+'.sha256';
+      if(fs.existsSync(sidecar)){
+        const recorded=fs.readFileSync(sidecar,'utf8').trim().split(/\s+/)[0];
+        assert.equal(recorded.toLowerCase(),archiveHash.toLowerCase(),'Update archive .sha256 sidecar mismatch');
+      }
+      console.log('Verified update archive:',manifest.archive,'entries:',manifest.fileCount);
+    }
+  }
 });
