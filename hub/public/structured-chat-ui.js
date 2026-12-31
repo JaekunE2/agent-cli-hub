@@ -829,6 +829,7 @@ function mountStructuredChat(view, gen, chat) {
     const message = chat.messages[index];
     if (message && (selection || message.text)) setQuote({ index, id: message.id, text: selection || message.text });
   };
+  window.HUB_UX?.bindMessageSwipe?.(host);
   window.messageQuote.bind(host, '[data-structured-row]', (row, selected) => quoteMessage(Number(row.dataset.structuredRow), selected));
   $('[data-structured-quote-clear]', quoteBar).onclick = () => setQuote(null);
   let runButton, effortRequest = 0;
@@ -1003,6 +1004,7 @@ function mountStructuredChat(view, gen, chat) {
     stopReceiving();
     posting = true;
     render();
+    if (action === 'stop') stop.textContent = '중단 요청 중…';
     if (action === 'send' || action === 'receipt') {
       status.classList.remove('sr-only');
       status.textContent = action === 'send' ? '전송 중' : '전송 상태 확인 중…';

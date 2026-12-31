@@ -1,8 +1,9 @@
 param(
-    [ValidateSet('server', 'pty', 'ccd', 'ai-usage', 'desktop', 'native', 'all')]
+    [ValidateSet('server', 'importer', 'pty', 'ccd', 'ai-usage', 'desktop', 'native', 'all')]
     [string]$Target = 'server',
     [switch]$CheckOnly,
     [switch]$Release,
+    [switch]$LocalServer,
     [switch]$Test,
     [switch]$Health,
     [switch]$Sources,
@@ -52,6 +53,10 @@ function Invoke-Checked {
 
 $verb = if ($Test) { 'test' } elseif ($CheckOnly) { 'check' } else { 'build' }
 $nativeArgs = @($verb, '--manifest-path', 'scripts/native-core/Cargo.toml', '--target-dir', $nativeTarget, '--locked', '-j', "$Jobs")
+if ($LocalServer) {
+    if ($Release -or $Target -notin @('server','importer')) { throw 'LocalServer requires server or importer without Release' }
+    $nativeArgs += @('--profile','local','--offline')
+}
 if ($Release) { $nativeArgs += '--release' }
 
 $desktopArgs = @($verb, '--manifest-path', 'desktop/Cargo.toml', '--target-dir', $desktopTarget, '--locked', '--offline', '-j', "$Jobs")
@@ -64,6 +69,7 @@ try {
     $env:TMP = $scratch
 
     switch ($Target) {
+        'importer' { Invoke-Checked -Program 'cargo' -Arguments ($nativeArgs + @('--bin', 'hub-import')) }
         'server'   { Invoke-Checked -Program 'cargo' -Arguments ($nativeArgs + @('--bin', 'hub-server')) }
         'pty'      { Invoke-Checked -Program 'cargo' -Arguments ($nativeArgs + @('--bin', 'ptyhost')) }
         'ccd'      { Invoke-Checked -Program 'cargo' -Arguments ($nativeArgs + @('--bin', 'ccd')) }

@@ -446,7 +446,7 @@ async function requestHub(path, { requireOk = false, responseAsBlob = false, def
   const deliveryStart=performance.now();
   const init = {
     ...opts,
-    headers: { 'x-token': TOKEN, 'content-type': 'application/json', ...(opts.headers || {}) },
+    headers: { 'x-token': TOKEN, ...(opts.body ? {'content-type':'application/json'} : {}), ...(opts.headers || {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   };
   const confirmed = data => data?.ok === true && (!launch || data.id) && (!streamInput || data.inputId === opts.body.inputId);
@@ -787,11 +787,10 @@ function openHubConnect() {
   };
 }
 function serverRecoveryRows(info) {
-  const r=info?.recovery;
-  if (!r) return '';
+  const r=info?.recovery||{}, last=info?.lastError;
   const time=at=>at ? new Date(at).toLocaleString(uiLocale()) : '확인 중';
   const row=(name,value)=>`<div class="srv-row"><span>${esc(name)}</span><span>${esc(value)}</span></div>`;
-  const last=info.lastError;
+  const hub=r.runtime || (r.node ? 'Node.js '+r.node : info?.runtime || (window.HUB_RELAY_NATIVE ? 'Rust' : '미확인'));
   const hint={
     ENOSPC:'디스크 여유 공간 확인',
     EACCES:'실행 계정과 파일 권한 확인',EPERM:'파일 잠금 및 권한 확인',
@@ -805,6 +804,7 @@ function serverRecoveryRows(info) {
     (r.readyAt ? row('API·터미널 복구',((r.readyAt-r.lostAt)/1000).toFixed(1)+' s') : '') : '') +
     (r.disconnectedAt ? row('터미널 연결 끊김',time(r.disconnectedAt)) : '')+
     (r.reattachedAt ? row('터미널 다시 연결',time(r.reattachedAt)) : '')+
+    row('실행 환경 · Hub / PTY',hub+' / '+(r.ptyRuntime || (r.ptyNode ? 'Node.js '+r.ptyNode : '미확인')))+
     (last ? row('최근 오류 · '+last.tag+' × '+last.count,time(last.at)) : '')+
     (hint ? row(last.code,hint) : '');
 }
@@ -948,15 +948,15 @@ function fmtTok(n) {
   return String(v);
 }
 window.fmtTok = fmtTok;
-
 const termDoneMotion = new Set();
-
 function interruptedTerm(t) {
   if (t?.directOutcome) return t.directOutcome === 'done' ? '' : t.directOutcome;
-  if (t?.turnStoppedAt || (t?.turnAborted && (!t.turnEndedAt || t.turnEndedAt >= (t.lastInputAt || 0)))) return 'stopped';
-  return '';
+  if (t?.turnActive || t?.status === 'busy' || terminalProgress.status(t)) return '';
+  const result=terminalProgress.outcome(t);
+  if(result)return result==='done'?'':result;
+  const since = Math.max(t?.lastInputAt || 0, t?.smartSubmission?.at || 0);
+  return (t?.turnStoppedAt && t.turnStoppedAt >= since) || (t?.turnAborted && (t.turnEndedAt || 0) >= since) ? 'stopped' : '';
 }
-
 const _seenSentAt = new Map();
 const termReadVersions = new WeakMap();
 let termReadVersion = 0;
@@ -988,7 +988,7 @@ function receiveTermSeen(event, before=Infinity) {
     const done=Number(t.turnEndedAt||t.lastOutputAt||0);
     if (doneAt!=null && doneAt!==done) continue;
     if (manual) {
-      if (done!==manual || t.status!=='idle' || t.lastInputAt>=manual) continue;
+      if (done!==manual || !completedTurn(t) || t.lastInputAt>=manual) continue;
       t.manualUnread=t.unreadDone=true;
       _seenSentAt.delete(key+':'+(t.sessionId||''));
       state.unreadTerms.add(key);
@@ -1016,7 +1016,7 @@ function markTermSeen(t) {
   const done=Number(t.turnEndedAt||t.lastOutputAt||0);
   const stamp = Math.max(Date.now(),done);
   const key = `${id}:${sid}`;
-  if (t.status==='idle' && termCompletionSeen(t) && !state.unreadTerms.has(id)) return;
+  if (completedTurn(t) && termCompletionSeen(t) && !state.unreadTerms.has(id)) return;
   const last = _seenSentAt.get(key);
   if (last && last.startedAt===t.startedAt && last.done===done && last.input===t.lastInputAt &&
       (last.pending || (!t.manualUnread && stamp-last.stamp<1500))) return;
@@ -1024,7 +1024,7 @@ function markTermSeen(t) {
   _seenSentAt.set(key,entry);
   const before=termReadVersion;
   const body={id,sessionId:sid,startedAt:t.startedAt,at:stamp};
-  if (t.status==='idle' && done>t.lastInputAt) body.doneAt=done;
+  if (completedTurn(t) && done>t.lastInputAt) body.at=done; // A later output must remain unread.
   void api('/api/term/seen', { method:'POST',requireOk:true,signal:AbortSignal.timeout(10000),body })
     .then(result=>{
       entry.pending=false;
@@ -1151,7 +1151,7 @@ function fireTermDoneNotice(t, nextState) {
     state.justDoneTerms.delete(id);
     state.unreadTerms.delete(id);
     termDoneMotion.delete('term:' + id);
-    const active = state.sel.kind === 'term' && String(state.sel.id) === id;
+    const active = viewingTerm(t);
     const status = outcome === 'failed' ? '작업 실패' : '작업 중단';
     const msg = status + ' · ' + label;
     const open = () => select({kind:'term',id});
@@ -1164,10 +1164,11 @@ function fireTermDoneNotice(t, nextState) {
     sessionGroupForEntry({kind:'term',item:t})?.muteCompletion;
   const pj = projectOfTerm(t);
   const task = pj && t.projectTask?.taskId ? (pj.tasks || []).find((x) => x.id === t.projectTask.taskId) : null;
-  const viewing = state.sel.kind === 'term' && String(state.sel.id) === id;
+  const viewing = viewingTerm(t);
   state.justDoneTerms.add(id);
 
   if (viewing) {
+    if(t.unreadDone && !t.manualUnread)markTermSeen(t);
     if (nextState !== 'exited' && t?.lastInputAt && t.turnEndedAt - t.lastInputAt >= 60000)
       window.hubStyleFx?.feedback?.($('#bar [data-session-tokens]') || $('#bar .badge'),'milestone');
     const wrap = $('#termwrap');
@@ -1288,7 +1289,7 @@ function paintActiveTermStatus() {
     if (pill.textContent !== meta.label) pill.textContent = meta.label;
     return;
   }
-  const justDone = st === 'idle' && state.justDoneTerms.has(String(t.id));
+  const justDone = st === 'idle' && (meta.completed || (!meta.dormant && !meta.checking && state.justDoneTerms.has(String(t.id))));
   pill.className = `term-live-pill ${startup || st === 'busy' ? 'busy' : justDone ? 'done' : st === 'exited' ? 'exited' : meta.dormant ? 'dormant' : 'idle'}`;
   pill.title = meta.dormant ? `${dormantHoursSetting()}시간 이상 입력·출력 활동 없음` : '';
   const html = startup ? esc(startup) : st === 'busy'
@@ -1299,10 +1300,9 @@ function paintActiveTermStatus() {
         ? `<span class="dot dead" style="width:6px;height:6px"></span>종료됨 (${t.exited})`
         : meta.dormant
           ? '<span class="dot dormant" style="width:6px;height:6px"></span>유휴'
-          : '대기';
+          : esc(meta.label);
   if (pill.innerHTML !== html) pill.innerHTML = html;
 }
-
 // ---------- data ----------
 function shouldSuppressTermDoneNotice(t, busyInfo, now = Date.now()) {
   if (!t || isEphemeralTerm(t) || t.restoring) return true;
@@ -1310,7 +1310,8 @@ function shouldSuppressTermDoneNotice(t, busyInfo, now = Date.now()) {
   const lastInputAt = Number(t.lastInputAt) || 0;
   const lastResizeAt = Number(t.lastResizeAt) || 0;
   const hadPostStartInput = !startedAt || lastInputAt > startedAt + 1500;
-  // Cold-boot CLI startup banner/spinner finishing without user input is not a completed task.
+  if (t.queuedChatCount || (t.status === 'unknown' && !t.turnEndedAt && !t.directOutcome && !terminalProgress.outcome(t))) return true;
+  if(t.turnEndedAt>Math.max(lastInputAt,startedAt))return false;
   if (startedAt && (now - startedAt) < 15_000 && !t.hasInitialPrompt && !hadPostStartInput) return true;
   // Terminal load/resize TUI redraw flicker without new input after resize.
   if (lastResizeAt && (now - lastResizeAt) < 6000 && (!busyInfo || busyInfo.at >= lastResizeAt - 2000) && lastInputAt < lastResizeAt) return true;
@@ -1563,7 +1564,7 @@ async function refreshOverview() {
     state.activeApiChats = o.activeApiChats || [];
     Object.assign(state, { live: o.live || [], consoles: o.consoles || [], terms: o.terms || [], err: o.consoleError || null, services: o.services || state.services, hubDown: false });
     if (typeof openChatTerminalControls==='function') openChatTerminalControls.revalidate?.();
-    // The terminal input can also be in a detached panel or a linked chat.
+    terminalProgress.update(state.terms);
     for (const input of document.querySelectorAll('#tin')) input._syncTerminalDraft?.();
     if (state.sel.kind === 'term') {
       const selected = terms => terms.find(t => String(t.id) === String(state.sel.id));
@@ -1635,7 +1636,7 @@ async function refreshOverview() {
       const cur = termStateOf(t);
       const prev = prevTermStates.get(id);
       const previous = previousById.get(id);
-      // Only carry newer read decisions across a snapshot of the same completion.
+      if (previous && !sameTermRequest(previous,t)) clearPendingTermDone(id);
       if (previous && previous.startedAt === t.startedAt && previous.sessionId === t.sessionId) {
         if (previous.seenAt) t.seenAt = Math.max(t.seenAt || 0, previous.seenAt);
         const version=termReadVersions.get(previous);
@@ -1669,9 +1670,7 @@ async function refreshOverview() {
       if (cur !== 'busy' && termCompletionSeen(t)) {
         clearReadCompletion(t);
       } else if (t.unreadDone && cur !== 'busy') {
-        const viewing = !document.hidden && ((state.sel.kind === 'term' && String(state.sel.id) === id) ||
-          (state.sel.kind === 'recent' && state.sel.id === t.sessionId));
-        if (viewing && !t.manualUnread) {
+        if (viewingTerm(t) && !t.manualUnread && !(booted && !resyncQuiet && (freshTurnEnd(previous,t)||termPendingDone.has(id)))) {
           state.unreadTerms.delete(id);
           markTermSeen(t);
         } else {
@@ -1701,12 +1700,12 @@ async function refreshOverview() {
           if (booted && prev === 'busy' && !startup && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
             fireTermDoneNotice(t, cur);
           }
-        } else if (booted && prev === 'busy' && cur === 'idle' && !startup && !t.needsInput && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
+        } else if (booted && cur === 'idle' && !startup && !t.needsInput && (freshTurnEnd(previous,t) || (prev==='busy' && sameTermRequest(previous,t))) && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
           if (!termPendingDone.has(id)) {
             const timer = setTimeout(() => {
               termPendingDone.delete(id);
               const latest = state.terms.find((x) => String(x.id) === id);
-              if (!latest || latest.startedAt !== t.startedAt) return;
+              if (!latest || !sameTermRequest(latest,t) || latest.queuedChatCount || latest.turnEndedAt!==t.turnEndedAt) return;
               const latestState = termStateOf(latest);
               const latestStartup = terminalStartupLabel(latest);
               if (latestState === 'idle' && !latestStartup && !latest.needsInput) {
@@ -1933,10 +1932,10 @@ function termLabel(t) {
   if (/^🔬/u.test(ownTitle)) return ownTitle; // research directors: the project slug says more than "BRIEF.md 기반 자율 연구 P1"
   const session = recentSession(t.sessionId || (t.agy && state.sel.kind === 'term' && state.sel.id === t.id ? state.sel.agyResume : null));
   const con = t.pid && state.consoles.find(c => c.managed && (c.pids || []).includes(t.pid));
-  // like the old hub and `ccd ls`: the name the CLI shows in its own window title first
-  const label = windowTitle(con?.title) || windowTitle(t.liveTitle)
-    || cleanSideTitle(session?.title) || windowTitle(ownTitle)
-    || cleanSideTitle(t.sessionName) || cleanSideTitle(session?.firstPrompt);
+  // A CLI window title can be the running command or model.
+  const label = cleanSideTitle(session?.title) || cleanSideTitle(t.sessionName)
+    || windowTitle(con?.title) || windowTitle(t.liveTitle) || windowTitle(ownTitle)
+    || cleanSideTitle(session?.firstPrompt);
   if (label) return label;
   if (/^(?:powershell|pwsh)(?:\.exe)?$/i.test(ownTitle)) return 'PowerShell';
   if (/^cmd(?:\.exe)?$/i.test(ownTitle)) return 'Command Prompt';
@@ -2036,8 +2035,7 @@ function liveTermState(t) {
   if (t.linkedTerm) return 'idle';
   if (t.directBusy || isDirectCallRunning(t.sessionId, t.id)) return 'busy';
   const s = t.pid && state.live.find((x) => consoleOf(x.pid)?.pids.includes(t.pid));
-  const st = s ? s.status : t.status;
-  return st === 'busy' ? 'busy' : 'idle';
+  return t.turnActive || t.status === 'busy' || s?.status === 'busy' || terminalProgress.status(t) ? 'busy' : 'idle';
 }
 function consoleStateOf(c) {
   const s = sessionOfConsole(c);
@@ -2070,18 +2068,19 @@ function termStatusMeta(t, now = Date.now()) {
   const needsWait = ['permission', 'confirmation', 'folder-trust', 'login', 'hooks-menu', 'term-dumb', 'copy-mode', 'conversation-lock'].includes(t.startupBlock) || !!t.needsInput || !!prompt;
   if (st === 'busy' && !needsWait) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (needsWait) return { state: 'idle', needsInput: true, dormant: false, label: prompt || '입력 대기', shortLabel: prompt || '입력 대기', badgeClass: 'wait', dot: 'wait', title: terminalStartupLabel(t) || '세션이 사용자 확인·입력을 기다리고 있습니다' };
-  const outcome = interruptedTerm(t);
+  const result=t.directOutcome||terminalProgress.outcome(t), outcome=interruptedTerm(t)||(result==='done'?'':result);
   if (outcome) {
     const failed = outcome === 'failed';
     const label = failed ? '작업 실패' : '작업 중단';
     return {state:'idle',outcome,label,shortLabel:failed?'실패':'중단',title:label,
       badgeClass:'warn',dot:'idle',dormant:isTermDormant(t,now)};
   }
-  if (termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
+  if (!t.turnEndedAt && termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: `${dormantHoursSetting()}시간 이상 새 작업이나 입력 없음` };
-  if (state.unreadTerms.has(String(t.id)) || (t.turnEndedAt>0 && t.turnEndedAt>=(t.lastInputAt||0)))
+  if (result==='done' || state.unreadTerms.has(String(t.id)) || (t.turnEndedAt>0 && t.turnEndedAt>=Math.max(t.lastInputAt||0,t.smartSubmission?.at||0)))
     return { state:'idle', completed:true, dormant:false, label:'완료', shortLabel:'완료', badgeClass:'ok', dot:'idle', title:'' };
-  return { state: 'idle', dormant: false, label: '대기', shortLabel: '대기', badgeClass: 'ok', dot: 'idle', title: '' };
+  const checking=t.status==='unknown' && !!t.sessionId && !t.linkedTerm && !!t.lastInputAt, label=checking?'확인 중':'대기';
+  return { state: 'idle', checking, dormant: false, label, shortLabel:label, badgeClass:checking?'wait':'ok', dot:'idle', title:'' };
 }
 function termStatusLabel(t) {
   return termStatusMeta(t).label;

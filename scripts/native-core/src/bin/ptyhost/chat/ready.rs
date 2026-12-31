@@ -14,6 +14,7 @@ pub(super) fn read(host:&Host,id:&str,b:&V)->Screen{
         if b["nativeChat"]==true&&s.blocked{s.navigation=crate::approval::startup::keys(lines)}
         s.draft=cache.parser.as_ref().is_some_and(|p|draft::present(p.screen()));
         s.frame=echo::scan(lines,b,agent.as_str().unwrap_or(""));
+        if agent=="codex"{s.busy=crate::approval::codex::signal(lines)==crate::approval::codex::Signal::Busy}
         if agent=="agy"{
             s.agy=agy::signal(lines);
             s.blank=cache.parser.as_ref().is_some_and(|p|{

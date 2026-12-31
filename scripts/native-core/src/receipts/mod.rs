@@ -21,8 +21,9 @@ fn agent(t:&V)->bool{
     t["exited"].is_null()&&matches!(t["agent"].as_str(),Some("claude"|"codex"|"agy"))
 }
 fn completed(t:&V)->bool{
-    agent(t)&&t["status"]=="idle"&&t["needsInput"]!=true&&t["turnAborted"]!=true&&
-    ts(&t["turnStoppedAt"])==0&&t["startupBlock"].as_str().unwrap_or("").is_empty()&&
+    agent(t)&&(t["status"]=="idle"||t["observedTurn"]=="done")&&t["needsInput"]!=true&&
+    t["turnActive"]!=true&&ts(&t["queuedChatCount"])==0&&(t["turnAborted"]!=true||t["observedTurn"]=="done")&&
+    ts(&t["turnStoppedAt"])<ts(&t["lastInputAt"])&&t["startupBlock"].as_str().unwrap_or("").is_empty()&&
     ts(&t["lastInputAt"])>0&&done(t)>ts(&t["startedAt"]).max(ts(&t["lastInputAt"]))
 }
 pub fn decorate(map:&V,t:&mut V){

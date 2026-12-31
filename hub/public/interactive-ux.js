@@ -375,7 +375,6 @@ window.HUB_UX = (() => {
   const SEEN_KEY = 'ach.lastSeenGi.v1' + hubRelayPrefix;
   const gitCache = new Map(); // cwd -> { at, data }
   const codeCache = new Map(); // key -> { at, data }
-  let gpuCache = { at: 0, data: null };
   let lastNetDown = false;
   let netHideTimer = null;
   let doneBannerTimer = null;
@@ -1230,7 +1229,7 @@ window.HUB_UX = (() => {
     doneBannerTimer = setTimeout(() => el.classList.remove('show'), 5200);
   }
 
-  // ---------- #13 Mobile Touch Swipe on Messages (Right=Quote, Left=Copy) ----------
+  // ---------- #13 Mobile Touch Swipe on Messages (both directions reference the message) ----------
   function bindMessageSwipe(msgsHost) {
     if (!msgsHost || msgsHost._uxSwipeBound) return;
     msgsHost._uxSwipeBound = true;
@@ -1239,7 +1238,7 @@ window.HUB_UX = (() => {
 
     msgsHost.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1) { endSwipe(false); return; }
-      const msg = e.target.closest('.msg[data-mi]');
+      const msg = e.target.closest('.msg[data-mi], .msg[data-structured-row]');
       if (!msg || e.target.closest('pre, code, table, button, a, input, textarea')) return;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
@@ -1261,13 +1260,13 @@ window.HUB_UX = (() => {
       dx = Math.max(-88, Math.min(88, curX));
       activeMsg.style.transition = 'none';
       activeMsg.style.transform = `translateX(${dx * 0.65}px)`;
-      const action = dx > trigger ? 'quote' : dx < -trigger ? 'copy' : '';
+      const action = dx > trigger ? 'quote' : dx < -trigger ? 'reference' : '';
       if (action !== (activeMsg.dataset.swipeDir || ''))
         window.hubStyleFx?.swipe?.(activeMsg,dx,e.touches[0].clientY,!!action);
       activeMsg.dataset.swipeDir = action;
     }, { passive: true });
 
-    const endSwipe = (commit, touch) => {
+    const endSwipe = (commit) => {
       if (!activeMsg) return;
       const msg = activeMsg;
       const finalDx = commit ? dx : 0;
@@ -1278,16 +1277,9 @@ window.HUB_UX = (() => {
       msg.style.transform = '';
       delete msg.dataset.swipeDir;
       msg.style.removeProperty('--swipe-y');
-      if (finalDx > trigger) {
-        msg.querySelector('[data-quote-mi]')?.click();
-      } else if (finalDx < -trigger) {
-        const button = msg.querySelector('[data-copy-mi]');
-        if (!button) return;
-        button._swipePoint = {x:(touch?.clientX ?? startX + finalDx) + scrollX, y:(touch?.clientY ?? startY) + scrollY};
-        try { button.click(); } finally { delete button._swipePoint; }
-      }
+      if (Math.abs(finalDx) > trigger) msg.querySelector('[data-quote-mi], [data-msg-action="quote"]')?.click();
     };
-    msgsHost.addEventListener('touchend', e => endSwipe(true, e.changedTouches?.[0]), { passive: true });
+    msgsHost.addEventListener('touchend', () => endSwipe(true), { passive: true });
     msgsHost.addEventListener('touchcancel', () => endSwipe(false), { passive: true });
   }
 
@@ -1331,15 +1323,15 @@ window.HUB_UX = (() => {
       const weeklyRem = hasWeekly ? remOf(cur.weekly) : null;
       const isWarn = (hasFive && fiveUsed >= 85) || (hasWeekly && weeklyUsed >= 85);
       const meterText = [
-        hasFive ? `5h ${fiveRem}%` : '',
-        hasWeekly ? `주 ${weeklyRem}%` : '',
+        hasFive ? `5시간 ${fiveRem}%` : '',
+        hasWeekly ? `주간 ${weeklyRem}%` : '',
       ].filter(Boolean).join(' · ');
-      const label = isWarn ? `⚠ ${meterText}` : meterText;
+      const label = `${isWarn ? '⚠ ' : ''}${meterText} 남음`;
       const tipParts = [];
       if (cur.label || cur.id) tipParts.push(String(cur.label || cur.id));
       if (hasFive) tipParts.push(`5시간: ${fiveRem}% 남음 (${fiveUsed}% 사용)`);
       if (hasWeekly) tipParts.push(`주간: ${weeklyRem}% 남음 (${weeklyUsed}% 사용)`);
-      tipParts.push(isWarn ? '클릭하여 계정 전환' : '클릭하여 추천 계정으로 전환');
+      tipParts.push('사용량 보기');
       const title = tipParts.join(' · ');
 
       if (!chip) {
@@ -1353,14 +1345,7 @@ window.HUB_UX = (() => {
       if (chip.classList.contains('warn') !== isWarn) chip.classList.toggle('warn', isWarn);
       if (chip.title !== title) chip.title = title;
       if (chip.getAttribute('aria-label') !== title) chip.setAttribute('aria-label', title);
-      chip._quotaTarget = { sid: sid || term?.sessionId || '', termId: term?.id || '' };
-      if (!chip._quotaBound) {
-        chip._quotaBound = true;
-        chip.onclick = () => {
-          const target = chip._quotaTarget || {};
-          if (typeof switchRecommended === 'function') switchRecommended(target.sid, target.termId, chip);
-        };
-      }
+      chip.onclick = () => select({kind:'usage',provider:agent});
     };
     if (window.HUB_DIRECT_CLI?.getCandidates) {
       window.HUB_DIRECT_CLI.getCandidates().then(apply).catch(() => {});
@@ -1699,50 +1684,6 @@ window.HUB_UX = (() => {
     }
   }
 
-  // ---------- #18 GPU Live Mini Gauge in Session Header ----------
-  async function syncGpuChip() {
-    if (document.hidden || matchMedia('(max-width: 760px)').matches) return;
-    const actions = document.querySelector('#bar .session-actions');
-    if (!actions || typeof api !== 'function') return;
-    let data = typeof state !== 'undefined' && state.gpu || gpuCache.data;
-    if (!data || (!state.gpu && Date.now() - gpuCache.at > 15_000)) {
-      try {
-        data = await api('/api/gpu');
-        gpuCache = { at: Date.now(), data };
-      } catch { return; }
-    }
-    if (!actions.isConnected || !data) return;
-    const gpus = Array.isArray(data.gpus) ? data.gpus : [];
-    const active = gpus.find((g) => Number(g.util ?? g.utilization ?? 0) >= 10) || null;
-    const qBusy = Boolean(data.active?.length || data.waiting?.length);
-    let chip = actions.querySelector('[data-ux-gpu-chip]');
-    if (!active && !qBusy) {
-      if (chip) chip.remove();
-      return;
-    }
-    const g = active || gpus[0];
-    if (!g) return;
-    const util = Math.round(Number(g.util ?? g.utilization ?? 0));
-    const temperature = g.tempC ?? g.temp;
-    const temp = temperature != null ? ` · ${Math.round(Number(temperature))}°C` : '';
-    const idx = g.index ?? 0;
-    if (!chip) {
-      chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'ghost btn-sm ux-gpu-chip';
-      chip.dataset.uxGpuChip = '1';
-      chip.title = 'GPU 실시간 상태 · 클릭하여 열기';
-      chip.onclick = () => { if (typeof select === 'function') select({ kind: 'gpu' }); };
-      chip.innerHTML = '<span class="dot" style="width:6px;height:6px"></span><span></span>';
-      actions.prepend(chip);
-    }
-    const label = `GPU${idx} ${util}%${temp}`;
-    if (chip.lastElementChild.textContent === label) return;
-    chip.classList.toggle('hot', Number(temperature || 0) >= 80);
-    chip.firstElementChild.className = util >= 10 ? 'dot busy' : 'dot idle';
-    chip.lastElementChild.textContent = label;
-  }
-
   // ---------- #19 Systemic Motion Engine (Shared-Element Glider, Gestures, Scroll Elevation, Micro-Interactions, Number Rolling) ----------
   const prefersReducedMotion = () => window.hubMotion.reduced();
 
@@ -1938,6 +1879,5 @@ window.HUB_UX = (() => {
     showFilePeek,
     hidePeek,
     syncNetStatus,
-    syncGpuChip,
   };
 })();

@@ -22,6 +22,7 @@ pub fn display(term:&Value,meta:&Value)->Value {
         if let Some(v)=meta[field].as_str(){out[field]=json!(v)}
     }
     keep_fast(meta,&mut out);
+    if meta["skipPermissions"]==true{out["skipPermissions"]=true.into()}
     let live=term["exited"].is_null()&&meta["hibernation"].is_null();
     out["queuedChatState"]=json!(meta["queuedChat"].as_array().and_then(|a|a.first())
         .map_or("",|r|queue::state(r,meta,&term["startedAt"],live)));

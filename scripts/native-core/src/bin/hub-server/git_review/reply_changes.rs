@@ -3,6 +3,7 @@ use super::*;
 use crate::schedule::storage::digest;
 use write::backup::capture;
 mod diff;
+pub(crate) mod chat;
 mod scope_view;
 mod overlap;
 pub(crate) use overlap::{Capture,begin};

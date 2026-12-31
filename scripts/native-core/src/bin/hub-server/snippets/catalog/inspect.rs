@@ -13,16 +13,18 @@ pub fn slot(src:&Path,dest:&Path)->&'static str{
 }
 pub fn review(cli:&str,state:&mut V,mcps:&V)->R<()>{
     let profile=Profile::load(cli)?;
-    let root=PathBuf::from(s(state,"vaultDir")).join("skills");
+    let installed=crate::store::link::resolve(cli,json!([])).is_ok();
     let mut found=std::collections::HashSet::new();
     for dir in &profile.dirs{
         for n in names(dir).unwrap_or_default(){
             let path=dir.join(&n);
-            if !path.is_file() && slot(&path,&root.join(&n))!="linked"{found.insert(n);}
+            if path.is_dir() && !n.starts_with('.'){found.insert(n);}
         }
     }
-    let count=profile.servers.keys().filter(|&n|mcps.get(n).is_none()).count();
+    let count=profile.servers.values().filter(|m|m["enabled"]!=false).count();
+    let root=PathBuf::from(s(state,"vaultDir")).join("skills");
     let mut out=profile.summary(cli);
+    out["installed"]=json!(installed);
     out["skillsCount"]=json!(found.len());
     out["mcpCount"]=json!(count);
     state["clis"][cli]=out;

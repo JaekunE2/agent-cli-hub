@@ -87,7 +87,8 @@ pub(super) fn load_config(root:&Path)->(String,String){
     let Ok((_,m))=object(root.join("manifest.json")) else{return ("auto".into(),String::new())};
     let sc=&m["skillCheck"];
     let runner=match s(sc,"runner"){
-        r@("auto"|"skillevaluator"|"local"|"cli"|"api")=>r,
+        "cli"|"api"=>"local",
+        r@("auto"|"skillevaluator"|"local"|"creator")=>r,
         _=>"auto"
     };
     let cli=match s(sc,"cli"){
@@ -99,18 +100,14 @@ pub(super) fn load_config(root:&Path)->(String,String){
 
 pub(super) fn save_config(root:&Path,b:&V)->R<V>{
     let runner=s(b,"runner");
-    if !matches!(runner,"auto"|"skillevaluator"|"local"|"cli"|"api"){return Err(BAD)}
-    let cli=match b.get("cli"){
-        None|Some(V::Null)=>"",
-        Some(v)=>{
-            let c=v.as_str().ok_or(BAD)?;
-            if !matches!(c,""|"claude"|"codex"|"agy"){return Err(BAD)}
-            c
-        }
-    };
+    if !matches!(runner,"auto"|"skillevaluator"|"local"|"creator"){return Err(BAD)}
+    if runner=="creator"&&!super::creator::ready(){return Err(BAD)}
+    if runner=="skillevaluator" && probe(root)["skillevaluatorReady"]!=true{return Err(BAD)}
+
     let (f,mut m)=object(root.join("manifest.json"))?;
-    let mut cfg=json!({"runner":runner});
-    if !cli.is_empty(){cfg["cli"]=json!(cli)}
+    let mut cfg=super::options::parse(b)?;
+    cfg["runner"]=json!(runner);
+
     m["skillCheck"]=cfg.clone();
     f.save(&m)?;
     Ok(json!({"ok":true,"skillCheck":cfg,"env":probe(root)}))
@@ -121,13 +118,13 @@ pub(super) fn probe(root:&Path)->V{
     let uvx=find_uvx();
     let (ready,reason)=check_skillevaluator(uvx.as_deref());
     let (runner,cli)=load_config(root);
-    let claude=find_exe("claude").is_some();
-    let codex=find_exe("codex").is_some();
-    let agy=find_exe("agy").is_some();
+    let installed=|name:&str|crate::store::link::resolve(name,json!([])).is_ok();
+    let (claude,codex,agy)=(installed("claude"),installed("codex"),installed("agy"));
+    let cfg=object(root.join("manifest.json")).map(|(_,m)|m["skillCheck"].clone()).unwrap_or_default();
     let mut available=vec!["auto","local"];
     if ready{available.push("skillevaluator")}
-    if claude||codex||agy{available.push("cli")}
-    available.push("api");
+    if super::creator::ready(){available.push("creator")}
+    let runner=if runner=="skillevaluator"&&!ready{"local".to_owned()}else{runner};
     json!({
         "ok":true,
         "uv":uv.as_ref().map(|p|p.to_string_lossy().into_owned()),
@@ -136,7 +133,7 @@ pub(super) fn probe(root:&Path)->V{
         "reason":reason,
         "setupCmd":SETUP_CMD,
         "runner":runner,
-        "cli":cli,
+        "cli":cli,"model":s(&cfg,"model"),"instructions":s(&cfg,"instructions"),"rules":cfg["rules"],
         "availableRunners":available,
         "clis":{"claude":claude,"codex":codex,"agy":agy}
     })

@@ -259,6 +259,7 @@ window.pickleChat = {
 };
 let pkRenderId = 0;
 async function pkReadInbox() {
+  if (typeof TOKEN === 'string' && !TOKEN) return {error:'피클은 허브 PC에서 열어 주세요.'};
   const r = await api('/api/plugins/pickle').catch(e => ({ error:e.message }));
   if (r?.error) return r;
   const list = rows => rows == null || (Array.isArray(rows) && rows.every(item => item && typeof item === 'object'));

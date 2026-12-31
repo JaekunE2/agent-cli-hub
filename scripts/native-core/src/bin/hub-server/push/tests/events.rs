@@ -1,4 +1,28 @@
 use super::*;
+#[test]
+fn observed_codex_turns(){
+    for status in ["done","failed","stopped"]{
+        let mut w=observe::Watch::default();
+        let mut t=term();
+        t["status"]="unknown".into();
+        t["observedTurn"]="busy".into();
+        t["turnEndedAt"]=0.into();
+        assert!(w.sample(&[t.clone()],2000).is_empty());
+        t["turnEndedAt"]=2400.into();
+        t["observedTurn"]=status.into();
+        t["lastOutputAt"]=3100.into();
+        crate::receipts::decorate(&json!({}),&mut t);
+        assert_eq!(t["unreadDone"],status=="done");
+        assert!(w.sample(&[t.clone()],2500).is_empty());
+        assert_eq!(w.sample(&[t.clone()],3200)[0]["status"],status);
+        assert!(w.sample(&[t.clone()],4000).is_empty());
+        t["turnEndedAt"]=4500.into();
+        t["queuedChatCount"]=1.into();
+        for at in [5000,6000]{assert!(w.sample(&[t.clone()],at).is_empty())}
+        crate::receipts::decorate(&json!({"sid:test":4500}),&mut t);
+        assert_eq!(t["unreadDone"],false);
+    }
+}
 fn term()->V{
     json!({"id":"1","startedAt":1000,"sessionId":"test","agent":"codex","status":"idle",
         "lastInputAt":1200,"turnEndedAt":1900,"lastOutputAt":1900,"customTitle":"기존 작업"})

@@ -1,0 +1,31 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async (page,width)=>{
+  await page.evaluate(()=>smartActions({status:'running',startedAt:Date.now()-10000,percent:50,
+    history:[{message:'[Build] 테스트 화면',percent:50,at:Date.now()}]},null,'details'));
+  const report=page.locator('[data-smart-report]');
+  assert.ok((await report.innerText()).includes('테스트 화면'));
+  assert.equal(await report.locator('details[open]').count(),0);
+  await report.locator('[data-report=history] > summary').focus();
+  await page.keyboard.press('Enter');
+  await report.locator('.smart-step').waitFor();
+  await report.evaluate(e=>Promise.allSettled(e.getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)));
+  assert.ok(await report.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await page.keyboard.press('Escape');
+  console.log(width,'progress details OK');
+  await page.evaluate(()=>viewAppearance());
+  await page.locator('[aria-controls="settings-sgNotifications"]').click();
+  await page.locator('[data-notify-device]').waitFor();
+  await page.locator('[data-notify-push]').click();
+  await page.locator('.push-device').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('[aria-controls="settings-sgMemory"]').click();
+  const open=page.locator('#sgMemory button');
+  if(await open.getAttribute('aria-expanded')!=='true')await open.click();
+  await page.locator('[data-memory-refresh]').click();
+  await page.waitForFunction(()=>/개/.test(document.querySelector('[data-memory-size]')?.textContent));
+  await page.locator('[data-open-shared]').click();
+  await page.locator('[data-shared-tools] [data-default-agent]').waitFor();
+  await page.keyboard.press('Escape');
+  console.log(width,'settings and memory OK');
+};

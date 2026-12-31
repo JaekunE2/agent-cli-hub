@@ -27,7 +27,7 @@ pub(in super::super) fn change(b:&V)->Result<V>{
             json!({"id":id,"label":label.chars().take(40).collect::<String>(),"codexHome":home,"mcpName":name,"defaultDotId":""})
         };
         if let Some(s)=b["defaultDotId"].as_str(){
-            if !s.is_empty()&&!code(s){return Err(INVALID)}
+            if !s.is_empty()&&!dot_id(s){return Err(INVALID)}
             p["defaultDotId"]=s.into()
         }
         let a=d["profiles"].as_array_mut().ok_or(IO)?;

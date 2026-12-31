@@ -13,7 +13,7 @@ try{
  await p.evaluate(()=>{applyTheme('light');applyStyle('sakuga');hubMotion.setMotion('standard');hubVfx.setLevel('vivid')})
  await p.waitForFunction(()=>customElements.get('sakuga-dial')&&window.hubSakuga?.enabled())
  const combo=p.locator('#skAlertCue')
- await p.click('.settings-index [aria-controls=settings-sgTopRightApp]')
+ await p.click('.settings-index [aria-controls=settings-sgNotifications]')
  assert.equal(await p.locator('#hubAlertCue').isVisible(),false)
  await combo.locator('.trig').click()
  await p.keyboard.press('ArrowDown')

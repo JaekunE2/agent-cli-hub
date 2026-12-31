@@ -22,6 +22,23 @@ pub(super) fn settings(app:&V,out:&mut V){
         &&raw.trim_end_matches('/')=="http://127.0.0.1:4792"{out["aiRelay"]=json!(true)}
 }
 
+#[test]
+fn text_port_is_resolved_without_exposing_other_fields(){
+    let mut app=json!({"settings":[{"key":"APP_PORT","type":"text","default":"4788"},
+        {"key":"EXTRA","type":"text"},{"key":"SECRET_PORT","type":"text","default":"5555"}],
+        "env":{"EXTRA":"private"},"entryUrl":"http://127.0.0.1:{{APP_PORT}}/"});
+    let mut out=json!({});
+    settings(&app,&mut out);
+    assert_eq!(out["viewUrl"],"http://127.0.0.1:4788/");
+    assert_eq!(out["env"],json!({"APP_PORT":"4788"}));
+    for invalid in ["0","70000","1234/x","12@host",""]{
+        app["env"]["APP_PORT"]=json!(invalid);
+        let mut out=json!({});
+        settings(&app,&mut out);
+        assert!(out.get("viewUrl").is_none());
+    }
+}
+
 pub(super) fn summary(app:&V,runs:&V,outputs:bool)->V{
     let mut item=public(app,runs);
     if outputs{

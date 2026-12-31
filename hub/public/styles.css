@@ -590,13 +590,13 @@ canvas.sakuga-fx[popover]::backdrop { background:transparent; pointer-events:non
     outline:2px dashed var(--text);outline-offset:-3px;
     background-image:repeating-linear-gradient(-45deg,transparent 0 6px,color-mix(in srgb,var(--text) 7%,transparent) 6px 8px);
   }
-  & .msg:is([data-swipe-dir="quote"],[data-swipe-dir="copy"])::before {
+  & .msg:is([data-swipe-dir="quote"],[data-swipe-dir="reference"])::before {
     position:absolute; top:var(--swipe-y,50%); translate:0 -50%; pointer-events:none;
     color:var(--on-accent); background:var(--accent-fill); font-weight:650; font-size:12px;
     padding:var(--sp-1); border-radius:var(--radius-sm); white-space:nowrap;
   }
   & .msg[data-swipe-dir="quote"]::before { content:"인용"; right:100%; margin-right:var(--sp-1); }
-  & .msg[data-swipe-dir="copy"]::before { content:"복사"; left:100%; margin-left:var(--sp-1); }
+  & .msg[data-swipe-dir="reference"]::before { content:"참조"; left:100%; margin-left:var(--sp-1); }
   &.sk-live .msg[data-swipe-dir]::before { animation:sakuga-pop 170ms ease-out; }
   & :is(.srow,.sgrp-block,.snav-subitem).is-dragging {opacity:.72}
   & :is(#sideResize,.chat-pv-resizer):is(.dragging,:focus-visible) {

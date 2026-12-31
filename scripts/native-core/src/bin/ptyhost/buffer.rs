@@ -8,8 +8,20 @@ pub struct History{
     chunks:VecDeque<(String,usize)>,
     units:usize,
     pub end:u64,
+    sizes:VecDeque<(u64,u16,u16)>,
 }
 impl History{
+    pub fn before_resize(&mut self,cols:u16,rows:u16){
+        if self.end==0||self.sizes.back().is_some_and(|s|s.0==self.end){return}
+        if self.sizes.len()==256{self.sizes.pop_front();}
+        self.sizes.push_back((self.end,cols,rows));
+    }
+    // End positions use the same UTF-16 offsets as JS String.slice.
+    pub fn sizes(&self,data:&str)->Vec<(u64,u16,u16)>{
+        if self.sizes.is_empty(){return vec![]}
+        let start=self.end.saturating_sub(data.encode_utf16().count() as u64);
+        self.sizes.iter().filter(|s|s.0>start).map(|&(end,c,r)|(end-start,c,r)).collect()
+    }
     pub fn folder(&self)->Option<&str>{self.folder.hint.as_deref()}
     pub fn push(&mut self,data:&str){
         self.folder.observe(data);
@@ -57,6 +69,16 @@ impl History{
         }
         out
     }
+}
+#[test]
+fn replay_sizes_follow_utf16_tail(){
+    let mut buf=History::default();
+    buf.push("ab한😀");
+    buf.before_resize(120,32);
+    buf.before_resize(100,29);
+    buf.push("끝");
+    assert_eq!(buf.sizes(&buf.last(4)),vec![(3,120,32)]);
+    assert!(buf.sizes("끝").is_empty());
 }
 #[test]
 fn bounded(){

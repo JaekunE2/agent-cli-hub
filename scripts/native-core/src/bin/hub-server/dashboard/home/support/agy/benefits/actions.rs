@@ -594,32 +594,6 @@ async fn post_connect(headers: HeaderMap, Json(body): Json<V>) -> Reply {
                 } else {
                     configured_profile.to_owned()
                 };
-                let _ = run_cmd_timeout(
-                    &gflow_cmd,
-                    &["auth", "logout", "--profile", &profile],
-                    Duration::from_secs(8),
-                );
-                #[cfg(windows)]
-                let spawn_res = Command::new("cmd.exe")
-                    .args([
-                        "/c",
-                        "start",
-                        "Flow Login",
-                        &gflow_cmd,
-                        "auth",
-                        "login",
-                        "--browser",
-                        "chrome",
-                        "--profile",
-                        &profile,
-                        "--account",
-                        &key,
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                #[cfg(not(windows))]
                 let spawn_res = Command::new(&gflow_cmd)
                     .args([
                         "auth",

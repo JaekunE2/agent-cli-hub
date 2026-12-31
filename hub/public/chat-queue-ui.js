@@ -1,5 +1,53 @@
 'use strict';
 
+const hasNarrowCodexSpinner = (lines) => {
+  if (!Array.isArray(lines) || !lines.length) return false;
+  const tail = lines.slice(-15);
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const line = String(tail[i] ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd();
+    if (/^\s*(?:─+\s*Worked for\b|Worked for\b|■?\s*Conversation interrupted)/i.test(line)) return false;
+    if (/^\s*[◦•]\s+Working\s*\(\d+[hms](?:\s+\d+[hms])*\s*[•·]\s*esc\b/i.test(line)) return true;
+  }
+  return false;
+};
+
+function supportsChatFollowup(term) {
+  return term?.supportsFollowup ?? (term?.agent === 'codex' && state.features?.deliveryReceipts);
+}
+
+// Promote the original queue row once. Never resubmit the prompt on a lost acknowledgement.
+async function deliverCodexFollowup(term, job, id, request = api) {
+  if (!id || !job || job.mode || job.fromCard || term.agent !== 'codex' || term.supportsFollowup === false ||
+      !job.sessionId || !job.startedAt || job.sessionId !== term.sessionId || job.startedAt !== term.startedAt ||
+      term.projectTask || term.linkedTerm || term.directBusy || term.needsInput || term.startupBlock) return false;
+  const {startedAt, sessionId} = job;
+  const termId = String(term.id);
+  const endpoint = '/api/term/chat-queue';
+  const scope = termScopeQuery(startedAt, sessionId);
+  const key = encodeURIComponent(termId);
+  const confirmed = res => [res.receipt, ...(res.receipts || [])].some(r => r?.id === id && r.state === 'confirmed');
+  try {
+    const opts = {requireOk:true, signal:AbortSignal.timeout(4000)};
+    const [queue, live] = await Promise.all([
+      request(endpoint+'?term='+key+scope,opts),
+      request('/api/term/read?id='+key+'&lines=30&input=1'+scope,opts)
+    ]);
+    if (confirmed(queue)) return true;
+    const row = queue.items?.[0];
+    if (!queue.live || row?.id !== id || row.state !== 'queued' || row.revision !== 1 ||
+        row.startedAt !== startedAt || !row.editable || row.afterTurn || row.afterOnly || row.blockedBy ||
+        row.otherSession || row.linkedTerm || row.replyId || !live.ok || live.agent !== 'codex' ||
+        String(live.id) !== termId || live.startedAt !== startedAt || live.sessionId !== sessionId ||
+        live.exited !== null || live.needsInput || live.startupBlock || live.hibernation || live.restoring ||
+        !(live.status === 'busy' || live.turnActive ||
+          (live.status === 'unknown' && hasNarrowCodexSpinner(live.lines)))) return false;
+    return confirmed(await request(endpoint,{...opts,method:'POST',body:{
+      termId,id,action:'send-now',revision:row.revision,expectedState:row.state,
+      startedAt,expectedStartedAt:startedAt,expectedSessionId:sessionId
+    }}));
+  } catch { return false; }
+}
+
 const chatQueueLabels = {
   queued: '전송 대기',
   submitting: 'CLI 제출 시도',
@@ -681,7 +729,7 @@ const offlineChat = (() => {
       if (result.handledElsewhere) removePendingChatMessage(job.host,entry);
       else {
         if (!result.ok) throw Object.assign(new Error(result.error || '터미널 입력을 확인하지 못했습니다.'),{delivery:result.delivery});
-        Object.assign(entry,{sending:false,queueLabel:'',queueId:result.queueId,promptDigest:result.promptDigest,until:Date.now()+30000});
+        Object.assign(entry,{sending:false,deliveredAt:result.queueId ? null : Date.now(),queueLabel:'',queueId:result.queueId,promptDigest:result.promptDigest,until:Date.now()+30000});
         paintChatPending(job.host);
       }
       job.host?._triggerPoll?.();
@@ -998,7 +1046,6 @@ function mountChatQueue(root, chatHost) {
           ${move(-1,'up','위로')}${move(1,'down','아래로')}</div>` : ''}
         ${item.error ? `<p class="ums">${esc(item.error)}</p>` : ''}
         ${sendNow || (blocked && !item.otherSession) ? `<div class="chat-queue-actions">
-          ${blocked || (live && !item.afterTurn && item.state==='queued') ? '<button type="button" class="btn-sm" data-queue-action="trace">전송 원인 추적</button>' : ''}
           ${live && /CLI 입력창/.test(item.error || '') ? '<button type="button" class="btn-sm" data-queue-action="inspect">터미널 확인</button>' : ''}
           ${sendNow ? '<button type="button" class="btn-sm" data-queue-action="send-now">즉시 보내기</button>' : ''}
           ${live && (item.state === 'uncertain'||item.afterOnly && item.state==='not-sent') ? '<button type="button" class="btn-sm" data-queue-action="retry">다시 전송</button>' : ''}
@@ -1066,6 +1113,7 @@ function mountChatQueue(root, chatHost) {
             const note = (response.receipts || []).find(r=>r.id===hint.queueId)?.coopNote;
             if (note) toast(note,5000);
             delivered = true;
+            hint.deliveredAt = Date.now();
             delete hint.queueId;
             delete hint.queueLabel;
             hint.until = Date.now() + 30000;
@@ -1221,11 +1269,6 @@ function mountChatQueue(root, chatHost) {
       if(!neighbor?.editable)return;
       edit.adjacent=neighbor.id;
       edit.neighborRevision=neighbor.revision;
-    }
-    if(action==='trace'){
-      const term=state.terms.find(t=>String(t.id)===String(termId));
-      return openChatTerminalControls(term,String(termId),text=>stageReviewInChat(text,[],{kind:'term',id:termId}),true,
-        {startedAt:target.startedAt || startedAt, sessionId});
     }
     if (action === 'inspect') return select({ kind: 'term', id: String(termId) }, IS_MOBILE ? 'screen' : 'split');
     if (action === 'retry' && row.dataset.state === 'uncertain'

@@ -33,7 +33,7 @@ pub(super) fn start(h:Hub,s:&'static Service){
             }
             let mut events=h.bus.subscribe();
             if let Ok((terms,_))=h.host.display(&h.auth.token).await{
-                let (terms,_)=crate::seen::decorate(terms);
+                let Ok((terms,_))=tokio::task::spawn_blocking(move||crate::seen::decorate(terms)).await else{continue};
                 for event in watch.sample(&terms,crate::usage::millis() as u64){
                     dispatch::notify(s,event);
                 }

@@ -32,8 +32,8 @@ const assert=require('node:assert/strict'),{chromium}=require('playwright');
   await p.getByText(/화면 두 프레임/).waitFor();
   assert.equal(health,2);
   await p.locator('#queue [data-chat-queue]').click();
-  await p.locator('[data-queue-action=trace]').click();
-  await p.locator('[data-delivery-steps]').getByText(/Hub 접수 → 전달 확인 필요/).waitFor();
+  await p.getByText(/전달 여부 확인 필요/).first().waitFor();
+  assert.equal(await p.locator('[data-queue-action=trace]').count(),0);
   assert.equal(writes,0);
   console.log('PASS queue diagnosis without resending and on-demand latency');
  }finally{await b.close();await app.close()}

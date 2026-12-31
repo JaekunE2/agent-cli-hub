@@ -34,7 +34,8 @@ async fn update(State(h):State<Hub>,x:HeaderMap,OriginalUri(u):OriginalUri,Json(
     serve(h,x,u,b,true).await
 }
 async fn serve(h:Hub,x:HeaderMap,u:Uri,b:V,write:bool)->Response{
-    if !local(&h,&x){return error(NO).into_response()}
+    let chat=matches!(u.path().strip_prefix("/api/dots/"),Some("list"|"messages"|"insights"|"send"|"relay/status"|"jobs"|"guide"|"sessions"));
+    if !(local(&h,&x)||chat&&local_chat(&h,&x)){return error(NO).into_response()}
     if !b.is_object(){return error(INVALID).into_response()}
     let result=tokio::task::spawn_blocking(move||{
         let op=u.path().strip_prefix("/api/dots/").ok_or(INVALID)?;

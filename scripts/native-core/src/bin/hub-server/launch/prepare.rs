@@ -5,6 +5,18 @@ mod folder;
 pub(super) mod lineage;
 pub(super) mod env;
 pub(super) use validate::check as validate;
+pub(crate) fn terminal_kinds()->V{
+    static KINDS:std::sync::LazyLock<V>=std::sync::LazyLock::new(||{
+        let mut kinds=json!({});
+        for key in ["claude","codex","agy","cursor"]{
+            kinds[key]=json!(crate::store::link::resolve(key,json!([])).is_ok());
+        }
+        // Checking a WSL distribution starts wsl.exe. Leave that probe to explicit launches.
+        for key in ["powershell","pwsh","cmd","gitbash"]{kinds[key]=json!(args::shell(key).is_ok())}
+        kinds
+    });
+    KINDS.clone()
+}
 pub(super) fn parent(b:&V)->Option<String>{
     let resolve=|v:&V|v.as_str().filter(|s|!s.is_empty()).map(String::from).or_else(||v.as_u64().map(|n|n.to_string()));
     resolve(&b["parentTermId"]).or_else(||resolve(&b["windowParent"]["termId"]))
@@ -12,11 +24,16 @@ pub(super) fn parent(b:&V)->Option<String>{
 pub(super) fn spec(b:&V,parent:&V,stamp:Option<String>,port:u16)->ResultV{
     build(b,parent,stamp,port,folder::choose(b,parent)?)
 }
-pub(crate) fn wake_agy(b:&V,cwd:&str,port:u16)->ResultV{
+pub(crate) fn wake_session(b:&V,t:&V,port:u16)->ResultV{
     validate(b,false)?;
-    if b["kind"]!="agy"||text(&b["resume"]).is_empty()||b["skipPermissions"]==true||cwd.is_empty(){return Err(invalid())}
-    let dir=folder::choose(&json!({"cwd":cwd}),&V::Null)?;
-    build(b,&V::Null,None,port,dir)
+    if b["kind"]!=t["agent"]||!matches!(text(&b["kind"]),"agy"|"claude"|"codex")||
+        text(&b["resume"]).is_empty()||b["resume"]!=t["sessionId"]||b["skipPermissions"]==true||
+        b["isolateWorktree"]==true||text(&t["cwd"]).is_empty(){return Err(invalid())}
+    let dir=if b["kind"]=="agy"{folder::choose(&json!({"cwd":t["cwd"]}),&V::Null)?}
+        else{folder::choose(b,&V::Null)?};
+    let mut req=b.clone();
+    if t["skipPermissions"]==true{req["skipPermissions"]=true.into()}
+    build(&req,&V::Null,None,port,dir)
 }
 pub(super) fn account(b:&V)->&str{
     let raw=text(&b["account"]);

@@ -39,6 +39,8 @@ fn current(fields: &[V], previous: &V, source: &V) -> V {
         let safe = match text(&field["type"]) {
             "bool" => matches!(value, "0"|"1"|"true"|"false"),
             "number" => key.ends_with("PORT") && value.parse::<u16>().is_ok(),
+            "text" => (key=="PORT"||key.ends_with("_PORT")) && value.bytes().all(|n|n.is_ascii_digit())
+                && value.len()<=5 && value.parse::<u16>().is_ok_and(|n|n>0),
             "select" => [prior,field].iter().all(|s| rows(&s["options"]).iter().any(|o| o["value"] == value)),
             _ => false,
         };

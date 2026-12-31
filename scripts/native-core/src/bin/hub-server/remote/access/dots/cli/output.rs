@@ -2,7 +2,7 @@ use super::*;
 mod scope;
 pub(super) fn dots(raw:&V)->Result<V>{
     if !raw.is_array(){return Err(OFFLINE)}
-    let v:Vec<_>=rows(raw).iter().filter(|d|profiles::code(text(&d["id"]))).take(256).map(|d|{
+    let v:Vec<_>=rows(raw).iter().filter(|d|profiles::dot_id(text(&d["id"]))).take(256).map(|d|{
         let p=&d["messaging_room_preview"]["message_preview"];
         let name=d["display_name"].as_str().or(d["name"].as_str()).unwrap_or("Dot");
         let avatar=text(&d["avatar_url"]);

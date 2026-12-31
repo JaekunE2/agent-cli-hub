@@ -61,12 +61,12 @@ function chatWorkCardHTML(result, open) {
     const attrs=file.hasDiff?`type="button" data-work-file="${path}" aria-label="${path} ${'변경 내용 보기'}"`:'';
     return `<${tag} class="chat-work-file${file.hasDiff?' ghost btn-sm':''}" ${attrs} title="${path}">
       <span><bdi>${name}</bdi><small>${path}</small></span>
-      ${hubLineCounts(file) || (file.hasDiff?'<small>줄 수 미확인</small>':'<small>비교 기록 없음</small>')}
+      ${hubLineCounts(file) || (file.hasDiff||result.gitSnapshot?'<small>줄 수 미확인</small>':'<small>비교 기록 없음</small>')}
     </${tag}>`;
   }).join('');
   return `<details class="chat-work-card" data-work-result="${esc(result.id)}"${open ? ' open' : ''}>
     <summary${files.length?' data-turn-open-diff':''}><span class="chat-work-summary">
-      <b>${files.length ? '이번 답변 · 파일 '+files.length+'개'+(result.moreFiles?' 이상':'')+' 변경' : '검증 내역'}</b>
+      <b>${files.length ? (result.gitSnapshot?'작업 중 Git 변경 · 파일 ':'이번 답변 · 파일 ')+files.length+'개'+(result.moreFiles?' 이상':'')+' 변경' : '검증 내역'}</b>
       ${known.length ? hubLineCounts(totals) : ''}
       ${partial ? '<small class="muted">'+(known.length?known.length+'개 기준':'줄 수 미확인')+'</small>' : ''}
       ${!files.length && status ? `<strong class="badge ok chat-work-verdict">${status}</strong>` : ''}

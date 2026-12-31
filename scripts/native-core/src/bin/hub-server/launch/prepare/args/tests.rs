@@ -1,4 +1,18 @@
 use super::*;
+
+#[test]
+fn resume_tracks_only_explicit_auto_approval(){
+    for kind in ["agy","claude","codex"]{
+        for enabled in [true,false]{
+            let mut m=json!({"agent":kind});
+            let args=cli(&json!({"kind":kind,"skipPermissions":enabled}),&mut "session".to_owned(),&mut m).unwrap();
+            let row=crate::term::display(&json!({}),&m);
+            assert_eq!(row["skipPermissions"]==true,enabled);
+            assert_eq!(args.to_string().contains("--dangerously-"),enabled);
+            assert!(args.to_string().contains("session"));
+        }
+    }
+}
 #[test]
 fn model_effort_and_resume_are_bound_to_the_cli(){
     let args=|name:&str,model:&str,effort:&str|{

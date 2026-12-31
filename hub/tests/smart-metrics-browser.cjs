@@ -29,6 +29,7 @@ const {chromium}=require('playwright');
    });
    assert.deepEqual(spans,[5000,2000,2000,1000,1000]);
    const report=p.locator('[data-smart-report]');
+   await report.locator('[data-report="extra"] > summary').click();
    await report.locator('[data-smart-timing] summary').click();
    await report.locator('[data-smart-usage] summary').click();
    const text=await report.innerText();

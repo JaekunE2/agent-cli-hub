@@ -11,9 +11,7 @@ fn spec(t:&V,port:u16)->Result<V>{
     prepare(t,&b,port)
 }
 pub(super) fn prepare(t:&V,b:&V,port:u16)->Result<V>{
-    let mut launch=if t["agent"]=="agy"{
-        crate::launch::wake_agy(b,text(&t["cwd"]),port)?
-    }else{crate::launch::project(b.clone(),false,port)?};
+    let mut launch=crate::launch::wake_session(b,t,port)?;
     launch["id"]=t["id"].clone();
     for k in ["ACH_TERM_ID","ACH_HUB_PARENT_TERM"]{launch["env"][k]=t["id"].clone()}
     Ok(launch)

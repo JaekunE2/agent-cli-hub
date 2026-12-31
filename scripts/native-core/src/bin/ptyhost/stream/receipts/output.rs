@@ -16,5 +16,5 @@ pub fn read(host:&Host,t:&Term,b:&V)->Reply{
     let reset=offset.is_none()||data.encode_utf16().count()!=limit;
     let data=if reset&&limit!=400000{t.buf.last(400000)}else{data};
     (200,json!({"ok":true,"cursor":format!("{prefix}{end}"),"data":data,
-        "reset":reset,"cols":t.cols,"rows":t.rows,"exited":t.exited}))
+        "sizes":t.buf.sizes(&data),"reset":reset,"cols":t.cols,"rows":t.rows,"exited":t.exited}))
 }

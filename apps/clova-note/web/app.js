@@ -2,6 +2,11 @@
 
 const $ = (s, root = document) => root.querySelector(s);
 const mobileLayout = matchMedia('(max-width: 820px)');
+document.addEventListener('toggle', event => {
+  if (event.target.matches('dialog[open]')) {
+    event.target.querySelector('[data-dialog-focus]:enabled')?.focus({ preventScroll: true });
+  }
+}, true);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const state = {

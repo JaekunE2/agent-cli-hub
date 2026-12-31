@@ -36,6 +36,13 @@ pub(super) fn get(args:&V,relay:bool)->Result<V>{
     if let Some(raw)=args["email"].as_str(){target=Some(email(raw).ok_or(BAD)?);}
     if let Some(key)=&target{keys.insert(key.clone());}
     if let Some(map)=cfg.as_object(){keys.extend(map.keys().filter_map(|k|email(k)).take(64))}
+    if let Ok(dir)=std::fs::read_dir("data/google-profiles"){
+        for entry in dir.flatten().take(64){
+            if entry.file_type().is_ok_and(|t|t.is_dir()){
+                if let Some(key)=entry.file_name().to_str().and_then(email){keys.insert(key);}
+            }
+        }
+    }
     for key in keys{accounts[&key]=item(&key,&cfg[&key],&tools)}
     let mut out=json!({"ok":true,"accounts":accounts,"cli":tools,"stale":true,"refreshing":false,"fetchedAt":0});
     if let Some(key)=target{live::attach(&mut out,key,args.get("force").is_some());}

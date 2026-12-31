@@ -1085,6 +1085,70 @@ function setTermsCount(count) {
   if (label && label.textContent !== String(count)) label.textContent = count;
 }
 
+function rowFavoriteAction(row) {
+  const star = row.querySelector('[data-fav]');
+  if (star) return {label:star.classList.contains('on')?'즐겨찾기 해제':'즐겨찾기', icon:ICO.star, onClick:()=>star.click()};
+  const recent = row.querySelector('[data-recent-actions]');
+  if (!recent) return null;
+  const key = 'sid:' + recent.dataset.recentActions;
+  const on = state.favs.has(key);
+  return {label:on?'즐겨찾기 해제':'즐겨찾기', icon:ICO.star, onClick:()=>setListedFavorite(key,[key],!on,recent)};
+}
+
+function favoriteOrderKey() {
+  return 'hub.side.favsOrder:' + hubRelayPrefix;
+}
+function favoriteKeys(entry) {
+  const sid = entry.sid || (entry.kind === 'term' && entry.item.sessionId);
+  return [...new Set([...(sid ? ['sid:'+sid] : []), entry.key, ...entry.allKeys])];
+}
+function orderFavorites(rows) {
+  try {
+    const rank = new Map(JSON.parse(localStorage.getItem(favoriteOrderKey()) || '[]').map((key,i)=>[key,i]));
+    if (!rank.size) return rows;
+    const pos = row => rank.get(favoriteKeys(row).find(key=>rank.has(key))) ?? -1;
+    return rows.sort((a,b)=>pos(a)-pos(b));
+  } catch { return rows; }
+}
+function saveFavoritesOrder(rows) {
+  try { localStorage.setItem(favoriteOrderKey(),JSON.stringify(rows.flatMap(favoriteKeys))); }
+  catch { toast('즐겨찾기 순서를 저장하지 못했습니다.'); return; }
+  renderSide();
+  if (state.termsTab==='favs') paintTermsBody();
+}
+function dropFavorite(key, target, pos) {
+  const rows = resolvedFavs();
+  const from = rows.findIndex(r=>r.key===key);
+  if (from<0 || target===key) return;
+  const [row] = rows.splice(from,1);
+  const to = rows.findIndex(r=>r.key===target);
+  if (to<0) return;
+  rows.splice(to+Number(pos==='after'),0,row);
+  saveFavoritesOrder(rows);
+}
+function showFavoriteOrder() {
+  const rows = resolvedFavs();
+  const title = r => r.kind==='term' ? termLabel(r.item) : r.kind==='proj' ? r.item.name : r.item ? sessionLabel(r.item) : r.sid;
+  const d = openDrawer({title:'즐겨찾기 순서 변경',focus:true,bodyHTML:'<div data-order-list></div>',
+    footerHTML:'<button data-drw-close>취소</button><button class="primary" data-save-order>저장</button>'});
+  const list = $('[data-order-list]',d);
+  function paint() {
+    list.innerHTML = rows.map((r,i)=>`<div class="m-row"><div class="m-row-main">${esc(title(r))}</div>
+      ${[-1,1].map(step=>`<button data-step="${step}" aria-label="${esc(title(r))} ${step<0?'위로':'아래로'}" ${rows[i+step]?'':'disabled'}>${step<0?'↑':'↓'}</button>`).join('')}</div>`).join('');
+  }
+  paint();
+  list.onclick = e=>{
+    const b=e.target.closest('[data-step]');
+    if (!b) return;
+    const i=[...list.children].indexOf(b.parentElement), j=i+Number(b.dataset.step);
+    if (!rows[j]) return;
+    [rows[i],rows[j]]=[rows[j],rows[i]];
+    paint();
+    (list.children[j].querySelector(`[data-step="${b.dataset.step}"]:enabled`) || list.children[j].querySelector(':enabled')).focus();
+  };
+  $('[data-save-order]',d).onclick=()=>{ d.close(); saveFavoritesOrder(rows); };
+}
+
 function paintTermsBody() {
   const host = $('#termsBody');
   if (!host) return;
@@ -1324,7 +1388,7 @@ function paintTermsBody() {
   if (host._favRows === favRows) return;
   host._favRows = favRows;
   const favHTML = favRows
-    ? `<div class="sheet">${favRows}</div>`
+    ? `${favorites.length>1?'<button class="btn-sm" data-sort-favs>즐겨찾기 순서 변경</button>':''}<div class="sheet">${favRows}</div>`
     : '<div class="h-empty-card"><b>즐겨찾기한 항목이 없습니다</b><div class="empty">프로젝트·터미널·최근 대화에서 ★로 고정하세요.</div><button type="button" data-pick-favorite>★ 최근 대화에서 선택</button></div>';
   if (typeof patchWidgetReadings !== 'function' || !patchWidgetReadings(host, host._favHTML, favHTML)) host.innerHTML = favHTML;
   host._favHTML = favHTML;
@@ -1380,6 +1444,7 @@ function viewTerms() {
       state.recentQuery = '';
       return viewTerms();
     }
+    if (e.target.closest('[data-sort-favs]')) return showFavoriteOrder();
     const tabBtn = e.target.closest('[data-terms-tab]');
     if (tabBtn) {
       state.termsTab = tabBtn.dataset.termsTab;

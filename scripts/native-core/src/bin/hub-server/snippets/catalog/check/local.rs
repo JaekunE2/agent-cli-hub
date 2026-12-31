@@ -61,7 +61,7 @@ fn issue(level:&str,rule:&str,line:Option<usize>,hint:&str)->V{
     json!({"level":level,"rule":rule,"line":line,"hint":hint})
 }
 
-pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>)->R<V>{
+pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>,rules:&V)->R<V>{
     let raw=if let Some(d)=draft{
         d.to_owned()
     }else{
@@ -71,6 +71,7 @@ pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>)->R<V>{
         let bytes=entry.1.as_deref().ok_or(MISS)?;
         String::from_utf8(bytes.to_vec()).map_err(|_|BAD)?
     };
+    let limit=|k:&str,default:usize|rules[k].as_u64().map(|n|n as usize).unwrap_or(default);
     let folder=id.file_name().and_then(|s|s.to_str()).unwrap_or_default();
     let mut issues=vec![];
     let mut errors=0u64;
@@ -114,7 +115,7 @@ pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>)->R<V>{
         if info.description.is_empty(){
             schema_ok=false;
             push("high","missing_description",Some(1),"머리말에 description 필드를 추가하세요.");
-        }else if info.description.chars().count()<12{
+        }else if info.description.chars().count()<limit("description",12){
             push("low","description_trigger",Some(1),"설명 첫 60자에 언제 사용하는지 구체적으로 적으세요.");
         }
     }
@@ -128,9 +129,9 @@ pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>)->R<V>{
         push("medium","body_heading",Some(body_line),"머리말 다음에 # 제목을 추가하세요.");
     }
     let line_count=raw.lines().count();
-    if line_count>500{
+    if line_count>limit("lines",500){
         quality_ok=false;
-        push("medium","line_count",Some(501),"긴 설명은 references/로 분리하세요.");
+        push("medium","line_count",Some(limit("lines",500).saturating_add(1)),"긴 설명은 references/로 분리하세요.");
     }
     if raw.len()>32*1024{
         quality_ok=false;
@@ -139,7 +140,7 @@ pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>)->R<V>{
 
     // 4. Structure check
     let top_files=v.files.iter().filter(|(rel,data)|data.is_some()&&rel.components().count()==1).count();
-    let struct_ok=top_files<=20;
+    let struct_ok=top_files<=limit("files",20);
     if !struct_ok{
         push("low","unexpected_file",None,"루트 파일이 많습니다. 보조 자료는 하위 폴더로 정리하세요.");
     }
@@ -188,7 +189,7 @@ mod tests{
     #[test]
     fn valid_skill_passes(){
         let md="---\nname: demo\ndescription: Use this skill when testing local static checks.\n---\n\n# Demo\n\nBody.\n";
-        let res=run(Path::new("demo"),&snap(md),None).unwrap();
+        let res=run(Path::new("demo"),&snap(md),None,&V::Null).unwrap();
         assert_eq!(res["engine"],"local");
         assert_eq!(res["status"],"passed");
         assert_eq!(res["score"],100);
@@ -197,7 +198,7 @@ mod tests{
     #[test]
     fn broken_skill_reports_issues(){
         let md="\u{feff}# No Frontmatter\nzero\u{200b}width\n";
-        let res=run(Path::new("demo"),&snap(md),None).unwrap();
+        let res=run(Path::new("demo"),&snap(md),None,&V::Null).unwrap();
         assert_eq!(res["status"],"failed");
         assert!(res["errors"].as_u64().unwrap()>=1);
         let rules:Vec<_>=res["issues"].as_array().unwrap().iter().map(|i|i["rule"].as_str().unwrap()).collect();
@@ -208,7 +209,7 @@ mod tests{
     #[test]
     fn name_mismatch_fails(){
         let md="---\nname: other\ndescription: Valid description for skill check.\n---\n\n# Demo\n";
-        let res=run(Path::new("demo"),&snap(md),None).unwrap();
+        let res=run(Path::new("demo"),&snap(md),None,&V::Null).unwrap();
         assert_eq!(res["status"],"failed");
         assert!(res["issues"].as_array().unwrap().iter().any(|i|i["rule"]=="name_mismatch"));
     }
@@ -225,7 +226,7 @@ mod tests{
                 (PathBuf::from("scripts/setup.sh"),Some(format!("{fake_key}\n{exfil}{bidi}").into_bytes())),
             ],
         };
-        let res=run(Path::new("demo"),&snapshot,None).unwrap();
+        let res=run(Path::new("demo"),&snapshot,None,&V::Null).unwrap();
         assert_eq!(res["status"],"failed");
         let rules:Vec<_>=res["issues"].as_array().unwrap().iter().map(|i|i["rule"].as_str().unwrap()).collect();
         assert!(rules.contains(&"supply_chain_secret"));

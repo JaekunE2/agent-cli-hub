@@ -45,6 +45,7 @@ impl Host{
                     m.as_ref().is_some_and(|pty|pty.resize(size).is_ok()));
                 if !done{return fail(409,"Resize failed")}
                 if t.meta["agent"]=="agy"{t.prompt.resize()}
+                if (t.cols,t.rows)!=(size.cols,size.rows){t.buf.before_resize(t.cols,t.rows)}
                 t.cols=size.cols;
                 t.rows=size.rows;
                 t.changed.send_replace(());

@@ -36,6 +36,10 @@ pub(super) fn choose(b:&V)->Result<V>{
     Ok(a)
 }
 pub(super) fn code(v:&str)->bool{!v.is_empty()&&v.len()<=80&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-:.".contains(&b))}
+pub(super) fn dot_id(v:&str)->bool{
+    !v.is_empty()&&v.len()<=256&&!v.starts_with('-')&&
+        v.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-:.~".contains(&b))
+}
 pub(super) fn mcp_name(v:&str)->bool{
     code(v)&&v.len()<=32&&!v.contains([':', '.'])
 }

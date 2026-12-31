@@ -43,7 +43,7 @@ const HubPlugins = (() => {
   const views = {};
   return {
     register(p) {
-      if (!p || !p.id || plugins.some((x) => x.id === p.id)) return;
+      if (!p || !p.id || p.id === 'requests' || plugins.some((x) => x.id === p.id)) return;
       plugins.push(p);
       Object.assign(views, p.views || {});
       try { renderSide(); } catch {}
@@ -589,9 +589,25 @@ HubPlugins.register({
   views: {
     'ai-relay'(sel) {
       const pane = ['settings','muse','pickle','integrated','duet','grok','bird'].includes(sel.pane) ? '?'+sel.pane : '';
-      const src = hubWebAppBase('ai-relay') + '/' + pane;
+      const local = window.HUB_NATIVE_WEB_APPS && !window.HUB_RELAY && !hubRelayPrefix &&
+        ['127.0.0.1:7777','localhost:7777'].includes(location.host);
+      if (local && !pane) {
+        mountDedicatedFrame('AI 대화',hubAuthUrl('/api/dots/app'),'ai-relay',
+          '<button class="btn-sm" data-ai-muse>Muse</button><button class="btn-sm" data-ai-pickle>피클</button><button class="btn-sm" data-ai-settings>연결 설정</button>');
+        $('#bar [data-ai-muse]').onclick=()=>select({kind:'ai-relay',pane:'muse'});
+        $('#bar [data-ai-pickle]').onclick=()=>select({kind:'pickle'});
+        $('#bar [data-ai-settings]').onclick=()=>select({kind:'ai-relay',pane:'settings'});
+        return;
+      }
+      if (local && sel.pane==='pickle') return select({kind:'pickle'});
+      const src = local ? 'http://127.0.0.1:4792/'+(sel.pane==='muse'?'muse/':pane) : hubWebAppBase('ai-relay') + '/' + pane;
       mountDedicatedFrame('AI 대화', src, 'ai-relay',
+        local ? '<button class="btn-sm" data-ai-back>Dot · 피클</button>' :
         '<button type="button" class="ghost btn-sm" data-relay-float>작은 창</button>');
+      if (local) {
+        $('#bar [data-ai-back]').onclick=()=>select({kind:'ai-relay'});
+        return;
+      }
       $('#bar [data-relay-float]').onclick=()=>{
         const doc=$('#view iframe[data-hub-frame]')?.contentDocument;
         const active=doc?.querySelector('[role=tab][aria-selected=true]')?.id;

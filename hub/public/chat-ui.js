@@ -487,9 +487,9 @@ function syncChatPending(container, pending, mode) {
   const only = pending.length===1 && pending[0];
   const label = (only?.held && '전송 보류 · 앞선 메시지를 확인하세요') || only?.queueLabel || (only?.queueId && '허브 접수 · CLI 전달 대기') || (only?.waiting && !paused && '앞선 메시지 전송 대기') || (paused ? '전송 보류 · 앞선 메시지를 확인하세요' : waiting ? '자동 전송 대기 · ' + waiting + '건'
     : stopped ? '작업 중단' : pending.some(item => item.sending) ? '전송 중…'
-    : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중');
+    : pending.every(item => item.deliveredAt) ? 'CLI 전달 완료 · 응답 대기 중' : activeWorking ? '전달 완료 · 응답 대기 중' : '대화 기록 반영 대기 중');
   const rows = pending.map(item => {
-    const status = item.queueLabel || (item.waiting || item.queueId ? '전송 대기' : item.sending && waiting ? '전송 중' : '');
+    const status = item.queueLabel || (item.waiting || item.queueId ? '전송 대기' : item.sending && waiting ? '전송 중' : item.deliveredAt ? 'CLI 전달 완료' : '');
     return { item, text:item.text, status:only ? '' : status };
   });
   const immediate = !!state.sendNow && !waiting && !pending.some(item => item.sending);
@@ -614,36 +614,6 @@ function chatDisplayPage(page) {
   return clean ? { ...page, messages: clean } : page;
 }
 
-// Keep the disclosure, keyboard focus and inner scroll position as tools arrive.
-function syncToolGroups(host, groups, terms) {
-  if (!groups.size) return;
-  for (const detail of host.querySelectorAll(':scope > details.toolgrp')) {
-    const { summary, rows } = groups.get(detail.dataset.tgKey);
-    if (detail._toolSummary !== summary) {
-      detail.firstElementChild.innerHTML = summary;
-      detail._toolSummary = summary;
-    }
-    const body = detail.lastElementChild;
-    const previous = detail._toolRows || [];
-    let start = 0, added = 0, same = 0;
-    while (previous[start]?.gi < rows[0].gi) start++;
-    while (rows[added]?.gi < previous[0]?.gi) added++;
-    while (added + same < rows.length && rows[added + same].gi === previous[start + same]?.gi &&
-      rows[added + same].m.text === previous[start + same].m.text) same++;
-    // Keep the first shared tool at its visual offset as either end of the window moves.
-    const kept = (start || added) && same && detail.open && body.children[start];
-    const offset = () => kept.offsetTop - body.firstElementChild.offsetTop;
-    const top = kept && body.scrollTop - offset();
-    for (let i = 0; i < start; i++) body.firstElementChild.remove();
-    while (body.childElementCount > same) body.lastElementChild.remove();
-    const html = list => list.map(x => `<div>${linkPaths(hl(x.m.text, terms))}</div>`).join('');
-    if (added) body.insertAdjacentHTML('afterbegin', html(rows.slice(0, added)));
-    if (added + same < rows.length) body.insertAdjacentHTML('beforeend', html(rows.slice(added + same)));
-    if (kept) body.scrollTop = Math.max(0, top + offset());
-    detail._toolRows = rows;
-  }
-}
-
 function formatLiveTermPreview(lines, maxLines = 14) {
   if (!Array.isArray(lines) || !lines.length) return '';
   const cleaned = lines
@@ -725,7 +695,7 @@ function parseInteractivePrompt(lines) {
     if (choicesReversed.length > 0) break;
   }
   const choices = choicesReversed.reverse();
-  if (choices.length < 2 || choices.filter(c => c.selected).length !== 1 || !choices.every((c, i) => c.num === i + 1)) return window.HUB_BULLET_PROMPT?.(body) || null;
+  if (choices.length < 2 || choices.filter(c => c.selected).length !== 1 || !choices.every((c, i) => c.num === i + 1)) return window.HUB_BULLET_PROMPT?.(cleaned) || null;
   const selectedIndex = choices.findIndex((c) => c.selected);
   const qStart = (() => {
     for (let i = firstChoiceIdx - 1; i >= Math.max(0, firstChoiceIdx - 8); i--) {
@@ -746,6 +716,12 @@ function parseInteractivePrompt(lines) {
   const multi = /space\s+toggle.*enter\s+submit/i.test(tailText);
   const key = JSON.stringify([question, selectedIndex, choices.map(c => c.label), multi]);
   return { question, choices, selectedIndex, key, multi };
+}
+
+function activeChatPrompt(read, lines, agent) {
+  const prompt = parseInteractivePrompt(read?.ok ? (read.inputLines?.length ? read.inputLines : read.lines) : lines);
+  if (prompt?.bullet && !prompt.active && agent === 'codex' && !read?.needsInput && !read?.responseKind) return null;
+  return prompt;
 }
 
 // Keep the latest turns mounted. The observer expands the window for short rows.
@@ -1914,7 +1890,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
   const positionKey = () => at < 0 && curSid ? 'cli:' + curSid : '';
   const saved = ChatFeed.position(positionKey());
   const openDetails = () => ({
-    tools: [...msgsHost.querySelectorAll('details.toolgrp[open]')].map(el => [el._toolRows.at(-1).gi, el.dataset.tgKey]),
+
     tokens: [...msgsHost.querySelectorAll('.msg-token-usage[open]')].map(el => el.dataset.tokenTurn),
     work: [...msgsHost.querySelectorAll('.chat-work-card[open]')].map(el => el.dataset.workResult),
   });
@@ -1959,7 +1935,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
   let matrixLog = false;
   const matrix = () => document.documentElement.dataset.theme === 'matrix';
   const logVisible = () => matrix() ? matrixLog : showLiveScreen;
-  const jump = at >= 0;
+  let jump = at >= 0;
   let stickyBottom = !jump && (!saved || saved.follow);
   let revealDirect = false;
   let lastScrollTop = 0;
@@ -1968,7 +1944,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     if (box.dataset.painted && container.clientHeight && !jump) {
       const follow = !detached() && ChatFeed.atEnd(container);
       const open = openDetails();
-      const keep = !follow || open.tools.length || open.tokens.length || open.work.length;
+      const keep = !follow || open.tokens.length || open.work.length;
       const anchor = !follow && ChatFeed.anchor(container, msgsHost);
       ChatFeed.remember(positionKey(), keep ? {follow,open,top:container.scrollTop,anchor,limit:msgLimit,renderedThrough} : null);
       // The live cache may have advanced past the page still on screen. Keep one small
@@ -2134,9 +2110,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
   }
   const termPreviewKey = lt => [curSid, lt.id, lt.sessionId, lt.startedAt, lt.lastInputAt, lt.turnEndedAt].join(':');
   function readChatTerm(lt,reads) {
-    return readChatPreview(termPreviewKey(lt), reads, () => api(
+    const request = () => api(
       `/api/term/read?id=${encodeURIComponent(lt.id)}&lines=30&input=1`+
-      termScopeQuery(lt.startedAt,curSid || lt.sessionId), { signal: readSignal(5000) }));
+      termScopeQuery(lt.startedAt,curSid || lt.sessionId), { signal: readSignal(5000) });
+    return reads ? readChatPreview(termPreviewKey(lt), reads, request) : request();
   }
   function readChatPreview(key, reads, start) {
     if (!reads.has(key)) {
@@ -2150,9 +2127,11 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     }
     return reads.get(key);
   }
+  const stopControl = chatStopControl(() => cardViewActive(), () => updateLiveBubble(lastMessages), msg => toast(msg, 5000, 'danger'));
   let liveRead = 0;
   function clearLivePreview() {
     ++liveRead;
+    stopControl.reset();
     answerFeed.close();
     liveHost.replaceChildren();
     wasWorking = false;
@@ -2269,22 +2248,13 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       }
     }
     connection('term', !lt || termRead?.ok);
-    const hasNarrowCodexSpinner = (lines) => {
-      if (!Array.isArray(lines) || !lines.length) return false;
-      const tail = lines.slice(-15);
-      for (let i = tail.length - 1; i >= 0; i--) {
-        const line = String(tail[i] ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd();
-        if (/^\s*Worked for\b/i.test(line)) return false;
-        if (/^\s*◦\s+\S/.test(line)) return true;
-      }
-      return false;
-    };
     const procBusy = liveProc?.status === 'busy';
     const hasFreshTermStatus = !!(termRead?.ok && termRead?.status);
     const codexView = (lt?.agent || ag) === 'codex';
     const narrowBusy = !!(codexView && termRead?.ok && hasNarrowCodexSpinner(termRead.lines));
     const termBusy = hasFreshTermStatus ? termRead.status === 'busy' : !!(lt?.status === 'busy' || narrowBusy);
-    const rawBusy = termRead?.turnActive === true || termBusy || (!hasFreshTermStatus && procBusy);
+    const rawBusy = termRead?.turnActive === true || termBusy || (!hasFreshTermStatus && procBusy) ||
+      (termRead?.status === 'unknown' && (narrowBusy || terminalProgress.status(lt) === 'busy'));
     const completedScreen = codexView && hasFreshTermStatus && termRead.status === 'idle' &&
       /^\s*Worked for\b[\s\S]*?^\s*[›»❯][ \t]+(?:Ask Codex to do anything|Ask anything)\b/im.test((termRead.lines || []).slice(-12).join('\n'));
     const nonTool = (messages || []).filter(m => m.role !== 'assistant' || (m.text && !m.text.startsWith('⚙') && m.text.trim()));
@@ -2318,8 +2288,9 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     const hint = pending[0];
     const recent = pending.some(item => item.until > Date.now());
     // Interrupts can leave a user row without a final reply. Do not revive the typing indicator.
-    const stoppedAt = termRead?.turnStoppedAt || lt?.turnStoppedAt || 0;
-    const stopped = !rawBusy && stoppedAt > 0 && stoppedAt >= Math.max(termRead?.lastInputAt || 0, lt?.lastInputAt || 0)
+    const stopTime = row => row?.turnStoppedAt || (row?.turnAborted && row.turnEndedAt) || 0;
+    const stoppedAt = Math.max(stopTime(termRead), stopTime(lt));
+    const stopped = !rawBusy && stoppedAt > 0 && stoppedAt >= Math.max(termRead?.lastInputAt || 0, lt?.lastInputAt || 0, lt?.smartSubmission?.at || 0)
       && !pending.some(item => item.sending || item.sentAt > stoppedAt);
     const finishedTurn = stopped || (idleFinal && (!hint || finalAt >= hint.sentAt));
     const working = rawBusy && !finishedTurn;
@@ -2365,7 +2336,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
 
     // A new CLI menu can open while the preceding turn is still marked stopped.
     const interactive = termRead?.startupHandling || (stopped && !termRead?.inputLines)
-      ? null : parseInteractivePrompt(termRead?.ok ? (termRead.inputLines || termRead.lines) : conLines);
+      ? null : activeChatPrompt(termRead,conLines,lt?.agent || ag);
     const awaitingReply = !hint && !working && !wasWorking && !finishedTurn && !interactive && !termRead?.startupBlock
       && !!(lt || conPid) && tail?.role === 'user' && tailTs > (termRead?.turnEndedAt || 0)
       && tailTs >= ((termRead?.startedAt || lt?.startedAt || 0) - 999) && Date.now() - tailTs < 120000;
@@ -2386,9 +2357,17 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       box.style.minHeight = Math.ceil(container.scrollTop + container.clientHeight) + 'px';
     }
     const sendRow = container.closest('.chat-shell')?.querySelector('.chat-reply-bar:has(.chat-send-btn) .chat-conn-bar');
-    if (!activeWorking || interactive || !(lt || conPid)) sendRow?.querySelector('[data-live-stop]')?.remove();
+    const stopKey = [lt?.id, lt?.startedAt, conPid, curSid].join(':');
+    const stopping = stopControl.observe(stopKey, stopped, finishedTurn || interactive);
+    const stopButton = sendRow?.querySelector('[data-live-stop]');
+    if (!activeWorking || interactive || !(lt || conPid)) stopButton?.remove();
+    else if (stopButton) stopControl.paint(stopButton, stopping);
     if (!activeWorking && !hint) {
-      if (liveHost.firstChild) {
+      if ((stopped || stopping) && !liveHost.querySelector('[data-stop-status]')) {
+        liveHost.innerHTML = '<div class="ums" role="status" data-stop-status></div>';
+      }
+      if (stopped || stopping) liveHost.querySelector('[data-stop-status]').textContent = stopped ? '작업 중단됨' : stopping;
+      else if (liveHost.firstChild) {
         liveHost.replaceChildren();
         if (stickyBottom) box.style.minHeight = '';
         snapToBottom();
@@ -2400,6 +2379,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       window.HUB_UX?.updateFloatingChip?.(floatWrap, { working: false, deferred: deferredRender, newReplies: newReplies.length, hasMore: false });
       return false;
     }
+    liveHost.querySelector('[data-stop-status]')?.remove();
     if (!workingStartedAt) workingStartedAt = hint?.sentAt || Date.now();
 
     const freshPreview = termRead?.ok ? formatLiveTermPreview(termRead.lines, 14) : conPreview;
@@ -2416,7 +2396,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     const hasToggle = !!preview && !interactive;
     const summary = !awaitingReply && window.HUB_UX?.summarizeLiveAction ? window.HUB_UX.summarizeLiveAction(preview, messages) : '';
     const stable=interactive||awaitingReply?'':stableAction(summary,workingStartedAt);
-    const liveAction = matrix() && stable==='응답 생성 중' ? '' : stable;
+    const liveAction = stopping || (matrix() && stable==='응답 생성 중' ? '' : stable);
     const logLabel = () => matrix() ? (matrixLog ? '로그 접기' : '작업 로그') : (hasScreen ? '터미널 출력 숨기기' : '터미널 출력 보기');
     lastLiveAction = interactive ? '선택 대기 중' : liveAction;
     const elapsedTxt = `${Math.max(0, (Date.now() - workingStartedAt) / 1000).toFixed(1)}초`;
@@ -2534,17 +2514,28 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         const controls = liveHost.querySelectorAll('[data-prompt-card] :is(button,input)');
         if (!controls.length || controls[0].disabled) return;
         controls.forEach(el => { el.disabled = true; });
+        const skip = keys.length === 1 && keys[0] === 'esc' && $('[data-prompt-esc]', liveHost);
+        if (skip) skip.textContent = '건너뛰는 중…';
         try {
           if (lt) {
             // A cursor move in another tab would make relative arrow keys unsafe.
-            const fresh = await readChatTerm(lt, new Map());
+            const fresh = await readChatTerm(lt);
             if (!fresh?.ok || !matchesPreview(lt, fresh) || fresh.startupHandling ||
-                parseInteractivePrompt(fresh.inputLines || fresh.lines)?.key !== interactive.key) {
+                activeChatPrompt(fresh,null,lt.agent || ag)?.key !== interactive.key) {
               container._triggerPoll?.();
               throw new Error('선택지가 변경됐습니다. 다시 확인하세요.');
             }
           }
+          if (!controls[0].isConnected || !cardViewActive()) return;
           await sendLiveAction({keys});
+          if (skip && lt) {
+            await confirmChatSkip(interactive.key, async () => {
+              if (!cardViewActive() || !skip.isConnected) return;
+              const next = await readChatTerm(lt);
+              if (!next?.ok || !matchesPreview(lt,next)) throw Error('선택창 상태를 확인하지 못했습니다.');
+              return activeChatPrompt(next,null,lt.agent || ag)?.key;
+            });
+          }
           if (writeText) {
             await new Promise(res => setTimeout(res, 180));
             await sendLiveAction({text:writeText,submit:true,interactiveReply:true});
@@ -2555,6 +2546,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         } catch (err) {
           if (cardViewActive()) toast(err.message, 4000, 'danger');
           controls.forEach(el => { el.disabled = false; });
+          if (skip) skip.textContent = 'Esc 건너뛰기';
         }
       };
       liveHost.querySelectorAll('[data-prompt-idx]').forEach((btn) => {
@@ -2635,21 +2627,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
           sendRow.insertBefore(stopBtnEl, sendRow.querySelector('[data-chat-tools]'));
         }
       }
-      stopBtnEl.onclick = async () => {
-        if (!cardViewActive() || stopBtnEl.disabled) return;
-        stopBtnEl.disabled = true;
-        try {
-          await sendLiveAction({keys:['esc']});
-          if (!cardViewActive()) return;
-          window.hubStyleFx?.feedback?.(stopBtnEl,'stop');
-          toast('작업 중단(Esc)을 요청했습니다');
-          container._triggerPoll?.();
-        } catch (er) {
-          if (cardViewActive()) toast(er.message || '중단 요청 실패', 4000, 'danger');
-        } finally {
-          if (stopBtnEl.isConnected) stopBtnEl.disabled = false;
-        }
-      };
+      stopControl.paint(stopBtnEl, stopping);
+      stopBtnEl.onclick = () => stopControl.send(stopKey, stopBtnEl, () => sendLiveAction({keys:['esc']}));
     }
     if (wasNearBottom) snapToBottom(false, !alreadyStreaming);
     const pre = $('.chat-live-pre:not([data-answer-stream])', liveHost);
@@ -2993,6 +2972,14 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       if (d.tokenCost && typeof paintSessionTokens==='function') paintSessionTokens(d.tokenCost);
       const base = d.base || 0;
       if (Array.isArray(d.messages)) {
+        if (jump && base+d.messages.length===d.total && at>=base && at<d.total) {
+          jump=false;
+          const last=d.messages.findLastIndex(m=>m.text?.trim()&&!m.text.startsWith('⚙'));
+          stickyBottom=at>=base+last;
+          if (!stickyBottom) pendingJumpGi=at;
+          if (state.sel.at===at) { state.sel.at=-1; saveLastSelection(state.sel); }
+          at=-1;
+        }
         container._chatTranscriptEnd = (jump && d.total) || base + d.messages.length;
         if (!jump && !cached) {
           resuming = false;
@@ -3050,7 +3037,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       newReplies = unreadReplies(lastMessages, b);
       container._chatScrollFn?.();
     } else if (sig !== lastSig) {
-      const expanding = olderLimit && pageLimit>=olderLimit;
+      const expanding = snapshot.extending || (olderLimit && pageLimit>=olderLimit);
       const hold = !expanding && pendingJumpGi == null && !editingFinished && !stickyBottom;
       // The screen may still show an older page after the latest one has already been processed.
       const received = deferredRender?.sig === sig;
@@ -3116,16 +3103,16 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         </div>` : '';
       const paged = jump || readingWindow;
       const after = b + d.messages.length;
-      const more = paged ? `<div class="row" style="justify-content:center;flex-wrap:wrap;gap:var(--sp-2)">
+      const more = paged && after < d.total ? `<div class="row" style="justify-content:center;flex-wrap:wrap;gap:var(--sp-2)">
         ${after < d.total ? '<button type="button" class="ghost btn-sm" data-read-next>다음 메시지 더 보기</button>' : ''}
         ${jump ? '<button type="button" class="btn-latest">최신 대화로 이동</button>' : ''}
       </div>` : '';
       const open = restore?.open || openDetails();
-      const openToolIds = new Map(open.tools);
+
       const openTokenIds = new Set(open.tokens);
       const openWorkIds = new Set(open.work);
       const parts = [];
-      const toolGroups = new Map();
+
       let toolBuf = [];
       const turns = new Map();
       let clipped = b > 0;
@@ -3153,24 +3140,6 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
             else if (/\b(?:pass|0 failed|ok)\b/i.test(tStr) && turnTestStatus !== 'fail') turnTestStatus = 'pass';
           }
         }
-        // The first tool may leave the history window while the user reads this group.
-        const anchor = openToolIds.size && toolBuf.find(x => openToolIds.has(x.gi));
-        const priorKey = anchor && openToolIds.get(anchor.gi);
-        const tgKey = priorKey && !toolGroups.has(priorKey) ? priorKey : String(toolBuf[0].gi);
-        const isOpen = !!anchor;
-        const toolBranches = toolBuf.map((x) => branchChipsHTML(x.gi)).filter(Boolean).join('');
-        const counts = new Map();
-        for (const x of toolBuf) {
-          const m = String(x.m.text || '').match(/^⚙\s*([^\s(:[]+)/);
-          const name = m ? m[1] : '도구';
-          counts.set(name, (counts.get(name) || 0) + 1);
-        }
-        const summaryHint = [...counts.entries()].slice(0, 3).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k)).join(', ');
-        const summaryMore = counts.size > 3 ? ` 외 ${counts.size - 3}종` : '';
-        const { badges = '', links = '' } = window.HUB_UX?.buildToolGroupSummaryHTML?.(toolBuf) || {};
-        const summary = `<span>도구 실행 ${toolBuf.length}건<span class="tg-hint">${summaryHint ? ` · ${esc(summaryHint + summaryMore)}` : ''}</span></span>${badges}`;
-        toolGroups.set(tgKey, { summary, rows: toolBuf });
-        parts.push(`<details class="toolgrp" data-tg-key="${esc(tgKey)}"${isOpen ? ' open' : ''}><summary></summary><div class="toolgrp-body" tabindex="0"></div></details>`, links, toolBranches);
         toolBuf = [];
       };
       let lastDay = '';
@@ -3233,8 +3202,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         return `<details class="msg-token-usage msg-terminal-events" data-token-turn="${no}"${openTokenIds.has(no) ? ' open' : ''}><summary>${en ? 'Terminal activity' : '터미널 기록'} · ${entries.length}</summary>${items}</details>`;
       }
       d.messages.forEach((m, k) => {
-        const isMetaNote = m.role === 'assistant' && /^⚙ \[(?:설정|터미널)/.test(m.text);
-        const tool = m.role === 'assistant' && m.text.startsWith('⚙') && !isMetaNote;
+        const tool = m.role === 'assistant' && m.text.startsWith('⚙');
         const gi = b + k;
         const tgt = jump && gi === at;
         if (tool && !tgt) { toolBuf.push({ m, gi }); return; }
@@ -3273,7 +3241,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         if (dotAction) {
           const text = rawTxt.slice(dotAction[0].length);
           parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}"><span class="badge">Dot · ${esc(dotAction[1])} · ${esc(dotAction[2])}</span><div class="msg-body">${linkPaths(hl(text, terms))}</div></div>${branchChipsHTML(gi)}`);
-        } else if (tool || isMetaNote) {
+        } else if (tool) {
           parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}">${linkPaths(hl(rawTxt, terms))}</div>${branchChipsHTML(gi)}`);
         } else if (m.role === 'user') {
           resultRequest = rawTxt;
@@ -3362,7 +3330,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       renderedTurns = turns;
       ChatFeed.patch(msgsHost, [lineageBanner, olderBanner, ...parts,
         !parts.length && '<div class="empty">메시지 없음</div>', more],lazyAnswers);
-      syncToolGroups(msgsHost, toolGroups, terms);
+
       lastSig = sig;
       msgsHost._hasDirectCalls = directCalls.length > 0;
       msgsHost._directSig = snapshot.directSig;
@@ -3591,7 +3559,25 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         void showChatArtifactPreviews(rows, curSid, tCur?.id, jump ? null : v, () => readPreviewItems(fresh), fresh ? null : retryPreview);
       };
       const loadOlderBtn = $('[data-load-older]', msgsHost);
-      if (loadOlderBtn) loadOlderBtn.onclick = paged ? () => container._jumpToIndex(b-1) : loadOlder;
+      if (loadOlderBtn) loadOlderBtn.onclick = !paged ? loadOlder : async () => {
+        if (!jump || d.messages.length>=1920) return container._jumpToIndex(b-1);
+        loadOlderBtn.disabled=true;
+        const query=new URLSearchParams({id:curSid,at:Math.max(0,b-39)});
+        if (state.sel.kind==='term') query.set('termId',state.sel.id);
+        try {
+          const prev=await readTranscriptPage('/api/transcript?'+query,readSignal(8000));
+          if (!loadOlderBtn.isConnected || gen!==viewGen || visiblePage!==d || syncChatSession(currentTerm())) return;
+          const start=prev?.base||0, count=b-start;
+          if (prev?.hidden) return showHistoryPage(-1,prev);
+          if (count<1 || !prev?.messages?.[count] || prev.messages[count].ts!==d.messages[0].ts)
+            throw Error();
+          const merged={...d,base:start,etag:null,messages:[...prev.messages.slice(0,count),...d.messages]};
+          stickyBottom=false;
+          const meta=applyTranscript(merged);
+          if (meta&&!meta.stop) renderTranscriptBody(merged,{...meta,extending:true});
+        } catch { if (loadOlderBtn.isConnected) toast('이전 메시지를 불러오지 못했습니다. 다시 시도하세요.'); }
+        finally { loadOlderBtn.disabled=false; }
+      };
       const nextPage = $('[data-read-next]',msgsHost);
       if (nextPage) nextPage.onclick = () => container._jumpToIndex(after);
       window.ACH_PREVIEW?.hydrateMermaid(msgsHost);
@@ -3739,6 +3725,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         focusMsg(jumpTarget, true);
       } else if (t && !box.dataset.jumpShown) {
         box.dataset.jumpShown = '1';
+        t.classList.remove('target');
         focusMsg(t, true);
       }
       else if (atBottom) {

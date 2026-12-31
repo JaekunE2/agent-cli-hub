@@ -334,7 +334,10 @@ function progressGroups(recent) {
     const newer=groups.at(-1).at(-1);
     const closed=request.status==='done' && request.percent===100 ||
       progressDisplayStatus(request)==='answered' && request.endedAt!=null;
-    if(newer && (newer.channel==='goal' || request.channel==='goal' || closed && !(request.endedAt>newer.startedAt))){
+    const steered=newer && request.agent==='codex' && newer.agent==='codex' &&
+      request.status==='answered' && request.endedAt===newer.startedAt &&
+      (request.steeredAt===newer.startedAt || request.steeredAt===undefined && request.percent!==100);
+    if(newer && (newer.channel==='goal' || request.channel==='goal' || closed && !steered && !(request.endedAt>newer.startedAt))){
       if(groups.length===3)break;
       groups.push([]);
     }
@@ -371,9 +374,9 @@ function progressTimeline(recent) {
     if(before && entry.run!==before.run){
       entry.reason=entry.run.order>before.run.order?'이전 요청 추가 보고':
         !entry.first?'진행 중인 요청 계속':
-        entry.run.retry && entry.run.request===before.run.request?'실패 후 재시도':'새 요청';
+        entry.run.retry && entry.run.request===before.run.request?'실패 후 재시도':'추가 요청';
     }else if(lower)entry.reason='진행률 재산정';
-    if(entry.reason)entry.divider=entry.reason+(lower?' · '+before.percent+'% → '+entry.percent+'%':'');
+    if(entry.reason)entry.divider=entry.reason+(lower && entry.reason==='추가 요청'?' · 진행률 재산정':'')+(lower?' · '+before.percent+'% → '+entry.percent+'%':'');
   });
   return entries;
 }
@@ -658,6 +661,10 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     const summary=progressSummary(data,offline,planned,estimateFor);
     const {status,measured,label}=summary;
     row=summary.row;
+    if (row && row.percent==null && measured==='running' && row.requestId===data.recent?.[0]?.requestId) {
+      const last=progressGroups(data.recent)[0].find(r=>r.status==='answered' && Number.isFinite(r.percent));
+      if(last) row={...row,percent:last.percent,message:'추가 요청 반영 중 · 진행률 재산정 대기'};
+    }
     // Keep the last measured progress while reconnecting. The clock hides the ETA.
     estimate=summary.estimate || progressWindow(row,measured,data.recent,data.timings);
     reading=smartReading(row,measured,estimate);

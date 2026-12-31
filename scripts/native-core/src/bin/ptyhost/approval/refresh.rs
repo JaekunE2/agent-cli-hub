@@ -25,10 +25,11 @@ pub(crate) fn refresh(h:&Host,target:Option<&str>){
             let (kind,once,block)=startup::assess(rows);
             let stamp=if once{Sha256::digest(rows.join("\n").as_bytes()).to_vec()}else{vec![]};
             let signal=if agent=="agy"{agy::signal(rows)}else{agy::Signal::Quiet};
+            let codex=if agent=="codex"{codex::signal(rows)}else{codex::Signal::Unknown};
             let settings=timeline::settings(rows,agent.as_str().unwrap_or_default());
-            (kind,once,stamp,session,signal,block,settings,timeline::selected(rows,kind),stall::reason(rows))
+            (kind,once,stamp,session,signal,codex,block,settings,timeline::selected(rows,kind),stall::reason(rows))
         });
-        let Ok((kind,once,stamp,session,signal,block,settings,selection,reason))=result else{continue};
+        let Ok((kind,once,stamp,session,signal,codex,block,settings,selection,reason))=result else{continue};
         let Ok(mut s)=h.state.lock()else{return};
         let Some(t)=s.terms.get_mut(&id)else{continue};
         if t.generation!=generation||t.revision!=revision||!t.prompt.dirty||t.meta["sessionId"]!=session{continue}
@@ -40,6 +41,7 @@ pub(crate) fn refresh(h:&Host,target:Option<&str>){
         p.monitor.update(&session,&settings,selection,t.started);
         p.signal=reason;
         p.agy=signal;
+        p.codex=codex;
         p.session=session;
         p.revision=revision;
         p.kind=kind;

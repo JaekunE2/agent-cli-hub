@@ -7,6 +7,7 @@ pub(crate) mod bind;
 pub(crate) mod gemini;
 pub(crate) mod agy;
 mod goal;
+pub(crate) mod observed;
 pub(crate) mod cost;
 pub mod smart;
 pub(crate) mod catalog;

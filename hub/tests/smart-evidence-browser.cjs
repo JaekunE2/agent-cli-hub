@@ -30,7 +30,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
       const buttons=p.locator('[data-evidence] button');
       assert.equal(await buttons.count(),2);
       await buttons.last().click();
-      await p.locator('[data-smart-report] [data-health]').filter({hasText:'서버 반영 필요'}).waitFor();
+      await p.locator('[data-smart-report] [data-warnings]').filter({hasText:'서버 반영 필요'}).waitFor();
       const report=p.locator('[data-smart-report]');
       assert.match(await report.innerText(),/이전 통과 후 실패.*node --test/);
       assert.match(await report.innerText(),/2회 연속 실패 · <script>/);

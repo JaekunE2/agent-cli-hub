@@ -12,6 +12,7 @@ pub(super) fn register(h:&Host,id:&str,v:&V)->Reply{
     let mut meta=json!({"kind":v["agent"],"agent":v["agent"],"sessionId":sid,
         "hibernation":{"sessionId":sid},"spawnedAt":v["startedAt"],"cwd":v["cwd"]});
     crate::term::keep_fast(v,&mut meta);
+    if v["skipPermissions"]==true{meta["skipPermissions"]=true.into()}
     for k in ["title","customTitle","model","effort","accountId"]{
         if let Some(field)=v[k].as_str(){meta[k]=field.into()}
     }

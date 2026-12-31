@@ -31,6 +31,10 @@ fn anonymous_comparison_is_scoped_and_does_not_change_index_or_refs(){
     write("src/.env","still private\n");
     write("outside","outside was touched\n");
     let (first,last)=job.finish().unwrap();
+    let counts=chat::counts(cwd,&first,&last).unwrap();
+    assert_eq!(counts,json!([{"path":"file.txt","hasDiff":false,"added":1,"removed":1},
+        {"path":"other.txt","hasDiff":false,"added":1,"removed":0}]));
+    assert_eq!(chat::counts(cwd,&last,&last),None);
     let pair=compare(cwd,&first,&last,"").unwrap();
     assert_eq!(pair["files"],json!(["file.txt","other.txt"]));
     let patch=text(&pair["diff"]);

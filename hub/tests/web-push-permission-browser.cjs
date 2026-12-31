@@ -20,7 +20,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await p.waitForFunction(()=>booted);
     assert.equal(await p.evaluate(()=>state.notifyEnabled),false);
     await p.click('#btnSideMore');
-    await p.getByText('작업 완료 데스크톱 알림',{exact:true}).click();
+    await p.getByText('작업 완료 · AI 비서 알림',{exact:true}).click();
     await p.getByText(/기기 또는 브라우저 설정에서 Hub 알림을 허용/).first().waitFor();
     assert.equal(await p.evaluate(()=>state.notifyEnabled),false);
     await p.setViewportSize({width:320,height:640});

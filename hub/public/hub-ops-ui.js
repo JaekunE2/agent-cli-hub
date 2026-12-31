@@ -118,7 +118,7 @@
         onOpen: async () => {
           ackQuotaAlert(acctKey, sig);
           syncInboxBadge();
-          await select({ kind: 'usage' });
+          await select({ kind: 'usage', provider: usageKindOf(a) });
           const live = state.usage?.accounts?.find((x) => quotaAccountKey(x) === acctKey);
           if (live && state.sel.kind === 'usage') openUsageDetailDrawer(live);
         },
@@ -129,7 +129,9 @@
 
   const QUOTA_ACK_KEY = 'hub.inbox.quotaAck.v1';
   function quotaAccountKey(a) {
-    return String(typeof a === 'string' ? a : (a?.id || a?.email || a?.label || '')).trim();
+    if (!a || typeof a === 'string') return String(a || '').trim();
+    const id = String(a.id || a.email || a.label || '').trim();
+    return id ? usageKindOf(a) + ':' + id : '';
   }
   function quotaMetersOf(a) {
     if (!a || typeof a !== 'object') return [];
@@ -241,8 +243,7 @@
     const labels={all:'전체',reply:'응답 필요',error:'실패·확인',quota:'한도 경고'};
     function render(all=collectInboxEvents()){
       if(!host.isConnected)return;
-      const push=!!(!desktopInvoke && state.mobileWeb?.push && window.HubSessionPush);
-      const next=JSON.stringify([push,filter,all.map(({key,title,reason,detail,dismissible})=>[key,title,reason,detail,dismissible])]);
+      const next=JSON.stringify([filter,all.map(({key,title,reason,detail,dismissible})=>[key,title,reason,detail,dismissible])]);
       if(signature===next)return;
       signature=next;
       const active=document.activeElement?.closest('[data-ib-key]');
@@ -263,8 +264,8 @@
       replaceTabbedContent(host,`<div class="ops-stack">
         <div class="seg" role="tablist" aria-label="알림 분류" data-keyboard-tabs>${tabs}</div>
         <div class="ops-toolbar"><button type="button" class="btn-sm" data-ib-work>작업 요약</button>
-          ${push?`<button type="button" class="btn-sm" data-ib-push>${ICO.phone} 푸시 알림</button>`:''}
-          <button type="button" class="ghost btn-sm" data-ib-webhooks>${push?'웹훅 설정':'알림 설정'}</button></div>
+          <button type="button" class="btn-sm" data-ib-push>${ICO.phone} 세션 푸시 알림</button>
+          <button type="button" class="ghost btn-sm" data-ib-webhooks>웹훅 설정</button></div>
         <div class="ops-toolbar">
           <span class="ums" role="status">확인 가능 ${clearable.length} · 조치 필요 ${rows.length-clearable.length}</span>
           <button type="button" class="btn-sm" data-ib-ack-all ${clearable.length?'':'disabled'}>표시된 알림 ${clearable.length}개 지우기</button></div>
@@ -279,7 +280,7 @@
     }
     host.onclick=async e=>{
       if(e.target.closest('[data-ib-work]')){drw.close();return openWorkSummary();}
-      if(e.target.closest('[data-ib-push]')){drw.close();return window.HubSessionPush.open();}
+      if(e.target.closest('[data-ib-push]')){drw.close();return openSessionPush();}
       if(e.target.closest('[data-ib-webhooks]')){drw.close();return openWebhookSettings();}
       const f=e.target.closest('[data-ib-f]');
       if(f){
@@ -846,9 +847,20 @@
       }
       window.assistantUnread=(name,unread)=>{
         if(name!=='dot'&&name!=='muse')return;
+        const arrived=unread && localStorage.getItem(unreadKey+name)!=='1';
         if(unread)localStorage.setItem(unreadKey+name,'1');
         else localStorage.removeItem(unreadKey+name);
         renderAlerts();
+        if(arrived && state.notifyEnabled){
+          const text=(name==='dot'?'Dot':'Muse')+'에 새 답변이 있습니다.';
+          if(desktopInvoke)void window.notifyAttention?.(text);
+          else if(window.Notification?.permission==='granted'){
+            try{
+              const n=new Notification('AI 비서',{body:text,tag:'assistant-'+name});
+              n.onclick=()=>{window.focus();window.openRelayFloat(name);n.close();};
+            }catch{}
+          }
+        }
       };
       if(pickleBadge)new MutationObserver(renderAlerts).observe(pickleBadge,{attributeFilter:['hidden'],childList:true});
       window.addEventListener('storage',e=>{if(!e.key||e.key.startsWith(unreadKey)||e.key==='pickle.float')renderAlerts()});
@@ -931,24 +943,35 @@
         });
       }).observe(heading.parentElement);
       const panes={dot:frame};
+      if(window.HUB_NATIVE_WEB_APPS && hasAuth && state.notifyEnabled && !window.HUB_RELAY)
+        frame.src=hubAuthUrl('/api/dots/app?float=1');
       let detail;
       const clearDetail=()=>{
         detail?.remove();
         detail=null;
       };
+      const localRelay=window.HUB_NATIVE_WEB_APPS&&!window.HUB_RELAY&&!hubRelayPrefix&&
+        ['127.0.0.1:7777','localhost:7777'].includes(location.host);
       const switchPane = name => {
         clearDetail();
         current = relay && visiblePane(name) ? name : 'dot';
         if(relay && current!=='settings'){
           try {localStorage.setItem('dots.float.pane',current)} catch {}
         }
-        const base=hubWebAppBase('ai-relay');
+        if(localRelay&&current==='pickle'){
+          panel.hidden=true;
+          syncFloatOpen();
+          return select({kind:'pickle'});
+        }
+        const direct=localRelay&&['muse','settings'].includes(current);
+        const base=direct?'http://127.0.0.1:4792':hubWebAppBase('ai-relay');
         if (!panes[current]) {
           const child=document.createElement('iframe');
           child.title={duet:'Claude Duet',grok:'Grok Bot',bird:'네이버 버드'}[current]||(current==='integrated'?'통합 AI 사용':current==='muse'?'Muse':current==='pickle'?'피클':'AI 대화 설정');
           panes[current]=panel.appendChild(child);
         }
         const target=panes[current];
+        if(direct)target.referrerPolicy='no-referrer';
         if(!target.hasAttribute('src')) target.src={
           dot: hubAuthUrl('/api/dots/app?float=1'),
           muse:base+'/muse/',
@@ -960,7 +983,7 @@
           settings:base+'/?settings&compact=1'
         }[current];
         for(const el of Object.values(panes)) el.hidden=el!==target;
-        if(['settings','pickle','integrated','duet','grok','bird'].includes(current))target.contentWindow?.postMessage({type:'relay:'+current+'-visible'},location.origin);
+        if(!direct&&['settings','pickle','integrated','duet','grok','bird'].includes(current))target.contentWindow?.postMessage({type:'relay:'+current+'-visible'},location.origin);
         for(const btn of panel.querySelectorAll('[data-pane]')) btn.setAttribute('aria-pressed',String(btn.dataset.pane===current));
         wrap.classList.toggle('df-expanded',current==='dot'&&expanded);
       };
@@ -1019,7 +1042,7 @@
       };
       window.openRelayFloat=(name,id)=>{
         toggle(name)
-        if(name==='pickle'&&id){
+        if(!localRelay&&name==='pickle'&&id){
           const frame=panes.pickle
           const show=()=>frame.contentWindow.showPickleTask(id)
           if(frame.contentWindow.showPickleTask)show()
@@ -1090,8 +1113,6 @@
     document.getElementById('btnEventInbox')?.addEventListener('click', openEventInbox);
     document.getElementById('btnCHBook')?.addEventListener('click', openCHBookWeb);
     document.getElementById('btnShortcuts')?.addEventListener('click', openShortcutsModal);
-    document.getElementById('btnBugReport')?.addEventListener('click', () => window.HUB_INTEGRITY_UI?.openBugReport?.());
-    document.getElementById('btnHubCheck')?.addEventListener('click', () => window.HUB_INTEGRITY_UI?.openIntegrityCheck?.());
     syncInboxBadge();
     setInterval(() => { if (!document.hidden) syncInboxBadge(); }, 3000);
     setTimeout(mountDotsFloat, 1000);
@@ -1099,9 +1120,41 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireOpsButtons);
   else wireOpsButtons();
 
+  async function toggleNotifications(){
+    if(!desktopInvoke && !state.notifyEnabled){
+      if(!isSecureContext)return toast('HTTPS 주소로 Hub에 접속하세요.');
+      if(!window.Notification)return toast('이 브라우저에서는 지원하지 않습니다. iPhone은 홈 화면에 추가한 앱에서 여세요.');
+      if(Notification.permission==='default')await Notification.requestPermission().catch(()=>{});
+      if(Notification.permission!=='granted')return toast('기기 또는 브라우저 설정에서 Hub 알림을 허용하고 다시 시도하세요.');
+    }
+    state.notifyEnabled=!state.notifyEnabled;
+    try{localStorage.setItem('ach-notify',state.notifyEnabled?'1':'0')}catch{}
+    const button=document.querySelector('[data-notify-device]');
+    if(button){
+      button.textContent='작업 완료 · AI 비서 알림 '+(state.notifyEnabled?'켜짐':'꺼짐');
+      button.setAttribute('aria-pressed',String(state.notifyEnabled));
+    }
+    const frame=document.querySelector('#dotsFloat [data-df-frame]');
+    if(state.notifyEnabled&&frame&&!frame.hasAttribute('src')&&window.HUB_NATIVE_WEB_APPS&&!window.HUB_RELAY)
+      frame.src=hubAuthUrl('/api/dots/app?float=1');
+    toast(state.notifyEnabled?'작업 완료와 AI 비서 알림을 켰습니다.':'작업 완료와 AI 비서 알림을 껐습니다.');
+  }
+  function bindNotifications(view){
+    view.querySelector('[data-notify-device]').onclick=toggleNotifications;
+    view.querySelector('[data-notify-push]').onclick=openSessionPush;
+    view.querySelector('[data-notify-hook]').onclick=openWebhookSettings;
+  }
+  function openSessionPush() {
+    if (!desktopInvoke && window.HubSessionPush?.open && state.mobileWeb?.push !== false)
+      return window.HubSessionPush.open();
+    openDrawer({title:'세션 푸시 알림',width:420,focus:true,
+      bodyHTML:'<div class="ops-stack"><strong>안드로이드에서 알림 받기</strong><p>휴대폰 Chrome에서 허브 HTTPS 주소를 열고 알림함 → 세션 푸시 알림 → 알림 켜기를 선택하세요. 권한을 허용한 뒤 테스트 알림을 보내 확인하세요.</p><small>기기별로 등록합니다. Webhook 주소는 필요 없습니다.</small>'+
+        (desktopInvoke?'':'<p>현재 연결에서는 푸시를 사용할 수 없습니다. 허브의 모바일 웹 설정을 확인하세요.</p>')+'</div>'});
+  }
   function openWebhookSettings() {
     const drw=openDrawer({title:'외부 알림 (Webhook) 설정',width:560,focus:true,
-      bodyHTML:'<div class="ops-stack" id="hubWebhookHost"><div class="empty">불러오는 중…</div></div>'});
+      bodyHTML:'<div class="ops-stack"><button type="button" data-wh-push>안드로이드 · 세션 푸시 알림</button><small>휴대폰에서 직접 등록하세요. Webhook 주소는 필요 없습니다.</small></div><hr><div class="ops-stack" id="hubWebhookHost"><div class="empty">불러오는 중…</div></div>'});
+    drw.querySelector('[data-wh-push]').onclick=openSessionPush;
     const host=drw?.querySelector('#hubWebhookHost') || document.getElementById('hubWebhookHost');
     if(!host)return;
     const names={telegram:'Telegram',dooray:'Dooray',slack:'Slack',discord:'Discord',generic:'일반 HTTPS Webhook'};
@@ -1260,7 +1313,7 @@
     sendComparison,
     readComparisonLines,
     openShortcutsModal,
-    openWebhookSettings,
+    bindNotifications, toggleNotifications, openSessionPush, openWebhookSettings,
     ackQuotaAlert,
     syncInboxBadge,
     syncDelegationApprovals,

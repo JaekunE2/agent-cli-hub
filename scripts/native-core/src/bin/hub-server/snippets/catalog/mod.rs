@@ -28,7 +28,7 @@ pub fn routes()->Router<crate::Hub>{
     for key in ["cli","skill","skill/batch","skill-check/env","gather"]{
         r=r.route(&format!("/api/vault/{key}"),get(read));
     }
-    for key in ["dir","open-dir","autoload","sync","sync/preview","skill","harness","mcp","skill/check","skill/batch","skill-check/config","mcp/check","mcp/preview","gather","import"]{
+    for key in ["dir","open-dir","autoload","sync","sync/preview","skill","harness","mcp","skill/check","skill/review","skill/batch","skill-check/config","mcp/check","mcp/preview","gather","import"]{
         r=r.route(&format!("/api/vault/{key}"),post(write));
     }
     r
@@ -55,6 +55,7 @@ async fn call(h:crate::Hub,head:HeaderMap,path:&str,post:bool,b:V)->Reply{
     let status=if post&&key=="skill/batch"{Code::ACCEPTED}else{Code::OK};
     match tokio::task::spawn_blocking(move||{
         if !b.is_object(){return Err(BAD)}
+        if key=="skill/review"&&post{return check::review(&b,h.port,&h.auth.token)}
         if key=="skill-check/env"&&!post{return check::env_info()}
         if key=="skill-check/config"&&post{
             let _write=WRITE.lock().map_err(|_|IO)?;

@@ -4,8 +4,9 @@ use serde_json::json;
 use std::{fs,io::{self,Write},collections::HashMap};
 use subtle::ConstantTimeEq;
 mod launch;
+mod browser;
 pub use launch::issue;
-pub struct Keys{pub token:String,cookie:String,launch:launch::Ticket}
+pub struct Keys{pub token:String,launch:launch::Ticket}
 pub(super) fn random()->io::Result<String>{
     let mut bytes=[0u8;32];
     getrandom::fill(&mut bytes).map_err(|_|io::Error::other("Random source unavailable"))?;
@@ -13,7 +14,7 @@ pub(super) fn random()->io::Result<String>{
 }
 impl Keys{
     #[cfg(test)]
-    pub(crate) fn synthetic()->Self{Self{token:random().unwrap(),cookie:random().unwrap(),launch:Default::default()}}
+    pub(crate) fn synthetic()->Self{Self{token:random().unwrap(),launch:Default::default()}}
     pub fn load()->io::Result<Self>{
         if !std::path::Path::new(".token").try_exists()?{
             let token=random()?;
@@ -27,12 +28,27 @@ impl Keys{
         if token.is_empty()||token.len()>1024||!token.bytes().all(|b|b.is_ascii_graphic()){
             return Err(io::ErrorKind::InvalidData.into())
         }
-        Ok(Self{token,cookie:random()?,launch:Default::default()})
+        Ok(Self{token,launch:Default::default()})
     }
 }
 fn same(a:&str,b:&str)->bool{bool::from(a.as_bytes().ct_eq(b.as_bytes()))}
 fn value<'a>(h:&'a HeaderMap,k:&str)->&'a str{
     h.get(k).and_then(|v|v.to_str().ok()).unwrap_or("")
+}
+pub(crate) fn same_origin_session(key:&Keys,headers:&HeaderMap)->bool{
+    value(headers,"sec-fetch-site")=="same-origin" &&
+        browser::accepts(key,headers)
+}
+#[test]
+fn local_session_requires_browser_origin_and_valid_cookie(){
+    let key=Keys::synthetic();
+    let mut h=HeaderMap::new();
+    h.insert("cookie",format!("hub_tok={}",browser::create(&key).unwrap()).parse().unwrap());
+    assert!(!same_origin_session(&key,&h));
+    h.insert("sec-fetch-site","same-origin".parse().unwrap());
+    assert!(same_origin_session(&key,&h));
+    h.insert("cookie","hub_tok=invalid".parse().unwrap());
+    assert!(!same_origin_session(&key,&h));
 }
 pub async fn check(State(h):State<Hub>, Query(q):Query<HashMap<String,String>>,
                    mut req:Request,next:Next)->Response{
@@ -40,8 +56,7 @@ pub async fn check(State(h):State<Hub>, Query(q):Query<HashMap<String,String>>,
     let host=value(headers,"host");
     let key=&h.auth;
     let direct=same(value(headers,"x-token"),&key.token)||q.get("t").is_some_and(|v|same(v,&key.token));
-    let session=value(headers,"cookie").split(';').any(|s|
-        s.trim().strip_prefix("hub_tok=").is_some_and(|v|same(v,&key.cookie)));
+    let session=browser::accepts(key,headers);
     let local=host==format!("127.0.0.1:{}",h.port)||host==format!("localhost:{}",h.port);
     if !local||headers.get_all("x-token").iter().count()>1||
         (headers.contains_key("origin")&&value(headers,"origin")!=format!("http://{host}"))||
@@ -52,6 +67,11 @@ pub async fn check(State(h):State<Hub>, Query(q):Query<HashMap<String,String>>,
         if let Some(code)=q.get("launch"){return launch::redeem(&h,code)}
     }
     if !(direct||session){
+        if req.uri().path()=="/"&&req.method()==axum::http::Method::GET&&value(headers,"accept").contains("text/html"){
+            return (StatusCode::UNAUTHORIZED,[("cache-control","no-store")],axum::response::Html(
+                "<!doctype html><meta charset=utf-8><title>Agent CLI Hub</title><h2>허브 연결을 다시 열어 주세요</h2><p>브라우저 인증이 만료되었습니다. PC의 허브 런처에서 웹 화면을 다시 열어 주세요. 기존 대화는 유지됩니다.</p>"
+            )).into_response()
+        }
         return (StatusCode::UNAUTHORIZED,Json(json!({"error":"bad token"}))).into_response()
     }
     let _writing=if !matches!(req.method().as_str(),"GET"|"HEAD"|"OPTIONS")&&req.uri().path()!="/api/desktop/shutdown"{
@@ -71,6 +91,7 @@ pub async fn cookie(State(h):State<Hub>,axum::Extension(direct):axum::Extension<
     out
 }
 pub fn attach(h:&Hub,out:&mut Response){
-    let v=format!("hub_tok={}; HttpOnly; SameSite=Strict; Path=/",h.auth.cookie);
+    let Ok(session)=browser::create(&h.auth)else{return};
+    let v=format!("hub_tok={session}; HttpOnly; SameSite=Strict; Path=/");
     out.headers_mut().insert("set-cookie",v.parse().unwrap());
 }

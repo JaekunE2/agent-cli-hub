@@ -138,11 +138,11 @@
 
       ${rows.map((r) => {
         const c = clis[r.key] || {};
-        const ok = !!c.hasHarness;
+        const ok = c.installed===true;
         return `<g>
           <rect x="348" y="${r.y}" width="200" height="40" rx="6" fill="var(--diag-node)" stroke="${ok ? 'var(--diag-ink)' : 'var(--diag-rule-solid)'}" stroke-width="1"${ok ? '' : ' stroke-dasharray="4 3"'}/>
           <text x="360" y="${r.y + 18}" font-size="12" font-weight="650" fill="var(--diag-ink)">${esc(r.label)}</text>
-          <text x="360" y="${r.y + 32}" font-family="var(--mono)" font-size="9.5" fill="var(--diag-muted)">skills ${c.skillsCount || 0} · mcp ${c.mcpCount || 0}</text>
+          <text x="360" y="${r.y + 32}" font-family="var(--mono)" font-size="9.5" fill="var(--diag-muted)">스킬 ${c.scannedSkills?Number(c.skillsCount):'—'} · MCP ${c.scannedMcp?Number(c.mcpCount):'—'}</text>
           <circle cx="534" cy="${r.y + 20}" r="3.5" fill="${ok ? 'var(--ok)' : 'var(--diag-soft)'}"/>
         </g>`;
       }).join('')}
@@ -862,7 +862,7 @@
         <select id="vStatus" aria-label="적용 상태">${options({all:'모든 상태',on:'켜짐',off:'꺼짐',pending:'확인 필요'},statusFilter)}</select>
         <span role="status" class="ums">관련 ${selected.length} · 사용 중 ${selected.filter(i=>i.enabled && i.targets?.length && (!Object.hasOwn(CLI_LABELS,sourceFilter)||hasTarget(i,sourceFilter))).length} · 결과 ${vaultTab==='skills'?filteredSkills.length:filteredMcps.length}</span>
       </div></div>`;
-    const cliSummary=c=>`${c.installed===true?'설치 확인':c.installed===false?'실행 파일 미확인':'설치 미확인'} · ${c.searchable===false?'경로 미설정':[
+    const cliSummary=c=>`${c.installed===true?'설치 확인':c.installed===false?'실행 파일 미확인':'확인 중'} · ${c.searchable===false?'경로 미설정':[
       c.scannedSkills!==false && Number.isFinite(c.skillsCount)?`스킬 ${c.skillsCount}`:'스킬 경로 미확인',
       c.scannedMcp!==false && Number.isFinite(c.mcpCount)?`MCP ${c.mcpCount}`:'MCP 경로 미확인'].join(' · ')}`;
     const search=`<input id="vSkillSearch" type="search" aria-label="공통 자원 검색" value="${esc(skillQuery)}" placeholder="이름 · 설명 검색">`;
@@ -892,46 +892,60 @@
           <div class="v-tgts">${targetPillsHTML('skill',sk)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
           ${sk.enabled&&(sk.hasSkillMd||sk.nestedCount>0)?'<button type="button" class="btn-sm" data-v-evaluate>스킬 검사</button>':''}
+          ${sk.enabled&&sk.hasSkillMd&&skillCheckEnv?.cli?'<button type="button" class="btn-sm" data-ai-review>AI 검토</button>':''}
           <button type="button" class="btn-sm" data-v-apply="${esc(sk.name)}">CLI에 적용</button>
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(`${sk.name} ${'삭제'}`)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
         </div>
+        <div data-ai-report role="status" hidden style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
         <div data-skill-report role="status" hidden></div>
         ${sk.enabled?'<div data-batch-detail></div>':''}
       </details>`;
       };
       const env = skillCheckEnv;
-      const curRunner = env?.runner || 'auto';
-      const curCli = env?.cli || 'claude';
-      const readyBadge = !env
-        ? '<span class="badge">환경 확인 중…</span>'
-        : env.skillevaluatorReady
-          ? '<span class="badge ok">✓ uvx · SkillEvaluator 준비됨</span>'
-          : `<span class="badge lim">! ${esc(SKILL_CHECK_REASONS[env.reason] || '로컬 정적 규칙 모드')}</span>`;
-      const setupNote = env && !env.skillevaluatorReady
-        ? `<span class="ums">설치: <code>${esc(env.setupCmd || 'npm --prefix hub run skill:setup')}</code> (자동 선택 시 로컬 정적 규칙 사용)</span>`
-        : '';
+      const ready=!!env?.skillevaluatorReady;
+      const creator=env?.availableRunners?.includes('creator');
+      const curRunner=env?.runner==='creator'||env?.runner==='local'||(env?.runner==='skillevaluator'&&ready)?env.runner:'auto';
+      const readyBadge=!env?'<span class="badge">환경 확인 중…</span>':
+        !env.ok?'<span class="badge lim">검사 환경 확인 실패</span>':
+        '<span class="badge ok">'+(curRunner==='creator'?(creator?'Claude skill-creator + 로컬':'Claude 준비 필요'):ready&&curRunner!=='local'?'NVIDIA SkillEvaluator':'로컬 정적 규칙')+' 사용</span>';
+      const rules=env?.rules||{};
+      const settings=`<details class="v-row" id="vCheckSettings">
+        <summary><b>검사 설정</b> · 정적 규칙 및 AI 검토</summary>
+        <form id="vCheckForm" style="display:grid;gap:12px;min-width:0;margin-top:12px">
+          <b>로컬 정적 규칙</b>
+          <div class="row" style="flex-wrap:wrap;gap:12px">
+            ${[['lines','최대 줄 수',500,10,5000],['files','최상위 파일 수 상한',20,1,500],['description','설명 최소 글자 수',12,1,200]].map(([key,label,value,min,max])=>
+              `<label>${label} <input name="${key}" type="number" required min="${min}" max="${max}" value="${Number(rules[key]??value)}" style="width:6em"></label>`).join('')}
+          </div>
+          <span class="ums">로컬 검사에만 적용합니다. 시크릿·위험 명령·숨은 문자 검사는 항상 유지됩니다.</span>
+          <b>AI 검토 · 개별 실행</b>
+          <div class="row" style="flex-wrap:wrap;gap:10px">
+            <label>CLI <select name="cli"><option value="">사용 안 함</option>
+              ${['codex','claude','agy'].map(k=>`<option value="${k}" ${env?.cli===k?'selected':''}>${esc(CLI_LABELS[k])}${env?.clis?.[k]?'':' · 실행 파일 미확인'}</option>`).join('')}
+            </select></label>
+            <label>모델 <input name="model" maxlength="120" value="${esc(env?.model||'')}" placeholder="CLI 기본 모델" style="max-width:100%"></label>
+          </div>
+          <label>추가 검토 지침<textarea name="instructions" rows="3" maxlength="1500" placeholder="예) 다른 지침과 충돌하는 부분을 찾아주세요." style="display:block;width:100%;box-sizing:border-box">${esc(env?.instructions||'')}</textarea></label>
+          <span class="ums">저장 후 스킬을 열어 AI 검토를 누르세요. 전송 내용을 확인한 뒤 선택한 CLI의 기본 계정으로 요청합니다. 일괄 검사에는 포함되지 않습니다.</span>
+          <div><button type="submit" class="primary btn-sm">검사 설정 저장</button></div>
+        </form>
+      </details>`;
       const envBar = `<div id="vCheckEnvBar" class="rcard row" style="flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;padding:8px 10px">
         ${readyBadge}
         <label class="row" style="gap:6px;margin:0"><span class="ums" style="margin:0">검사기</span>
           <select id="vCheckRunner" aria-label="스킬 검사 실행기">
             <option value="auto"${curRunner==='auto'?' selected':''}>자동</option>
             <option value="local"${curRunner==='local'?' selected':''}>로컬 정적 규칙</option>
-            <option value="skillevaluator"${curRunner==='skillevaluator'?' selected':''}>SkillEvaluator (uvx)</option>
-            <option value="cli"${curRunner==='cli'?' selected':''}>CLI</option>
-            <option value="api"${curRunner==='api'?' selected':''}>API</option>
+            <option value="creator"${curRunner==='creator'?' selected':''}${creator?'':' disabled'}>Claude skill-creator + 로컬${creator?'':' · 준비 필요'}</option>
+            <option value="skillevaluator"${curRunner==='skillevaluator'?' selected':''}${ready?'':' disabled'}>NVIDIA SkillEvaluator${ready?'':' · 준비 필요'}</option>
           </select></label>
-        ${curRunner==='cli'?`<label class="row" style="gap:6px;margin:0"><span class="ums" style="margin:0">CLI</span>
-          <select id="vCheckCli" aria-label="스킬 검사 CLI">
-            <option value="claude"${curCli==='claude'?' selected':''}>Claude</option>
-            <option value="codex"${curCli==='codex'?' selected':''}>Codex</option>
-            <option value="agy"${curCli==='agy'?' selected':''}>AGY</option>
-          </select></label>`:''}
-        ${setupNote}
+          ${env?.ok&&!ready?`<small class="ums">NVIDIA · ${esc(SKILL_CHECK_REASONS[env.reason]||'준비 필요')} · <code>npm --prefix hub run skill:setup</code></small>`:''}
+          ${env?.ok&&!creator?'<small class="ums">Claude · 공식 skill-creator 검사 스크립트 버전과 Python·PyYAML을 확인하세요.</small>':''}
       </div>`;
       tabBody = `<div class="v-search">${search}
         <button type="button" class="primary btn-sm" id="vNewSkill">${UI_ICO.plus} 새 공통 스킬</button></div>
-        ${envBar}
+        ${envBar}${settings}
         <div class="row" style="flex-wrap:wrap">
           <button type="button" class="btn-sm" data-batch-start disabled>활성 스킬 일괄 검사</button>
           <span class="ums" role="status" data-batch-status>마지막 검사 이후 변경된 활성 스킬만 검사합니다.</span>
@@ -945,7 +959,7 @@
           <div data-results><p class="ums">활성 스킬 일괄 검사를 실행하면 여기에 결과가 표시됩니다.</p></div>
         </details>
         ${sourceStripHTML}
-      ${filteredSkills.length ? renderGroupedBySource(filteredSkills, renderSkillRow) : '<div class="empty">표시할 스킬이 없습니다. 공통 자원 설정에서 CLI 스킬을 가져올 수 있습니다.</div>'}`;
+      ${filteredSkills.length ? renderGroupedBySource(filteredSkills, renderSkillRow) : '<div class="empty">표시할 스킬이 없습니다. 이전 설치를 사용했다면 경로 설정에서 기존 vault 폴더를 선택하세요. 처음이라면 CLI에서 가져오기를 선택하세요.</div>'}`;
     } else if (vaultTab === 'mcp') {
       const renderMcpRow = (m) => `<div class="v-row${m.enabled ? '' : ' off'}">
         <div class="v-row-main">
@@ -1009,12 +1023,12 @@
     const cliMiniCards = ['claude', 'codex', 'agy'].map((k) => {
       const c = clis[k] || {};
       return `<button type="button" class="v-cli-mini" data-v-cli="${k}" title="스킬 · MCP · 하네스 목록 열기 및 가져오기">
-        <div class="v-cli-mini-top"><span style="display:inline-flex;align-items:center;gap:5px">${agentIcon(k)} ${esc(CLI_LABELS[k] || k)}</span><span class="dot ${c.hasHarness ? 'idle' : 'dead'}"></span></div>
+        <div class="v-cli-mini-top"><span style="display:inline-flex;align-items:center;gap:5px">${agentIcon(k)} ${esc(CLI_LABELS[k] || k)}</span><span class="dot ${c.installed ? 'idle' : 'dead'}"></span></div>
         <div class="v-cli-mini-cnt">${esc(cliSummary(c))}</div>
       </button>`;
     }).join('');
 
-    const settingsOpen = $('#vSettings', body)?.open;
+    const settingsOpen = $('#vSettings', body)?.open ?? (!st.skills?.length&&!st.mcps?.length&&!st.rules?.length);
     const diagnosticsOpen = $('#vDiagnostics', body)?.open;
     const vaultTabButton = (id, label) => `<button type="button" role="tab" data-vtab="${id}" aria-selected="${vaultTab === id}" tabindex="${vaultTab === id ? 0 : -1}" class="${vaultTab === id ? 'on' : ''}">${label}</button>`;
     const failures=Object.entries(st.lastSyncSummary||{}).filter(([,v])=>v.failed);
@@ -1036,13 +1050,14 @@
       </div>
       <div class="v-sync-card">
         <div class="row" style="justify-content:space-between;gap:8px">
-          <b style="font-size:13px">연결된 CLI 환경 점검 · 동기화</b>
+          <b style="font-size:13px">CLI 설치 및 자원 현황</b>
           <div class="row" style="gap:6px">
             <button type="button" class="btn-sm" id="vGatherBtn" title="모든 CLI에서 미등록 스킬·MCP·규칙 수집">${UI_ICO.refresh} CLI에서 가져오기</button>
             <button type="button" class="primary btn-sm" id="vSyncAllBtn" title="CLI에 적용할 변경 사항 확인">${UI_ICO.swap} CLI에 적용</button>
           </div>
         </div>
         <div class="v-cli-mini-grid">${cliMiniCards}</div>
+        <span class="ums">공통 연결을 포함한 스킬 폴더와 활성 MCP 설정 수입니다. 설치 여부는 CLI 실행 파일 기준입니다.</span>
         <label class="v-en" style="font-size:12px;color:var(--muted)">
           <input type="checkbox" id="vAutoLoadChk" ${st.autoLoad !== false ? 'checked' : ''}>
           <span>${st.harnessPreview?'저장할 때 스킬과 승인한 공통 지침 자동 반영':'허브에서 CLI 실행 시 공통 스킬 · MCP · 하네스 자동 로드'}</span>
@@ -1138,24 +1153,30 @@
     if (vaultTab === 'skills' && !skillCheckEnv) void loadSkillCheckEnv();
     const runnerSel = $('#vCheckRunner', body);
     if (runnerSel) {
-      const saveEnvCfg = async () => {
+      const form=$('#vCheckForm',body);
+      const saveEnvCfg = async (event) => {
+        event.preventDefault();
+        if(!form.reportValidity()){runnerSel.value=skillCheckEnv.runner;return}
+        const config=Object.fromEntries(new FormData(form));
+        for(const k of ['lines','files','description'])config[k]=Number(config[k]);
+        form.querySelector('button').disabled=true;
         const runner = runnerSel.value;
-        const cli = $('#vCheckCli', body)?.value || (runner === 'cli' ? 'claude' : '');
         runnerSel.disabled = true;
         try {
-          const r = await api('/api/vault/skill-check/config', { method: 'POST', requireOk: true, body: { runner, ...(cli ? { cli } : {}) } });
+          const r = await api('/api/vault/skill-check/config', { method: 'POST', requireOk: true, body: { runner,...config } });
           if (r?.env) skillCheckEnv = r.env;
-          else skillCheckEnv = { ...(skillCheckEnv || {}), runner, cli };
+          else skillCheckEnv = { ...(skillCheckEnv || {}), runner };
           paintVault();
-          vaultFeedback('스킬 검사 실행기 설정을 저장했습니다.');
+          vaultFeedback('검사 설정을 저장했습니다.');
         } catch (err) {
           toast(err.message || '검사기 설정을 저장하지 못했습니다.', 4000, 'danger');
-          paintVault();
+          form.querySelector('button').disabled=false;
+          runnerSel.disabled=false;
+          runnerSel.value=skillCheckEnv?.runner||'auto';
         }
       };
+      form.onsubmit=saveEnvCfg;
       runnerSel.onchange = saveEnvCfg;
-      const cliSel = $('#vCheckCli', body);
-      if (cliSel) cliSel.onchange = saveEnvCfg;
     }
     if ($('[data-batch-start]',body)) bindSkillBatch(body,skills);
     if ($('#vNewMcp', body)) $('#vNewMcp', body).onclick = () => openMcpModal(null);
@@ -1177,6 +1198,32 @@
     };
 
     body.onclick = async (e) => {
+      const ai=e.target.closest('[data-ai-review]');
+      if(ai){
+        const row=ai.closest('[data-v-skill]'),box=$('[data-ai-report]',row);
+        const call=fields=>api('/api/vault/skill/review',{method:'POST',requireOk:true,body:{name:row.dataset.vSkill,...fields}});
+        box.hidden=false;
+        ai.disabled=true;
+        box.textContent='전송 내용 확인 중…';
+        try{
+          const p=await call({preview:true});
+          if(!p.proof||!p.preview)throw Error('미리보기를 확인하지 못했습니다.');
+          box.innerHTML=`<b>${esc(p.target.agent)} · ${esc(p.target.model||'기본 모델')}</b>
+            <p>아래 내용이 선택한 CLI의 AI 서비스로 전송되며 사용량이 발생할 수 있습니다.</p>
+            <pre style="max-height:16em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">${esc(p.preview)}</pre>
+            <button class="primary btn-sm" type="button">전송하고 검토</button> <button class="btn-sm" type="button">취소</button>`;
+          const [send,cancel]=box.querySelectorAll('button');
+          cancel.onclick=()=>{box.replaceChildren();box.hidden=true;ai.disabled=false;ai.focus()};
+          send.onclick=async()=>{
+            box.textContent='AI 검토 중…';
+            try{const r=await call({confirm:true,proof:p.proof});box.textContent=r.answer;}
+            catch(err){box.textContent=err.message}
+            finally{ai.disabled=false}
+          };
+          send.focus();
+        }catch(err){box.textContent=err.message;ai.disabled=false}
+        return;
+      }
       const evaluate=e.target.closest('[data-v-evaluate]');
       if(evaluate){
         const row=evaluate.closest('[data-v-skill]');
@@ -1386,8 +1433,8 @@
         display(rows);
         const reused=rows.filter(r=>r.skipped).length,failed=rows.filter(r=>r.error).length;
         const issues=rows.filter(r=>r.check && r.check.status!=='passed').length;
-        const engLabel=job.runner==='local'?'로컬 정적 규칙':job.runner==='skillevaluator'?'SkillEvaluator':'';
-        const fbNote=job.fallbackReason?` (${SKILL_CHECK_REASONS[job.fallbackReason]||job.fallbackReason} → 자동 전환)`:'';
+        const engLabel=job.runner==='creator'?'Claude skill-creator + 로컬':job.runner==='local'?'로컬 정적 규칙':job.runner==='skillevaluator'?'SkillEvaluator':'';
+        const fbNote=job.fallbackReason?' · 자동 선택':'';
         const phase=job.running?'검사 중 '+rows.length+'/'+(job.total||'…')+' '+(job.current||''):
           '마지막 검사 '+new Date(job.finished).toLocaleString();
         status.textContent=job.error||(engLabel?`[${engLabel}${fbNote}] `:'')+phase+' · 새 검사 '+(rows.length-reused-failed)+' · 동일 해시 '+reused+' · 확인 필요 '+issues+' · 실행 오류 '+failed;
@@ -1462,7 +1509,7 @@
 
   function skillReport(c,hideSecurity){
     const status=({passed:'통과',failed:'실패',incomplete:'미완료'})[c.status]||c.status;
-    const engine=c.engine==='local'?'로컬 정적 규칙':'NVIDIA SkillEvaluator';
+    const engine=c.engine==='creator'?'Claude skill-creator + 로컬':c.engine==='local'?'로컬 정적 규칙':'NVIDIA SkillEvaluator';
     const fb=c.fallbackReason?` (${SKILL_CHECK_REASONS[c.fallbackReason]||c.fallbackReason} → 자동 전환)`:'';
     return `<p><b>${esc(engine)}${esc(fb)} · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 ${Number.isFinite(c.score)?`<sakuga-rating hub inert aria-hidden="true" value="${Math.round(c.score/20)}"></sakuga-rating>`:''} · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
       <p class="ums">${esc(c.profiles.map(p=>p.name+' · '+(p.notes.join(', ')||'특이사항 없음')).join(' / '))}</p>

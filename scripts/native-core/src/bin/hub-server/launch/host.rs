@@ -34,12 +34,25 @@ pub(super) async fn create(h:Hub,mut b:V,stamp:Option<String>,relay:bool)->Resul
         return crate::history::branches::recovery::open(&h,b,stamp,relay).await
     }
     let isolated=isolation::select(&h,&mut b).await?;
+    let mut inherited_cwd=None;
     let sid=text(&b["resume"]);
     if !sid.is_empty()&&b["fork"]!=true{
         let found=ask(&h,json!({"op":"find","sid":sid,"agent":b["kind"],"account":prepare::account(&b)})).await?;
         if !found.is_null(){
             if b.get("folders").is_some(){return Err(error("FOLDERS_PENDING_RESTART","실행 중인 세션의 폴더 설정을 저장하고 다시 여세요."))}
             return Ok(found)
+        }
+        if !relay&&b.get("skipPermissions").is_none()&&b.get("folders").is_none()&&b["isolateWorktree"]!=true{
+            let (rows,_)=h.host.display(&h.auth.token).await.map_err(|_|uncertain())?;
+            if let Some(prior)=rows.iter().filter(|t|t["sessionId"]==sid&&t["agent"]==b["kind"])
+                .max_by_key(|t|t["startedAt"].as_u64()){
+                let account=prepare::account(&b);
+                if prior["skipPermissions"]==true&&prior["cwd"]==b["cwd"]&&
+                    prior["account"]["id"].as_str().unwrap_or("default")==if account.is_empty(){"default"}else{account}{
+                    inherited_cwd=Some(prior["cwd"].clone());
+                    b["skipPermissions"]=true.into();
+                }
+            }
         }
     }
     let mut parent=V::Null;
@@ -56,6 +69,7 @@ pub(super) async fn create(h:Hub,mut b:V,stamp:Option<String>,relay:bool)->Resul
             reason["delivery"]=json!("not-sent");
             (status,Json(reason))
         })?;
+    if inherited_cwd.is_some_and(|cwd|cwd!=body["cwd"]){return Err(changed())}
     let term=isolation::start(&h,body,isolated).await?;
     if let Some(value)=prefs.filter(|_|term["existing"]!=true){
         let _=spawn_blocking(move||crate::projects::options::remember(value)).await;

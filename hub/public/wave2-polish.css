@@ -27,72 +27,77 @@ body.side-collapsed .pj > .pj-top {
   }
 }
 
-/* -------------------------------------------------------------------------
- * #35: Single-line desktop chat model/effort bar & responsive narrow grid
- * ------------------------------------------------------------------------- */
-.chat-reply-bar .chat-me-bar:not([hidden]) {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: flex-end;
-  gap: var(--sp-2);
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.chat-reply-bar .chat-me-bar .chat-me-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 0;
-}
-
-.chat-reply-bar .chat-me-bar .chat-me-fast {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  align-self: flex-end;
-  min-height: var(--ctrl-h-md);
+/* Retain the control sizing and mobile grid from styles.css and components.css. */
+.nt-launch .nt-choices { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.nt-launch #nStructuredRow > sakuga-segmented { flex: none; }
+.nt-launch [data-nt-mode] { white-space: nowrap; }
+.nt-launch select, .chat-me-bar[data-chat-me] select {
   white-space: nowrap;
-  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.chat-reply-bar .chat-me-bar .chat-me-fast > span {
-  display: inline;
-  white-space: nowrap;
+@media (max-width: 760px) {
+  .nt-launch #nStructuredRow [data-nt-mode] { min-height: 36px; }
+}
+@media (min-width: 561px) {
+  .nt-launch #nMeHost .pj-me-grid { grid-template-columns: minmax(0, 2fr) minmax(128px, 1fr); }
+}
+.nt-launch :is(#nTerm, #nRes) { min-width: 0; }
+.nt-launch :is(#nStructuredHint, .nt-tile-sub, .nt-summary) { word-break: keep-all; overflow-wrap: anywhere; }
+.nt-launch .nt-tile-sub:empty { display: none; }
+@media (min-width: 980px) {
+  .nt-launch .drw-panel { width: min(960px, calc(100dvw - 48px)); }
+  .nt-launch .drw-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--sp-4);
+  }
+  .nt-launch .nt-choices { border-inline-end: 1px solid var(--line); padding-inline-end: var(--sp-4); }
+  .nt-launch .drw-foot .nt-summary { flex: 1; min-width: 0; }
 }
 
-.chat-reply-bar .chat-me-bar [data-chat-saved] {
-  flex: none;
-  align-self: center;
+.chat-me-bar [data-chat-saved] {
+  flex: 1 0 100%;
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
   font-size: 11.5px;
 }
 
-.chat-settings-actions:not(:has(button:not([hidden]))) {
-  display: none;
+.chat-me-bar .chat-me-fast:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+.chat-me-bar .chat-me-fast > span { display: inline; }
+.chat-reply-bar .chat-me-bar[data-chat-me] [data-chat-fast] {
+  width: auto;
+  min-height: 0;
+  height: auto;
 }
 
+.chat-shell .chat-me-bar .chat-settings-actions:not(:has(button:not([hidden]))) { display: none; }
+.chat-shell .chat-reply-bar .chat-me-bar[data-chat-me] .chat-settings-actions [data-chat-apply] {
+  max-width: 100%;
+  white-space: nowrap;
+}
 @media (max-width: 760px) {
-  .chat-reply-bar .chat-me-bar:not([hidden]) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: end;
-    overflow-x: visible;
-  }
-  .chat-reply-bar .chat-me-bar .chat-me-field {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .chat-reply-bar .chat-me-bar .chat-me-fast {
-    grid-column: 1 / -1;
-    justify-self: start;
-  }
-  .chat-reply-bar .chat-me-bar [data-chat-saved] {
-    grid-column: 1 / -1;
-    white-space: normal;
+  .chat-reply-bar .chat-me-bar[data-chat-me]:not([hidden]) { max-height: min(40dvh, 320px); }
+  .chat-shell .chat-me-bar .chat-settings-actions { position: static; }
+}
+@media (min-width: 761px) {
+  .chat-reply-bar .chat-me-bar[data-chat-me] [data-chat-model-pick] { flex-basis: 252px; }
+  .chat-shell .chat-me-bar .chat-settings-actions {
+    position: static;
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
   }
 }
 

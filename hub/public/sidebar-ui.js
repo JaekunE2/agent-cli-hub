@@ -631,10 +631,11 @@ function resolvedFavs() {
       }
     }
   }
-  return out;
+  return orderFavorites(out);
 }
 
 function sideLiveStateTag(st, dormant = false) {
+  if (st === 'checking') return '<span class="srow-tag srow-status">확인 중</span>';
   if (st === 'stopped') return '<span class="srow-tag srow-status stopped">중단</span>';
   if (st === 'failed') return '<span class="srow-tag srow-status failed">실패</span>';
   if (st === 'busy') return '<span class="srow-tag srow-status busy">실행 중</span>';
@@ -1152,7 +1153,7 @@ async function markCompletedSessionsSeen() {
 }
 
 function sideRenderSig() {
-  const terms = (state.terms || []).map(t => `${t.id}:${t.startedAt || 0}:${t.sessionId || ''}:${t.status}:${t.linkedTerm?.id||''}:${interruptedTerm(t)}:${t.stallReason?.label || ''}:${t.queuedChatState || ''}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.quickApprovalId || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}:${t.calledByTermId || ''}`).join('|');
+  const terms = (state.terms || []).map(t => `${t.id}:${t.startedAt || 0}:${t.sessionId || ''}:${t.status}:${termStatusLabel(t)}:${t.linkedTerm?.id||''}:${interruptedTerm(t)}:${t.stallReason?.label || ''}:${t.queuedChatState || ''}:${t.exited}:${t.needsInput ? 1 : 0}:${t.responseKind || ''}:${t.quickApprovalId || ''}:${t.startupBlock || ''}:${t.startupHandling ? 1 : 0}:${Math.floor((t.lastActivityAt || 0) / 60000)}:${t.customTitle || t.sessionName || t.title || ''}:${t.hibernation ? 1 : 0}:${t.directBusy ? 1 : 0}:${t.queuedChatCount || 0}:${t.calledByTermId || ''}`).join('|');
   const rows = list => list?.map(r => [r.sessionId, r.mtime, r.lastUserAt, r.title || r.firstPrompt?.slice(0,140),
     r.agent, r.status, r.cwd, r.accountId, r.projectId, r.branch?.parentSessionId]);
   const rec = JSON.stringify([rows(state.recent), rows(state.recentByAgent?.[state.recentAgent]),
@@ -1168,7 +1169,7 @@ function sideRenderSig() {
     state.sideStaleOpen,sideOrderMode(),[...(state.favs || [])],state.projects?.map(p=>[p.id,p.name,p.revision,p.archivedAt])]);
   let prefs = '';
   try {
-    prefs = `${localStorage.getItem('hub.side.allFavs') || ''}|${localStorage.getItem('ach-sec-fold') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
+    prefs = `${localStorage.getItem(favoriteOrderKey())}|${localStorage.getItem('hub.side.allFavs') || ''}|${localStorage.getItem('ach-sec-fold') || ''}|${localStorage.getItem('hub.side.appsFolded') || ''}|${localStorage.getItem('ach-dormant-hours') || ''}|${localStorage.getItem('ach-side-stale-days') || ''}`;
   } catch {}
   return `${state.sel?.kind}:${state.sel?.id}:${state.sideFilter || ''}:${state.sideStatusFilter || ''}:${state.recentAgent || ''}:${state.recentFilter || ''}:${groupBranches ? 1 : 0}:${state.gpu?.waiting?.length || 0}:${state.research?.length || 0}:${state.recentError || ''}:${(state.sidePerf?.apiMs || 0) >= 500 ? 'slow' : ''}:${Math.floor(Date.now() / 60000)}:${listState}:${unread}:${JSON.stringify((state.attention || []).filter(i=>!window.isAttentionAcked(i)).map(i=>[i.ackId,i.kind,i.id,i.event,i.task,i.reason,i.title]))}:${prefs}:${terms}:${rec}:${live}:${cons}`;
 }
@@ -1352,15 +1353,15 @@ function renderSideRows(side, refreshLists, fillNav) {
         if (!matchSide(termLabel(t), t.cwd || '')) continue;
         const meta = termStatusMeta(t);
         if (selectedSid && selectedSid === t.sessionId) sessionRowKey = 'term:' + t.id;
-        const unread = !meta.outcome && state.unreadTerms.has(String(t.id));
+        const unread = meta.state === 'idle' && !meta.needsInput && !meta.outcome && state.unreadTerms.has(String(t.id));
         const isBr = !!t.branch?.isBranch;
         const favAct = termActivityTs(t);
         const favAge = meta.state !== 'busy' && favAct ? `<span data-session-age>${esc(ago(favAct))}</span>` : '';
         const favAliasKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${t.id}`].filter(Boolean))];
         favRowsArr.push(`<div class="srow${unread ? ' just-done' : ''}" data-key="term:${esc(t.id)}"${isBr ? ` title="${esc(branchTooltip(t.branch))}"` : ''}>
           ${agentIcon(t.operator ? 'operator' : t.agent || 'shell', meta.dot)}
-          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.state), meta.dormant)}${calledSessionTag(t)}${favAge}</span></button>
-          <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-pressed="true" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
+          <button type="button" class="ghost srow-main srow-open"><span class="srow-t">${esc(termLabel(t))}</span><span class="srow-s">${meta.completed ? (unread?'':'<span class="srow-tag done">완료</span>') : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.checking ? 'checking' : meta.state), meta.dormant)}${calledSessionTag(t)}${favAge}</span></button>
+          <span class="srow-end">${branchTagHTML(t.branch, true)}${unread ? '<span class="srow-tag done">미확인 완료</span>' : ''}<span class="fav on" data-fav="${esc(fk)}" data-fav-keys="${esc(favAliasKeys.join(','))}" role="button" tabindex="0" aria-pressed="true" aria-label="즐겨찾기 해제">${ICO.starFill}</span></span>
         </div>`);
       } else if (entry.kind === 'sid') {
         const sid = entry.sid;
@@ -1387,6 +1388,7 @@ function renderSideRows(side, refreshLists, fillNav) {
       <div class="ssec-hd">
         ${foldBtnHTML('favs', favFolded, '즐겨찾기')}
         <span class="ssec-title" data-key="terms-favs"><span style="color:var(--star);display:inline-flex">${ICO.starFill}</span> 즐겨찾기 <span class="srow-meta">${favCountLabel}</span></span>
+        ${!favFolded && resolvedFavList.length>1 ? `<button class="ghost icon-btn btn-sm" data-sort-favs title="즐겨찾기 순서 변경" aria-label="즐겨찾기 순서 변경">${SIDE_ORDER_ICO}</button>` : ''}
         ${!favFolded && !fTerms.length && resolvedFavList.length > 2 ? `<button type="button" class="ghost btn-sm side-see" data-see-favs aria-expanded="${showAllFavs}">${showAllFavs ? '줄이기' : '모두 보기'}</button>` : ''}
       </div>
       ${favFolded ? '' : (favRowsArr.join('') || '<div class="srow-empty">필터 일치 항목 없음</div>')}
@@ -1463,7 +1465,7 @@ function renderSideRows(side, refreshLists, fillNav) {
     if (sideAttentionReason(t)) return true;
     if (t.exited === null && (['not-sent', 'uncertain'].includes(t.queuedChatState) || t.needsInput)) return true;
     if (typeof chatSendRecovery !== 'undefined' && chatSendRecovery.get(`term:${t.id}`)?.error) return true;
-    if (meta.state !== 'exited' && (meta.outcome === 'failed' || meta.outcome === 'interrupted')) return true;
+    if (meta.state !== 'exited' && (meta.outcome === 'failed' || meta.outcome === 'stopped')) return true;
     return attentionKeySet.has(`term:${t.id}`) || (!!t.sessionId && attentionKeySet.has(`recent:${t.sessionId}`));
   };
   const attentionTerms = new Set(baseTerms.filter(needsAttention)), termNeedsAttention = t => attentionTerms.has(t);
@@ -1472,7 +1474,7 @@ function renderSideRows(side, refreshLists, fillNav) {
     const meta = termStatusMeta(t, now);
     if (meta.state === 'busy') return [t,'busy'];
     if (state.unreadTerms.has(String(t.id))) return [t,'done'];
-    return [t, meta.state !== 'idle' || meta.dormant ? '' : meta.completed ? 'done' : 'waiting'];
+    return [t, meta.state !== 'idle' || meta.dormant ? '' : meta.completed ? 'done' : meta.checking ? '' : 'waiting'];
   }));
   const termIsBusy = t => statuses.get(t) === 'busy', termIsDone = t => statuses.get(t) === 'done', termIsWaiting = t => statuses.get(t) === 'waiting';
   const visibleBaseTerms = baseTerms.filter((t) => notFavAbove({ kind: 'term', item: t })), visibleCons = cons.filter((c) => notFavAbove({ kind: 'console', item: c }));
@@ -1537,13 +1539,13 @@ function renderSideRows(side, refreshLists, fillNav) {
     const dragAttrs = pkey && bucketKey ? ` data-srow-drag="1" data-srow-bucket="${esc(bucketKey)}" data-srow-pkey="${esc(pkey)}"` : '';
     if (entry.kind === 'term') {
       const t = entry.item, meta = termStatusMeta(t), st = meta.state, dot = meta.dot, kind = t.operator ? 'operator' : t.agent || 'shell', pj = projectOfTerm(t), idStr = String(t.id);
-      const unread = !meta.outcome && state.unreadTerms.has(idStr), fk = favKeyOf(`term:${idStr}`);
+      const unread = st === 'idle' && !meta.needsInput && !meta.outcome && state.unreadTerms.has(idStr), fk = favKeyOf(`term:${idStr}`);
       const allFavKeys = [...new Set([...(entry.allKeys || [fk]), t.sessionId ? `sid:${t.sessionId}` : '', `term:${idStr}`].filter(Boolean))], isStar = allFavKeys.some((k) => favs.has(k));
       const subKindTag = t.operator ? '<span class="srow-tag">관제</span>' : (!t.agent ? '<span class="srow-tag">셸</span>' : '');
       const brTip = branchTooltip(t.branch), lastActivity = termActivityTs(t, recentMap), activityTip = lastActivity ? `마지막 활동 ${new Date(lastActivity).toLocaleString('ko-KR')}` : '';
       const tags = [
-        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : termIsDone(t) ? (unread ? '' : '<span class="srow-tag done">완료</span>') : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : st), meta.dormant),
-        !sideAttentionReason(t) && t.stallReason?.label && ['aborted', 'test_fail'].includes(t.stallReason.code) ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
+        t.hibernation ? '<span class="srow-tag">절전</span>' : sideAttentionReason(t) ? `<span class="srow-tag srow-status approval" title="${esc(t.stallReason?.hint || '')}">${esc(sideAttentionReason(t))}</span>` : termIsDone(t) ? (unread ? '' : '<span class="srow-tag done">완료</span>') : sideLiveStateTag(meta.outcome || (meta.needsInput ? 'approval' : meta.checking ? 'checking' : st), meta.dormant),
+        st === 'idle' && !meta.outcome && !sideAttentionReason(t) && t.stallReason?.code === 'test_fail' && t.stallReason.label ? `<span class="srow-tag warn" title="${esc(t.stallReason.hint || '')}">${esc(t.stallReason.label)}</span>` : '',
         unread && st !== 'busy' ? '<span class="srow-tag done">미확인 완료</span>' : '',
         calledSessionTag(t),
         branchTagHTML(t.branch, true),
@@ -2045,7 +2047,7 @@ function openCalledSessions(calls) {
 }
 
 function completionReadAction(term){
-  if(!state.features?.manualUnread || !term || term.exited!==null || term.status!=='idle' ||
+  if(!state.features?.manualUnread || !term || term.exited!==null || !completedTurn(term) ||
      !['codex','agy','claude'].includes(term.agent) || term.needsInput || term.startupBlock || interruptedTerm(term))return null;
   const id=String(term.id), doneAt=Number(term.turnEndedAt||term.lastOutputAt);
   if(!term.lastInputAt || !(doneAt>term.lastInputAt))return null;
@@ -2105,16 +2107,6 @@ function sessionHintInfo(row) {
     target={termId:String(term.id),...(term.startedAt && {startedAt:term.startedAt}),...(sid && {sessionId:sid})};
   } else if (!term && sid && !record?.auto && !record?.cli) target={sessionId:sid};
   return {key,name,fields:fields.filter(([,value])=>value),target};
-}
-
-function rowFavoriteAction(row) {
-  const star = row.querySelector('[data-fav]');
-  if (star) return {label:star.classList.contains('on')?'즐겨찾기 해제':'즐겨찾기', icon:ICO.star, onClick:()=>star.click()};
-  const recent = row.querySelector('[data-recent-actions]');
-  if (!recent) return null;
-  const key = 'sid:' + recent.dataset.recentActions;
-  const on = state.favs.has(key);
-  return {label:on?'즐겨찾기 해제':'즐겨찾기', icon:ICO.star, onClick:()=>setListedFavorite(key,[key],!on,recent)};
 }
 
 document.addEventListener('contextmenu', (event) => {
@@ -2192,6 +2184,7 @@ $('#side')?.addEventListener('change', e => {
 });
 
 $('#side')?.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-sort-favs]')) return showFavoriteOrder();
   if (e.target.closest('[data-see-favs]')) {
     localStorage.setItem('hub.side.allFavs', localStorage.getItem('hub.side.allFavs') === '1' ? '0' : '1');
     renderSide();
@@ -2469,7 +2462,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
       return;
     }
 
-    const row = e.target.closest('.srow[data-key^="term:"], .srow[data-key^="recent:"], .srow[data-key^="console:"]');
+    const row = e.target.closest('[data-side-favs] .srow, .srow[data-key^="term:"], .srow[data-key^="recent:"], .srow[data-key^="console:"]');
     if (!row) return;
     const dataKey = row.dataset.key || '';
     const keys = sessionKeysForSidebarKey(dataKey);
@@ -2478,13 +2471,14 @@ $('#side')?.addEventListener('dblclick', (e) => {
     const con = dataKey.startsWith('console:') && state.consoles.find(c => `console:${c.id}` === dataKey);
     const sessionId = keys.find(key => key.startsWith('sid:'))?.slice(4) || (con && sessionOfConsole(con)?.sessionId);
     const reference = sessionId ? { sessionId } : dataKey.startsWith('term:') ? { termId: dataKey.slice(5) } : null;
-    if (!sortable && !reference) return;
+    const favorite = row.closest('[data-side-favs]') && row.querySelector('[data-fav]')?.dataset.fav;
+    if (!sortable && !reference && !favorite) return;
     candidate = {
       type: 'session',
       dataKey,
       keys,
       primaryKey,
-      sortable,
+      sortable, favorite,
       reference,
       sourceBucket: row.dataset.srowBucket || '_ungrouped',
       sourceEl: row,
@@ -2558,8 +2552,9 @@ $('#side')?.addEventListener('dblclick', (e) => {
       return;
     }
 
-    if (!sideDragPayload.sortable) return;
-    const targetRow = hit.closest('.side-history .srow[data-srow-drag]');
+    if (!sideDragPayload.sortable && !sideDragPayload.favorite) return;
+    const targetRow = hit.closest(sideDragPayload.favorite ? '[data-side-favs] .srow' : '.side-history .srow[data-srow-drag]');
+    if (sideDragPayload.favorite && (!targetRow || targetRow===sideDragPayload.sourceEl)) return clearDropVisuals();
     if (targetRow && targetRow.dataset.key !== sideDragPayload.dataKey && targetRow.dataset.srowBucket !== '_project') {
       const rect = targetRow.getBoundingClientRect();
       const pos = (e.clientY - rect.top) < rect.height / 2 ? 'before' : 'after';
@@ -2601,6 +2596,7 @@ $('#side')?.addEventListener('dblclick', (e) => {
     suppressClickUntil = Date.now() + 280;
     cleanupDrag();
     if (chat) return chat._addSessionReference(payload.reference);
+    if (payload.favorite) return dropFavorite(payload.favorite,dropMark?.querySelector('[data-fav]')?.dataset.fav,dropPos);
 
     if (payload.type === 'group') {
       const targetGid = dropMark?.dataset?.sgrpId;
@@ -2697,13 +2693,13 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
     : sharedTermHistory(t) ? '다른 창에서 사용 중인 대화입니다. 이 터미널만 닫고 원본 대화는 유지합니다.'
     : '연결된 대화 기록은 유지됩니다.';
 
-  const doClose = async ({ killChildren = true, killPids = null } = {}) => {
+  const doClose = async ({ killChildren = true, killPids = null, gracefulAgy = false } = {}) => {
     if (triggerBtn) triggerBtn.disabled = true;
     try {
       const result = await api('/api/term/close', {
         method: 'POST',
         requireOk: true,
-        body: { id: t.id, startedAt: t.startedAt, killChildren, ...(historyId ? { deleteSessionId: historyId } : {}), ...(Array.isArray(killPids) ? { killPids } : {}) },
+        body: { id: t.id, startedAt: t.startedAt, killChildren, ...(gracefulAgy ? {gracefulAgy,expectedSessionId:t.sessionId} : historyId ? { deleteSessionId: historyId } : {}), ...(Array.isArray(killPids) ? { killPids } : {}) },
       });
       if (state.sel.kind === 'term' && String(state.sel.id) === tid) select({ kind: 'home' });
       await Promise.all([refreshOverview(), typeof refreshRecent === 'function' ? refreshRecent(true) : Promise.resolve()]);
@@ -2748,8 +2744,11 @@ async function confirmAndCloseTerm(termId, { triggerBtn = null, onClosed = null 
   if (info.protected && (info.children?.length || info.childCount || groups.length || info.partial)) {
     const lines = groups.map(g => `${g.name} · ${g.count}개 · ${fmtRam(g.ramBytes)}`);
     if (info.partial || !lines.length) lines.push('일부 프로세스 정보를 확인할 수 없습니다.');
-    await confirmHubAction({ title: '실행 중인 작업이 있어 세션을 유지했습니다', target: lbl,
-      detail: lines.join('\n'), action: '닫기', infoOnly: true });
+    const agy=!remoteHubReads && t.agent==='agy' && t.sessionId && t.status==='idle' && !t.turnActive && !t.needsInput && !t.queuedChatCount &&
+      !info.partial && groups.length===1 && groups[0].name==='node' && groups[0].count===1;
+    if (agy) lines.push('대화 기록은 유지됩니다. 연결된 도구를 확인한 뒤 AGY에 정상 종료를 요청합니다.');
+    if (await confirmHubAction({title:agy?'세션을 종료하시겠습니까?':'실행 중인 작업이 있어 세션을 유지했습니다',target:lbl,
+      detail:lines.join('\n'),action:agy?'세션 종료':'닫기',infoOnly:!agy}) && agy) return doClose({killChildren:false,gracefulAgy:true});
     return;
   }
   if (!groups.length) {

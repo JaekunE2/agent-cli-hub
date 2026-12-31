@@ -1,5 +1,6 @@
 use super::*;
 mod close;
+mod agy;
 fn id(v:&V)->Option<String>{
     if v.is_u64(){return Some(v.to_string())}
     v.as_str().filter(|s|!s.is_empty()&&s.len()<=128&&s.bytes().all(|c|
@@ -29,12 +30,16 @@ pub(super) async fn run(h:Hub,key:&str,b:V,headers:Option<HeaderMap>)->Result<V>
     let claim=if let Some(sid)=t["sessionId"].as_str().filter(|s|!s.is_empty()){
         Some(sessions::erase::claim(sid).ok_or_else(||skip("같은 대화의 다른 요청을 처리 중입니다."))?)
     }else{None};
-    let (row,action,port)=(t.clone(),op.to_owned(),h.port);
+    let graceful=op=="close"&&b["gracefulAgy"]==true;
+    let (row,action,port)=(t.clone(),if graceful{"agy-close"}else{op}.to_owned(),h.port);
     spawn_blocking(move||guard::check(&row,&action,port)).await.map_err(|_|offline())??;
     if t["exited"].is_null(){
-        host::call(&h,&id,op,&t,&V::Null,false).await?;
+        if graceful{
+            if headers.is_none(){return Err(denied())}
+            agy::exit(&h,&id,&t,&b).await?;
+        }else{host::call(&h,&id,op,&t,&V::Null,false).await?;}
         if op=="check"{return Ok(json!({"ok":true,"eligible":true,"pendingExit":false}))}
-        t=host::exited(&h,&id,&t).await?;
+        t=host::wait_exit(&h,&id,&t,graceful).await?;
     }
     if op=="hibernate"{
         if t["hibernation"]!=true{return Err(skip("절전 상태를 확인할 수 없습니다."))}

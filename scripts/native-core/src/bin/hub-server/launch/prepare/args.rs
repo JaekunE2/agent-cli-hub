@@ -30,6 +30,7 @@ pub(super) fn cli(b:&V,sid:&mut String,m:&mut V)->ResultV{
         };
         args.extend(flags.iter().map(|s|json!(s)));
     }else if b["skipPermissions"]==true{
+        m["skipPermissions"]=json!(true);
         args.push(json!(if agent=="codex"{"--dangerously-bypass-approvals-and-sandbox"}else{"--dangerously-skip-permissions"}));
     }
     if !model.is_empty(){

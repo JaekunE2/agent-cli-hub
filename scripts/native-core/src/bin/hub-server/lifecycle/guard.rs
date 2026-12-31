@@ -30,6 +30,6 @@ pub(super) fn check(t:&V,op:&str,port:u16)->Result<()>{
     let path=crate::remote::gpu_queue(port);
     let gpu=read(path)?;
     if !gpu.is_null()&&tasks::gpu(&gpu,t){return Err(skip("GPU 작업 또는 대기열을 확인하세요."))}
-    if matches!(op,"hibernate"|"check"|"dormant"|"switch"){compute::guard(t,&gpu)?}
+    if matches!(op,"hibernate"|"check"|"dormant"|"switch"|"agy-close"){compute::guard(t,&gpu)?}
     Ok(())
 }

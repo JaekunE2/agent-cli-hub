@@ -82,7 +82,7 @@ async function runHubSlash(entry, args, ctx, isCurrent) {
     }
     case 'new': return openNewTermDrawer(ctx.cwd, null, ctx.agent);
     case 'resume': return openCommandPalette(args);
-    case 'usage': return select({ kind: 'usage' });
+    case 'usage': return select({ kind: 'usage', provider: ctx.agent || ctx.term?.agent });
     case 'gpu': return select({ kind: 'gpu' });
     case 'notice': return openSlashNotice(args);
     case 'mcp':

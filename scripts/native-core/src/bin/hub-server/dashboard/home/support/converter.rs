@@ -1,6 +1,7 @@
 use super::*;
 use std::path::Path;
 mod engine;
+mod health;
 mod files;
 mod api;
 mod organize;
@@ -44,6 +45,7 @@ fn valid(ext:&str)->bool{
 }
 pub(super) fn get(q:&V,relay:bool,port:u16)->Result<V>{
     match text(&q["op"]){
+        "health"=>Ok(health::check(port,relay)),
         "status"=>{
             let jelly=root().is_ok_and(|p|installed(&p.join("jelly/out/index.html"))&&installed(&p.join("jelly/out/hub-tools/index.html")));
             Ok(json!({"filee":exe().is_ok(),"organize":docs::list(&[]),"jelly":!relay&&jelly,"localOnly":relay&&jelly,"jellyInstalled":jelly}))

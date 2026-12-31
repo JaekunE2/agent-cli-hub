@@ -16,7 +16,7 @@ fn target(b:&V)->Result<Target>{
     let home=text(&a["codexHome"]);
     let mut dot=text(&b["dotId"]);
     if dot.is_empty(){dot=text(&a["defaultDotId"])}
-    if !dot.is_empty()&&(!profiles::code(dot)||dot.starts_with('-')){return Err(INVALID)}
+    if !dot.is_empty()&&!profiles::dot_id(dot){return Err(INVALID)}
     let path=profiles::checked(home)?.join("auth.json");
     let m=plain(&path).filter(|m|m.is_file()&&m.len()>10).ok_or(LOGIN)?;
     // Never open authentication material. Refresh the delivery binding when its stamp changes.

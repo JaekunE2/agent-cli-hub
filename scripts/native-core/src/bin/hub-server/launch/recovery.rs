@@ -20,7 +20,7 @@ pub(super) async fn prove(h:&Hub,b:&mut V)->Result<bool,Reply>{
     if !crate::schedule::input::uuid(&id){return Err(invalid())}
     match spawn_blocking(move||prepare::lineage::available(&id)).await.ok().flatten(){
         Some(false)=>Ok(true),
-        Some(true) if b["recoverMissingSource"]==true&&text(&b["recoverFollowUp"]).is_empty()=>Ok(false),
+        Some(true) if b["recoverMissingSource"]==true=>Ok(false),
         None=>Err(error("MISSING_SOURCE","원본 대화를 확인할 수 없어 새 세션을 만들지 않았습니다. 원래 CLI 계정과 대화 기록을 확인하세요.")),
         _=>Err(error("RECOVERY_UNCONFIRMED","원본 누락을 확인하지 못해 대화를 새로 만들지 않았습니다."))
     }

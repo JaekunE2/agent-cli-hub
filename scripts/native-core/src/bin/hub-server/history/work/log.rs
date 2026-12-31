@@ -17,7 +17,9 @@ impl Log{
             if e["type"]=="turn_context"||p["type"]=="task_started"{
                 if let Some(id)=p["turn_id"].as_str().filter(|s|valid(s)){
                     if !self.current.as_ref().is_some_and(|t|t.id==id){
-                        self.current=Some(Turn{id:id.into(),..Default::default()});
+                        let started=e["timestamp"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok())
+                            .map_or(0,|v|v.timestamp_millis());
+                        self.current=Some(Turn{started,id:id.into(),..Default::default()});
                     }
                 }
                 return
@@ -26,6 +28,12 @@ impl Log{
             self.current=Some(Turn::default());return
         }
         let Some(t)=self.current.as_mut()else{return};
+        if agent=="codex"&&p["role"]=="user"&&t.tags.len()<32{
+            if let Some(key)=clean::request(&super::super::parse::content(&p["content"])){t.tags.push(key.into())}
+        }
+        if agent=="codex"&&p["type"]=="turn_aborted"{
+            crate::git_review::reply_changes::chat::finish(&self.changes.sid,t.started,&t.tags,false);
+        }
         let assistant=role==Some("assistant");
         let done=match agent{
             "codex"=>t.codex(e,line,assistant),
@@ -36,7 +44,8 @@ impl Log{
         if !done{return}
         let Some(t)=self.current.take()else{return};
         if agent=="agy"{goal.agy_finish(&t.finish,&e["created_at"])}
-        if t.files.is_empty()&&t.checks.is_empty(){return}
+        let git=if agent=="codex"{self.changes.resolve(&t)}else{None};
+        if git.is_none()&&t.files.is_empty()&&t.checks.is_empty(){return}
         let mut generated=None;
         let offset=if let Some(a)=t.answer{a}else if agent=="agy"{
             let body=clean::limited("assistant",&t.finish,4000).unwrap_or_else(||"작업이 완료됐습니다.".into());
@@ -44,6 +53,15 @@ impl Log{
             generated=msg.clone();line.at
         }else{return};
         if self.results.len()>=256{self.results.pop_first();}
-        self.results.insert(offset,Arc::new(t.finish(line.at,generated)));
+        let mut record=t.finish(line.at,generated);
+        if let Some(mut files)=git{
+            if let Some(list)=files.as_array_mut(){
+                record.summary["moreFiles"]=json!(list.len()>20);
+                list.truncate(20);
+                record.summary["gitSnapshot"]=json!(true);
+                record.summary["files"]=files;
+            }
+        }
+        self.results.insert(offset,Arc::new(record));
     }
 }

@@ -9,6 +9,7 @@ pub(super) fn valid(v:&V)->bool{
 pub(super) fn current(t:&V)->Option<V>{
     let mut out=json!({});
     crate::term::keep_fast(t,&mut out);
+    if t["skipPermissions"]==true{out["skipPermissions"]=true.into()}
     for key in ["id","agent","sessionId","cwd","title","customTitle","model","effort"]{
         if let Some(s)=t[key].as_str(){out[key]=s.into()}
     }

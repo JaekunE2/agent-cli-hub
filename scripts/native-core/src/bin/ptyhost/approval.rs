@@ -6,6 +6,7 @@ pub(crate) mod startup;
 pub(crate) mod timeline;
 pub(crate) mod interrupt;
 pub(crate) mod agy;
+pub(crate) mod codex;
 mod refresh;
 pub(crate) use refresh::refresh;
 #[derive(Default)]
@@ -13,14 +14,14 @@ pub struct Prompt{
     pub(crate) stopped:interrupt::Interrupt,
     pub(crate) input_seq:u64,
     monitor:timeline::Monitor,
-    agy:agy::Signal,resized:u64,block:&'static str,
+    codex:codex::Signal,agy:agy::Signal,resized:u64,block:&'static str,
     signal:&'static str,dirty:bool,revision:u64,kind:&'static str,session:V,quick:Option<String>,stamp:Vec<u8>,used:bool
 }
 impl Prompt{
     pub fn resize(&mut self){self.resized=crate::state::now();self.dirty=true}
     pub fn output(&mut self,data:&str,agy:bool){
         self.dirty|=agy||!self.kind.is_empty()||data.contains(['›','❯','>','▶','●','◉','•','○','?','？'])||
-            ["enter","Enter","Esc","esc","엔터","선택","Sign in","Login","press R","model","Model","effort","gpt-","mode","opus","sonnet"].iter().any(|w|data.contains(w))||stall::dirty(data);
+            ["Working","interrupted","Worked for","enter","Enter","Esc","esc","엔터","선택","Sign in","Login","press R","model","Model","effort","gpt-","mode","opus","sonnet"].iter().any(|w|data.contains(w))||stall::dirty(data);
     }
     pub fn pending(&self)->bool{self.dirty||!self.kind.is_empty()}
     pub fn input(&mut self){
@@ -56,6 +57,7 @@ pub(crate) fn awaiting_input(t:&Term)->bool{current(t)&&!t.prompt.kind.is_empty(
 pub fn decorate(t:&Term,row:&mut V){
     if !eligible(t){return}
     agy::decorate(t,row);
+    codex::decorate(t,row);
     t.prompt.monitor.decorate(row);
     if t.prompt.dirty{row["appReady"]=json!(false)}
     if !awaiting_input(t){return}

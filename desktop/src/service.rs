@@ -36,19 +36,24 @@ async fn identity(client: &Client, base: &Url, token: &str) -> Result<Value, Str
 }
 
 pub async fn change(server: &mut Option<Child>, restart: bool) -> Result<Option<Url>, String> {
+    change_checked(server, restart, None).await
+}
+
+pub(crate) async fn change_checked(server: &mut Option<Child>, restart: bool, expected: Option<u32>) -> Result<Option<Url>, String> {
     if crate::linked::active().is_some() {
         return Err("기존 허브에 연결된 상태입니다. 서버 관리는 기존 허브에서 진행하세요.".into());
     }
     let dir = backend::directory()?;
     let base = hub::base_url()?;
     let port = base.port_or_known_default().unwrap();
-    if restart && verify::is_closed(port).await? {
+    if restart && expected.is_none() && verify::is_closed(port).await? {
         return hub::connect(server, None).await.map(Some);
     }
     let token = backend::token(&dir, &base).ok_or("Could not read the local Hub token.")?;
     let client = hub::client()?;
     let info = identity(&client, &base, &token).await?;
     let server_pid = pid(&info["pid"])?;
+    if expected.is_some_and(|id| id != server_pid) { return Err("Hub PID changed".into()); }
     let pty_pid = pid(&info["ptyPid"])?;
     let pty_port = info["ptyPort"]
         .as_u64()

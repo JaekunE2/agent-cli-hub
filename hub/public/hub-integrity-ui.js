@@ -478,5 +478,26 @@
     return d;
   }
 
-  window.HUB_INTEGRITY_UI = { openIntegrityCheck, openBugReport };
+  function mountSystem(view) {
+    const group = document.createElement('section');
+    group.className = 'settings-group';
+    group.setAttribute('aria-labelledby','sgSystem');
+    group.innerHTML = '<div class="settings-group-hd"><h2 id="sgSystem">진단 및 테스트</h2></div>' +
+      '<div class="settings-group-body"><div class="row" style="flex-wrap:wrap;gap:8px"></div></div>';
+    for (const [id,label,action] of [
+      ['btnHubCheck','허브 파일 무결성 검사',openIntegrityCheck],
+      ['btnBugReport','버그 리포트',openBugReport],
+      ['btnSandbox','Windows 샌드박스',e => openSandboxDialog(e.currentTarget)]
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn-sm';
+      button.id = id;
+      button.textContent = label;
+      button.onclick = action;
+      group.querySelector('.row').append(button);
+    }
+    view.querySelector('#settingsHubUpdateGroup').before(group);
+  }
+  window.HUB_INTEGRITY_UI = { openIntegrityCheck, openBugReport, mountSystem };
 })();

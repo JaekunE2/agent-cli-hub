@@ -1,4 +1,16 @@
 use super::*;
+#[test]
+#[ignore="requires the local Claude skill-creator validator and PyYAML"]
+fn installed_creator(){
+    assert!(creator::ready());
+    let home=source();
+    let src=snapshot::get(&home.path().join("group/demo"),false).unwrap();
+    for (text,expected) in [("---\nname: demo\ndescription: Validate a simple demo skill.\n---\n# Demo","passed"),("bad","failed")]{
+        let mut report=local::run(Path::new("demo"),&src,Some(text),&V::Null).unwrap();
+        creator::apply(&src,Some(text),&mut report).unwrap();
+        assert_eq!(report["checks"].as_array().unwrap().last().unwrap()["status"],expected);
+    }
+}
 fn source()->tempfile::TempDir{
     let home=tempfile::TempDir::new().unwrap();
     let dir=home.path().join("group/demo");

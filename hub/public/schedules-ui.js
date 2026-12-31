@@ -15,6 +15,7 @@ function viewSchedules() {
   const error = $('[data-schedule-error]', view);
   const create = $('[data-schedule-create]', $('#bar'));
   let items = [], capabilities = [], apps = [], activateOnSave = false;
+  let writable=false;
   let requestedHistory = state.sel.id;
   let history, editor, stopped, busy, refreshTask, queued;
   let filterState = 'all', filterQuery = '';
@@ -60,7 +61,7 @@ function viewSchedules() {
       <input type="search" class="btn-sm" data-sch-search placeholder="스케줄 이름 · 경로 검색…" value="${esc(filterQuery)}" aria-label="스케줄 검색">
     </div>` : '';
     const closed = new Set([...list.querySelectorAll('[data-flow]:not([open])')].map(x=>x.dataset.flow));
-    const html = toolbar + scheduleRows(filtered, capabilities, local, busy, state.projects, items.length > 0, apps, items);
+    const html = toolbar + scheduleRows(filtered, capabilities, writable, busy, state.projects, items.length > 0, apps, items);
     if (list._html === html) return;
     const previousSearch = list.querySelector('[data-sch-search]');
     list.innerHTML = html;
@@ -102,6 +103,7 @@ function viewSchedules() {
           if (stopped) break;
           if (!Array.isArray(result?.items)) throw Error('스케줄 응답을 확인할 수 없습니다.');
           items = result.items;
+          writable=local && result.capabilities?.readOnly===false;
           capabilities = result.capabilities?.cli || [];
           activateOnSave = result.capabilities?.activateOnSave === true;
           apps = result.capabilities?.apps || [];
@@ -173,7 +175,7 @@ function viewSchedules() {
       return history.load();
     }
     if (action === 'delete') {
-      if (!await confirmHubMessage(`"${item.name}" 스케줄을 삭제(보관)할까요?`)) return;
+      if (!writable || !await confirmHubMessage(`"${item.name}" 스케줄을 삭제(보관)할까요?${item.target.appId?' 앱은 삭제되지 않습니다.':''}`)) return;
       if (busy) return;
       busy = item.id;
       create.disabled = true;
@@ -326,7 +328,7 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
     const app = apps.find(app => app.id === item.target.appId);
     const action = app?.actions.find(action => action.id === item.target.actionId);
     const runner = isApp ? Boolean(action) : capabilities.some(cli => cli.id === item.target.cli && cli.available);
-    const noRunnerTip = !runner ? '현재 스케줄 실행기가 비활성 상태여서 실행할 수 없습니다.' : '';
+    const noRunnerTip = runner ? '' : isApp ? '예약에 지정된 앱 또는 실행 동작을 찾을 수 없습니다.' : '현재 스케줄 실행기가 비활성 상태여서 실행할 수 없습니다.';
     const button = (action, label, disabled = false, extraCls = '', title = '') => `<button type="button" class="${extraCls}" data-schedule-action="${action}"
       data-id="${esc(item.id)}" ${disabled ? 'disabled' : ''}${title ? ` title="${esc(title)}"` : ''}>${label}</button>`;
     const sessName = item.target.sessionLabel || (item.target.sessionId ? `세션 ${item.target.sessionId.slice(0, 8)}` : (item.target.termId ? `터미널 t:${item.target.termId}` : ''));
@@ -355,7 +357,7 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
       ${item.eventError ? `<p role="alert">${esc(item.eventError)}</p>` : ''}
       ${issue?`<p class="sch-issue">${esc(issue)}</p>`:''}
       ${held ? '<p class="schedule-action-note">⏸ 전달 일시 보류 중 · 예약 상태는 유지되며 실행 시 건너뜁니다.</p>' : ''}
-      ${!active && local ? '<p class="schedule-action-note">자동 실행 중지 · 한 번 실행해도 정지 상태가 유지됩니다.</p>' : ''}
+      ${!active && editable && runner ? '<p class="schedule-action-note">자동 실행 중지 · 한 번 실행해도 정지 상태가 유지됩니다.</p>' : ''}
       <dl><div><dt>${soonest === item && items.length > 1 ? '가장 가까운 예약' : '다음 실행'}</dt><dd>${active && item.nextRunAt
         ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt,item.trigger.timeZone))}</time> <span class="schedule-countdown"></span>` : active && item.trigger.kind === 'event' ? '이벤트 대기' : '—'}</dd></div>
         <div><dt>최근 실행</dt><dd>${scheduleRunBadge(item.lastRun)}</dd></div></dl>
@@ -366,7 +368,7 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
         ${editable ? button('run','한 번 실행',Boolean(busy)||!runner,'',noRunnerTip)+button('edit','편집',Boolean(busy)) : ''}
         ${liveTermLink}
         ${editable && app ? button('follow','후속 단계 추가',Boolean(busy),'ghost') : ''}
-        ${editable ? `<details class="sch-manage"><summary>관리</summary>${button('delete','스케줄 삭제',Boolean(busy),'danger ghost sch-del-btn')}</details>` : ''}
+        ${local && isApp && Number.isInteger(item.revision) ? button('delete','스케줄 삭제',Boolean(busy),'danger ghost sch-del-btn') : editable ? `<details class="sch-manage"><summary>관리</summary>${button('delete','스케줄 삭제',Boolean(busy),'danger ghost sch-del-btn')}</details>` : ''}
       </div></li>`;
   })}</ul>`;
 }

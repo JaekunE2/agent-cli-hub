@@ -38,8 +38,15 @@ pub async fn view(h:HeaderMap,Id(id):Id<String>,Query(q):Query<Params>)->Result<
 pub async fn view_file(h:HeaderMap,Id((id,name)):Id<(String,String)>)->Result<Response,Fail>{
     local(&h)?;
     let app=app(&id).await?;
+    let report=app["type"]=="report";
     let (_,body)=spawn_blocking(move||read::load(&app,&name,true)).await.map_err(|_|unavailable())??;
+    // Only the reviewed, self-contained report filter may run, in an opaque origin.
+    let policy=if report{
+        "sandbox allow-scripts; default-src 'none'; script-src 'sha256-pK54X7v9TKQyw2aIYktwof4qCgUP9M8KUEFTDqlNbJw='; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; img-src data:; style-src 'unsafe-inline'"
+    }else{
+        "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; img-src data:; style-src 'unsafe-inline'"
+    };
     Ok(([("content-type","text/html; charset=utf-8"),("cache-control","no-store"),
-        ("content-security-policy","sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; img-src data:; style-src 'unsafe-inline'"),
+        ("content-security-policy",policy),
         ("x-content-type-options","nosniff"),("referrer-policy","no-referrer")],body).into_response())
 }

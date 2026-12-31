@@ -1,5 +1,13 @@
 use super::*;
 #[test]
+fn modern_dot_ids(){
+    let id=format!("{}~{}","a".repeat(48),"b".repeat(48));
+    let raw=json!([{"id":id},{"id":"--config"},{"id":"bad/arg"},{"id":"a".repeat(257)}]);
+    let list=output::dots(&raw).unwrap();
+    assert_eq!(rows(&list["dots"]).len(),1);
+    assert_eq!(list["dots"][0]["id"],id);
+}
+#[test]
 fn turn_boundary_and_deleted_messages(){
     let t=Target{home:String::new(),dot:"test".into(),key:"k".into()};
     let raw=json!({"messages":[

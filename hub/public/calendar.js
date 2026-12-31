@@ -67,7 +67,24 @@ function viewCalendar() {
     await loadCalendar();
     if (gen === viewGen) paintCalendar();
   };
-  loadCalendar().then(() => { if (gen === viewGen) paintCalendar(); });
+  const refresh=async()=>{
+    if (gen!==viewGen || document.hidden || CAL.syncing) return;
+    await loadCalendar();
+    if (gen!==viewGen) return;
+    paintCalendar();
+    const ms=CAL.data?.ms;
+    if(ms?.connected && !CAL.data.loadFailed && !CAL.data.readOnly &&
+        Date.now()-(Date.parse(ms.lastSync)||0)>300000 && Date.now()-(CAL.lastMsAttempt||0)>60000){
+      CAL.lastMsAttempt=Date.now();
+      await calSyncAll('ms',true);
+    }
+  };
+  CAL.stopWatch?.();
+  const timer=setInterval(()=>gen!==viewGen?stop():refresh(),60000);
+  const stop=()=>{clearInterval(timer);window.removeEventListener('focus',refresh);};
+  CAL.stopWatch=stop;
+  window.addEventListener('focus',refresh);
+  void refresh();
 }
 
 function calShift(ds,n) {
@@ -405,7 +422,7 @@ async function calAuthReturn() {
 window.addEventListener('focus',calAuthReturn);
 document.addEventListener('visibilitychange',calAuthReturn);
 
-async function calSyncAll(only) {
+async function calSyncAll(only,silent=false) {
   if (CAL.syncing) return;
   const providers=['ms','google'].filter(id=>(!only || only===id) && CAL.data?.[id]?.connected);
   if (!providers.length) return toast('연결된 캘린더 없음');
@@ -425,10 +442,11 @@ async function calSyncAll(only) {
         results.push(name+' '+(id==='google' && isGoogleTokenError(r)?'재인증 필요':'동기화 실패'));
       }
     }
-    toast((failed?'':'동기화 완료 · ')+results.join(' · '),6000,failed?'danger':undefined);
+    if(!silent) toast((failed?'':'동기화 완료 · ')+results.join(' · '),6000,failed?'danger':undefined);
     await loadCalendar();
   } finally {
     CAL.syncing=false;
+    if(state.sel.kind!=='calendar')return;
     paintCalendar();
     if (restoreFocus && document.activeElement===document.body && state.sel.kind==='calendar')
       ($('[data-cal-connection] button') || $('.cal-top [data-cal=more]'))?.focus({preventScroll:true});

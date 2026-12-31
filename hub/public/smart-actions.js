@@ -93,29 +93,37 @@ function smartCheckTrend(c){
 }
 window.smartActions=async function(row,turn,section,planned=[],recent=[],term) {
   const files=turn?.files||[],checks=turn?.checks?.length?turn.checks:row.activity?.checks||[],runs=turn?.runs||[];
-  const group=(name,body)=>'<details '+(section===name?'open':'')+'>'+body+'</details>';
+  const group=(name,body)=>'<details data-report="'+name+'" '+(section===name?'open':'')+'>'+body+'</details>';
+  const status=progressDisplayStatus(row), history=row.history||[], latest=history.at(-1);
+  const percent=n=>Number.isFinite(n)?n+'%':'';
+  const clock=at=>at?new Date(at).toLocaleTimeString('ko-KR',{hour12:false}):'';
+  const failed=checks.filter(c=>c.failed).length+runs.filter(r=>r.status==='fail').length;
+  const heading=status==='running'?'진행 중':progressLabels[status]||'상태 확인 중';
   const text=s=>esc(String(s||''));
   const drawerTitle = document.documentElement.lang === 'en' ? 'Progress · Task details' : '진행 보고 · 작업 상세';
-  const host=openDrawer({title:drawerTitle,width:640,focus:true,footerHTML:'<div class="row" data-tools style="flex-wrap:wrap;max-height:28dvh;overflow:auto;gap:var(--sp-1)"></div>',bodyHTML:
+  const host=openDrawer({title:drawerTitle,width:640,focus:true,footerHTML:'<details style="width:100%"><summary style="cursor:pointer">작업 도구</summary><div class="row" data-tools style="flex-wrap:wrap;max-height:28dvh;overflow:auto;gap:var(--sp-1)"></div></details>',bodyHTML:
     '<section data-smart-report style="overflow-wrap:anywhere;line-height:1.65">'+
-    '<strong data-summary>'+text(smartSummary(row,turn,planned))+'</strong>'+
-    '<div role="status" data-health>연결 상태 확인 중…</div><div data-project-context></div><div data-reviews></div><div data-impact></div>'+
-    '<div data-smart-signals>'+text(smartSignals(row,turn,term,checks))+'</div>'+
-    smartTimingReport(row)+smartUsageReport(row,recent,state.terms||[])+
-    group('details','<summary>요청과 진행 기록</summary><div data-scope></div>'+
-      (row.startedAt?'<div>'+text(new Date(row.startedAt).toLocaleTimeString())+' · 허브 접수</div>':'')+
-      (row.deliveredAt?'<div>'+text(new Date(row.deliveredAt).toLocaleTimeString())+' · CLI 전달</div>':'')+
-      (row.history?.length?'<div>'+text(new Date(row.history[0].at).toLocaleTimeString())+' · 첫 진행 보고</div>':'')+
-      (row.history||[]).map(h=>'<div>'+text(new Date(h.at).toLocaleTimeString())+' · '+text(h.message)+'</div>').join(''))+
-    group('files','<summary>변경 비교 · '+files.length+'</summary>'+files.map((f,i)=>
-      '<button type="button" class="ghost btn-sm" style="white-space:normal;text-align:start" data-diff="'+i+'" '+(f.hasDiff?'':'disabled')+'>'+text(f.path)+' '+(hubLineCounts(f)||(f.hasDiff?'줄 수 미확인':'비교 기록 없음'))+'</button>').join(''))+
-    group('checks','<summary>검증 결과 · '+(checks.length+runs.length)+'</summary>'+
+    '<header data-summary><strong>'+text(heading)+'</strong><b>'+percent(row.percent??latest?.percent)+'</b></header>'+
+    (latest?'<p>'+text(progressText(latest.message))+'</p>':'')+
+    '<div data-warnings role="status"></div><div data-reviews></div>'+
+    group('history','<summary>진행 기록 · '+history.length+'건</summary>'+
+      history.slice().reverse().map(h=>'<div class="smart-step"><time>'+text(clock(h.at))+'</time><b>'+percent(h.percent)+'</b><span><small>'+text(phaseLabel(progressPhase(h.message,h.percent)))+'</small> '+text(progressText(h.message))+'</span></div>').join('')+
+      (row.deliveredAt?'<small>'+text(clock(row.deliveredAt))+' CLI 전달</small> ':'')+
+      (row.startedAt?'<small>'+text(clock(row.startedAt))+' 허브 접수</small>':'')+
+      '<details><summary>원래 요청과 대조</summary><div data-scope></div></details>')+
+    (files.length||section==='files'?group('files','<summary>변경 파일 · '+files.length+'개'+(turn?.moreFiles?' 이상':'')+'</summary>'+files.map((f,i)=>
+      '<button type="button" class="ghost btn-sm" style="white-space:normal;text-align:start" data-diff="'+i+'" '+(f.hasDiff?'':'disabled')+'>'+text(f.path)+' '+(hubLineCounts(f)||(f.hasDiff?'줄 수 미확인':'비교 기록 없음'))+'</button>').join('')):'')+
+    (checks.length+runs.length||section==='checks'?group('checks','<summary>검증 결과 · '+(checks.length+runs.length)+'건'+(failed?' <span class="smart-failed">실패 '+failed+'건</span>':'')+'</summary>'+
       (turn?.moreChecks||row.activity?.moreChecks?'<small>검증이 많아 일부 결과만 표시합니다.</small>':'')+
       smartSlowChecks(checks)+checks.map((c,i)=>'<div data-smart-check><b>#'+(i+1)+' '+text(c.regression?'이전 통과 후 실패':c.failed?'실패':c.count?'테스트 '+c.count+'개 통과':'종료 코드 0')+'</b> <code>'+text(c.command||'검증')+'</code>'+
         '<br>검증 대기 '+smartInterval(c.waitMs)+' · 명령 실행 '+smartInterval(c.runMs)+
         (c.durationMs!=null?' · 테스트 도구 보고 '+smartInterval(c.durationMs):'')+smartCheckTrend(c)+'</div>').join('')+
-      runs.map(r=>'<div>'+text(r.kind)+' · '+text(r.status)+' '+text(r.path)+'</div>').join(''))+
-    '</section>'});
+      runs.map(r=>'<div>'+text(r.kind)+' · '+text(r.status)+' '+text(r.path)+'</div>').join('')):'')+
+    '<details data-report="extra"><summary>실행 정보와 추가 도구</summary>'+
+    '<div>'+text(smartSummary(row,turn,planned))+'</div>'+
+    smartTimingReport(row)+smartUsageReport(row,recent,state.terms||[])+
+    '<div data-smart-signals>'+text(smartSignals(row,turn,term,checks))+'</div>'+
+    '<div role="status" data-health>연결 상태 확인 중…</div><div data-project-context></div><div data-impact></div></details></section>'});
   const view=host.querySelector('[data-smart-report]');
   view.querySelectorAll('[data-diff]').forEach(b=>{
     const f=files[b.dataset.diff];
@@ -123,4 +131,8 @@ window.smartActions=async function(row,turn,section,planned=[],recent=[],term) {
     b.onclick=()=>openChatWorkDiff(turn.sid,f.id,f.path,turn.cwd,turn);
   });
   window.smartTools?.(view,row,turn);
+  const extra=view.querySelector('[data-report="extra"]');
+  for(const item of [...view.children]){
+    if(item.matches('details:not([data-report]),button'))extra.append(item);
+  }
 };

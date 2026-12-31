@@ -16,7 +16,8 @@ pub(super) async fn call(h:&Hub,id:&str,op:&str,row:&V,term:&V,explicit:bool)->R
     Ok(v)
 }
 pub(super) async fn inspect(h:&Hub,id:&str)->Result<V>{call(h,id,"inspect",&V::Null,&V::Null,false).await}
-pub(super) async fn exited(h:&Hub,id:&str,prior:&V)->Result<V>{
+pub(super) async fn exited(h:&Hub,id:&str,prior:&V)->Result<V>{wait_exit(h,id,prior,false).await}
+pub(super) async fn wait_exit(h:&Hub,id:&str,prior:&V,graceful:bool)->Result<V>{
     let until=Instant::now()+Duration::from_secs(7);
     let mut delay=100;
     loop{
@@ -26,7 +27,7 @@ pub(super) async fn exited(h:&Hub,id:&str,prior:&V)->Result<V>{
             return Err(skip("종료하는 동안 세션이 변경되었습니다."))
         }
         if t["exited"]==0{return Ok(t)}
-        if !t["exited"].is_null()||t["retiring"]!=true||Instant::now()>=until{
+        if !t["exited"].is_null()||(!graceful&&t["retiring"]!=true)||Instant::now()>=until{
             return Err(skip("CLI의 정상 종료를 확인하지 못해 터미널을 보존했습니다."))
         }
         delay=(delay*2).min(500);

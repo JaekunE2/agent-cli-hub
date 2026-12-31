@@ -801,7 +801,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const copyIdTooltip = esc(`${copyIdLabel} (t:${termId})`);
   let dockCollapsed = chatHost ? true : termInputCollapsed;
   const keysOpen = getTuiKeysOpen();
-  hostEl.innerHTML = `<div class="full"><div class="tool-stream-host" id="termToolStreamHost" hidden></div><div id="termwrap"><div class="termhint" id="termConnectionStatus" role="status" hidden></div><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnTermFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
+  hostEl.innerHTML = `<div class="full"><div id="termwrap"><div class="termhint" id="termConnectionStatus" role="status" hidden></div><button type="button" class="scroll-bottom-btn term-bottom-float" id="btnTermFloatBottom" hidden title="터미널 최하단으로 이동" aria-label="터미널 최하단으로 이동">${ICO.chevDown}<span>최하단</span></button></div>
     <div class="term-dock">
       ${terminalInputBar(true,dockCollapsed,keysOpen,copyIdTooltip)}
       <div class="tdock-comp" id="tDockComp" ${dockCollapsed ? 'hidden' : ''} style="flex-direction:column;align-items:stretch;gap:6px">
@@ -817,16 +817,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const wrapEl = $('#termwrap', fullEl);
   wrapEl.setAttribute('translate', 'no');
   wrapEl.classList.add('notranslate');
-  const termTsHost = $('#termToolStreamHost', fullEl);
-  const termTsCtl = (termTsHost && window.ACH_TOOL_STREAM)
-    ? window.ACH_TOOL_STREAM.mountToolStreamBar(termTsHost, {
-        termId: String(termId || ''),
-        sessionId: (typeof resolveTermSessionId === 'function' ? resolveTermSessionId(t) : t?.sessionId) || '',
-        cwd: t?.cwd || '',
-        gen,
-      })
-    : null;
-  termTsCtl?.setVisible(!chatHost);
   const screen = createHubTerminal({ cols: t?.cols || 80, rows: t?.rows || 24, fontFamily: terminalFallbackFont, fontSize: IS_MOBILE ? 11 : 13, cursorBlink: true, scrollback: 1000, theme: terminalTheme() });
   let screenReads = new AbortController();
   const fit = new FitAddon.FitAddon();
@@ -909,19 +899,17 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     }
     return null;
   };
-  const resumeSessionAction = async (info, btn, idleLabel) => {
+  const resumeSessionAction = async (info, btn, idleLabel, skipPermissions) => {
     btn.disabled = true;
     btn.textContent = '세션 여는 중…';
     try {
-      if (!exited && termId) {
-        await api('/api/term/close', { method: 'POST', body: { id: termId, startedAt: t?.startedAt } }).catch(() => {});
-      }
       const res = await api('/api/term/new', {
         method: 'POST',
         body: {
           kind: info.kind,
           cwd: t?.cwd || '',
-          resume: info.sessionId,
+          resume: info.sessionId, skipPermissions,
+          ...(t?.model ? {model:t.model} : {}), ...(t?.effort ? {effort:t.effort} : {}),
           ...(t?.account?.id ? { account: t.account.id } : {}),
         },
       });
@@ -944,8 +932,14 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     btn.type = 'button';
     btn.style.cssText = 'background:var(--accent);color:var(--on-accent);border:0;border-radius:6px;padding:3px 10px;font-size:12px;font-weight:600;cursor:pointer;margin-left:8px';
     btn.textContent = '이 세션 이어서 실행 ↻';
-    btn.onclick = () => resumeSessionAction(info, btn, '이 세션 이어서 실행 ↻');
-    targetEl.append(span, btn);
+    const auto = document.createElement('input');
+    auto.type = 'checkbox';
+    auto.checked = !IS_REMOTE && t?.skipPermissions === true && t.sessionId === info.sessionId;
+    const label = document.createElement('label');
+    label.append(auto, ' YOLO 자동 승인');
+    label.hidden = IS_REMOTE;
+    btn.onclick = () => resumeSessionAction(info, btn, '이 세션 이어서 실행 ↻', !IS_REMOTE && auto.checked);
+    targetEl.append(span, label, btn);
   };
   let chatResumeEl = null;
   const syncChatResumeBanner = (info) => {
@@ -1190,8 +1184,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       resyncRaf = 0;
       if (!current() || !visible() || !screen || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
       try {
-        const local = fit.proposeDimensions?.();
-        if (local && (local.cols !== screen.cols || local.rows !== screen.rows)) fit.fit();
+        if (awaitingSnapshot) return;
         screen.refresh(0, Math.max(0, screen.rows - 1));
         const buf = screen.buffer?.active;
         if (buf && buf.baseY === buf.viewportY) screen.scrollToBottom();
@@ -1209,23 +1202,28 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         clearTimeout(pollTimer);
         clearTimeout(retryWsTimer);
         screenReads.abort();
-      } else if (resume) { wakeTerminal(); resyncTerminal(); }
+      } else if (resume) { lastCols = lastRows = 0; wakeTerminal(); resyncTerminal(); }
     }
     if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
     try {
+      screen.element.style.zoom = '';
       const local = fit.proposeDimensions?.();
-      if (local && local.cols === lastCols && local.rows === lastRows && screen.cols === local.cols && screen.rows === local.rows) return;
-      fit.fit();
-      screen.refresh(0, Math.max(0, screen.rows - 1));
-    } catch {}
-    if (!screen || (screen.cols === lastCols && screen.rows === lastRows) ||
-        (ws?.readyState !== WebSocket.OPEN && !httpReady)) return;
-    lastCols = screen.cols;
-    lastRows = screen.rows;
-    if (ws?.readyState === WebSocket.OPEN && !inputInFlight) ws.send(JSON.stringify({ type: 'resize', cols: screen.cols, rows: screen.rows }));
+      if (local && local.cols === lastCols && local.rows === lastRows) {
+        fitTerminalViewer(screen, wrapEl);
+        return;
+      }
+      if (local && (ws?.readyState === WebSocket.OPEN || httpReady)) {
+        // Keep parsing the old grid until the host acknowledges this size.
+        lastCols = local.cols;
+        lastRows = local.rows;
+        fitTerminalViewer(screen, wrapEl);
+      } else return;
+    } catch { return; }
+    if (screen.cols === lastCols && screen.rows === lastRows) return;
+    if (ws?.readyState === WebSocket.OPEN && !inputInFlight) ws.send(JSON.stringify({ type: 'resize', cols: lastCols, rows: lastRows }));
     else {
       if (pendingInput.at(-1)?.cols) pendingInput.pop();
-      pendingInput.push({ cols: screen.cols, rows: screen.rows });
+      pendingInput.push({ cols: lastCols, rows: lastRows });
       flushInput();
     }
   };
@@ -1236,6 +1234,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   applyTerminalFont(screen, resize);
   const layoutObserver = new ResizeObserver(scheduleResize);
   layoutObserver.observe(wrapEl);
+  wrapEl.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch' || !current() || (screen.cols === lastCols && screen.rows === lastRows)) return;
+    lastCols = lastRows = 0;
+    scheduleResize();
+  }, {passive:true});
   const showExit = (code) => {
     exited = true;
     discardSocketInput();
@@ -1247,9 +1250,9 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   // Headless mode already answered terminal queries in buffered output.
   let replaying = 0;
-  const replay = (data, done) => {
+  const replay = (data, done, sizes, cols, rows) => {
     replaying++;
-    screen.write(data, () => { replaying--; done?.(); });
+    replayTerminal(screen, current, data, () => { replaying--; if (current()) done?.(); }, sizes, cols, rows);
   };
   const poll = async () => {
     if (!current() || exited || !polling || pollInFlight || !visible()) return;
@@ -1272,8 +1275,13 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
           if (!current() || !polling) return;
           awaitingSnapshot = false;
           resize();
-        });
-      } else if (reply.data) { replay(reply.data); }
+        }, reply.sizes, reply.cols, reply.rows);
+      } else {
+        if (reply.data || reply.cols !== screen.cols || reply.rows !== screen.rows) {
+          await new Promise(done => replay(reply.data || '', done, reply.sizes, reply.cols, reply.rows));
+          if (current() && polling && visible()) fitTerminalViewer(screen, wrapEl);
+        }
+      }
       if (reply.data) chatHost?._notifyOutput?.();
       showConnection('');
       if (reply.exited != null) { showExit(reply.exited); return; }
@@ -1354,9 +1362,12 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       clientIncident('WebSocket', termId, '연결됨');
       if (!polling) showConnection('터미널 화면을 불러오는 중…');
     };
+    const backlog = [];
+    let restoring = false;
     const receive = (msg) => {
       if (msg.type === 'input-ack') { socketKeys?.confirm(msg); return; }
       if (msg.type === 'viewer-ack') { unanswered = 0; return; }
+      if (restoring) { backlog.push(msg); return; }
       if (msg.type === 'resize' && msg.relayHeartbeat) {
         clearInterval(viewerBeat);
         const probe = () => {
@@ -1373,8 +1384,16 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       }
       if (msg.type === 'resize' && msg.cols > 0 && msg.rows > 0) {
         if (writeRaf) { cancelAnimationFrame(writeRaf); flushScreenWrite(); }
-        screen.resize(msg.cols, msg.rows);
-        if (visible()) { const local = fit.proposeDimensions?.(); if (local && (local.rows !== msg.rows || local.cols !== msg.cols)) { lastCols = lastRows = 0; scheduleResize(); } resyncTerminal(); }
+        if (receivedSnapshot && (screen.cols !== msg.cols || screen.rows !== msg.rows)) {
+          restoring = true;
+          screen.write('', () => {
+            if (!current() || socket !== ws) return;
+            screen.resize(msg.cols, msg.rows);
+            if (visible()) { fitTerminalViewer(screen, wrapEl); resyncTerminal(); }
+            restoring = false;
+            for (const frame of backlog.splice(0)) receive(frame);
+          });
+        } else if (!receivedSnapshot) screen.resize(msg.cols, msg.rows);
       }
       if (msg.type === 'data' && !receivedSnapshot) {
         if (connected) screen?.write('\x1bc');
@@ -1382,13 +1401,16 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         showConnection('');
         receivedSnapshot = true;
         detectedResume ||= detectResumeFromText(msg.data);
+        restoring = true;
         replay(msg.data || '', () => {
           if (!current() || socket !== ws) return;
+          restoring = false;
           awaitingSnapshot = false;
+          for (const frame of backlog.splice(0)) receive(frame);
           resize();
           resyncTerminal();
           chatHost?._notifyOutput?.();
-        });
+        }, msg.sizes);
       } else if (msg.type === 'data') queueScreenWrite(msg.data, msg.replay || msg.recovered);
       if (msg.type === 'input-error') toast(msg.error, 5000, 'danger');
       if (msg.type === 'exit') {
@@ -1553,14 +1575,16 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     submitBtn.disabled = true;
     submitBtn.textContent = '전송 중…';
     const target = tinTarget;
-    const cursor = chatSendCursor(chatHost);
+    const shell = !t?.agent && terminalShellChoices.some(([kind]) => kind === t?.kind);
+    const cursor = shell ? null : chatSendCursor(chatHost);
     try {
       const isPromptSlash = Boolean(nativeCommand && !nativeCommand.tui && (nativeCommand.takesArgs || sendText.trim() !== nativeCommand.command));
       const r = await sendDock(() => {
         if (target !== tinTarget || !current() || exited) return null;
+        const scope = {id:termId, expectedStartedAt:target.startedAt, expectedSessionId:target.sessionId};
+        if (shell) return sendTerminalAction(streamPath, {...scope, data: sendText + '\r'});
         return sendTerminalAction('/api/term/send', {
-          id: termId, expectedStartedAt: target.startedAt, expectedSessionId: target.sessionId,
-          text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
+          ...scope, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
           nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
         });
       });
@@ -1573,6 +1597,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         toast(r.skippedInput ? '메시지가 대기열에 있어 뒤따른 키 입력은 보내지 않았습니다.' : '전송 대기열에 추가했습니다.');
         void refreshOverview();
       }
+      else if (shell) refreshOutput();
       else if (sendText.trim() && (!nativeCommand || isPromptSlash)) recordPendingChatMessage(chatHost, { termId, text: sendText.trim(), submittedText: r.submittedText, cursor });
     } catch (err) {
       lastTermSentAt = 0;
@@ -1703,7 +1728,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const syncChatPane = (next) => {
     if (!!next === !!chatHost) return;
     chatHost = next;
-    termTsCtl?.setVisible(!chatHost);
+
     setInputCollapsed(!tin.value && (chatHost ? true : termInputCollapsed));
     $('#tsend', fullEl).classList.toggle('primary', !chatHost);
   };
@@ -1721,7 +1746,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     disposed = true;
     if (disposeTerminalView === dispose) disposeTerminalView = null;
     screenReads.abort();
-    termTsCtl?.destroy();
+
     cleanupTermListeners();
     discardSocketInput();
     clearTimeout(pollTimer);
@@ -1753,9 +1778,8 @@ function viewTerm() {
   const back = state.sel.project || pj
     ? `<button id="btnBackProject" class="ghost btn-sm session-back" aria-label="${projectName}" data-proj-id="${esc(state.sel.project || pj.id)}">${ICO.chevLeft}<span>${projectName}</span></button>`
     : '';
-  const modelInfo = [t?.model, t?.effort].filter(Boolean).join(' · ');
   setSessionBar(`${back}<h2 title="더블클릭하여 명칭 변경" style="cursor:pointer">${ag ? agentIcon(ag) : ''}<span data-session-title title="${title}">${title}</span></h2>
-    <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>${modelInfo ? `<span class="badge session-runtime" title="${esc(modelInfo)}">${esc(modelInfo)}</span>` : ''}`,
+    <span id="termLiveBadge" class="term-live-pill exited">연결 확인 중…</span>`,
     dockTopSegHTML({ openSet: new Set(initialPanels), isContentTab, hasTerm: true, hasChat: true, showFiles: true, curTab: state.tab }),
     `${t?.hibernation ? '<button type="button" class="primary btn-sm" id="btnWakeTerm">세션 재개</button>' : ''}${(t?.remoteRun?.tmuxSession || t?.remoteReattach) && t.exited !== null ? '<button type="button" class="btn-sm" id="btnRemoteReattach">원격 재연결</button>' : ''}<button id="btnTermMore" class="ghost icon-btn btn-sm" aria-label="세션 메뉴" title="세션 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`,
     { termId: String(id), sessionId: sid, cwd: t?.cwd }, folderTarget(t || { id }, true));

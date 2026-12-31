@@ -8,6 +8,7 @@ mod bridge;
 mod elevation;
 mod hub;
 mod integrity;
+mod local_update;
 mod linked;
 mod notifications;
 mod overview;
@@ -82,6 +83,7 @@ async fn connect_hub(
 
 fn main() {
     let result = integrity::verify();
+    local_update::command(result.is_ok() && integrity::packaged());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-package")) {
         std::process::exit(if integrity::packaged() && result.is_ok() { 0 } else { 2 });
     }
@@ -99,6 +101,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if local_update::handoff(app, &args) { return; }
             notifications::activate(app, &args);
             tray::restore(app);
         }))

@@ -43,10 +43,12 @@ pub(super) async fn request(h:Hub,op:&str,mut b:V,receipt:Option<(String,String)
         }
     }
     let url=format!("http://127.0.0.1:{}/chat-input",h.host.port);
+    let capture=if op=="send"{crate::git_review::reply_changes::chat::start(&h,&b).await}else{None};
     let send=h.host.client.post(url).header("x-token",&h.auth.token)
         .json(&json!({"op":op,"request":b})).send().await;
     let Ok(response)=send else{return unknown()};
     let status=response.status();
+    if !status.is_success(){crate::git_review::reply_changes::chat::cancel(capture)}
     let Ok(mut body)=response.json::<V>().await else{return unknown()};
     if !body["ok"].is_boolean(){return unknown()}
     if status.is_success(){if let Some(review)=collaboration{review.start(h,&mut body)}}

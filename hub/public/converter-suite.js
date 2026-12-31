@@ -144,12 +144,35 @@ export function tabs(view,status,quick,file,bind,sourceBar){
       canQuick?'quick':status.filee?'filee':'tools';
     render(kind);
   });
-  const engineBar=document.createElement('div');
-  engineBar.className='row';
-  engineBar.style.cssText='padding:4px 8px;gap:6px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line);font-size:11.5px';
-  engineBar.innerHTML=`<span class="badge ok">✓ ${tr('내장 도구 (JS/Rust)','Built-in (JS/Rust)')}</span>
-    <span class="badge ${status.filee?'ok':'dormant'}">${status.filee?'✓':'○'} Filee CLI ${status.filee?tr('사용 가능','Ready'):tr('미설치','Not installed')}</span>
-    <span class="badge ${status.jelly?'ok':'dormant'}">${status.jelly?'✓':'○'} Open Jellykit ${status.jelly?tr('사용 가능','Ready'):tr('미설치','Not installed')}</span>`;
+  const bar=view.firstElementChild;
+  const check=document.createElement('button');
+  check.type='button';
+  check.className='btn-sm ghost';
+  check.dataset.converterHealth='';
+  check.textContent=tr('앱 상태 확인','Check app');
+  const report=document.createElement('output');
+  report.className='ums';
+  report.setAttribute('aria-live','polite');
+  bar.append(check,report);
+  check.onclick=async()=>{
+    check.disabled=true;
+    report.textContent=tr('확인 중…','Checking…');
+    try{
+      const data=await api('/api/converter-kit?op=health',{requireOk:true,signal:AbortSignal.timeout(15000)});
+      if(data.busy){report.textContent=tr('다른 점검이 진행 중입니다.','Another check is running.');return}
+      const issues=[];
+      if(!data.organize)issues.push(tr('내장 도구 오류','Built-in tools failed'));
+      for(const [key,name] of [['filee','Filee'],['jelly','Jellykit']]){
+        const code=data[key];
+        if(code!=='ok')issues.push(name+' '+(code==='missing'?tr('미설치','not installed'):
+          code==='local'?tr('PC에서 확인','check on PC'):tr('응답 오류','failed')));
+      }
+      report.textContent=issues.length?tr('확인 필요 · ','Check required · ')+issues.join(' · '):
+        tr('정상 · 변환·정리·편집 도구가 응답했습니다.','Ready · Conversion, organization and editing tools responded.');
+    }catch{
+      report.textContent=tr('점검 실패 · 허브 연결을 확인하고 다시 시도하세요.','Check failed. Verify your Hub connection and retry.');
+    }finally{check.disabled=false}
+  };
   const row=document.createElement('div'),rail=document.createElement('nav'),buttons={};
   const body=document.createElement('div');
   const flex='flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:auto';
@@ -157,7 +180,7 @@ export function tabs(view,status,quick,file,bind,sourceBar){
   rail.style.cssText='display:flex;flex-direction:column;gap:6px;padding:4px;border-right:1px solid var(--line-strong)';
   body.style.cssText=flex;
   row.append(rail,body);
-  view.append(engineBar,row);
+  view.append(row);
   for(const [key,label] of [['quick',tr('변환','Convert')],['tools',tr('정리','Organize')],['jelly',tr('편집','Edit')]]){
     const b=document.createElement('button');
     b.dataset.task=key;

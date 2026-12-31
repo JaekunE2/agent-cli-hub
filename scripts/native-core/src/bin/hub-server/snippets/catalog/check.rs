@@ -3,6 +3,10 @@ use sha2::{Digest,Sha256};
 pub(super) mod snapshot;
 pub(super) mod env;
 mod local;
+mod creator;
+mod options;
+mod review;
+pub use review::review;
 mod batch;
 mod evaluate;
 mod report;
@@ -45,7 +49,7 @@ pub fn run(batch:bool,post:bool,b:&V)->R<V>{
     let probe=env::probe(&root);
     let configured=s(&probe,"runner");
     let ready=probe["skillevaluatorReady"]==true;
-    let runner=if configured=="skillevaluator"{
+    let runner=if configured=="creator"{"creator"}else if configured=="skillevaluator"{
         if !ready{return Err((Code::SERVICE_UNAVAILABLE,"SkillEvaluator(uvx)가 준비되지 않았습니다. `npm --prefix hub run skill:setup`을 실행하거나 '자동'/'로컬 정적 규칙'을 선택하세요."))}
         "skillevaluator"
     }else if matches!(configured,"cli"|"api"){
@@ -59,22 +63,22 @@ pub fn run(batch:bool,post:bool,b:&V)->R<V>{
     let skill_root=root.join("skills");
     let has_root_md=draft.is_some()||crate::settings::check(&skill_root.join(&id).join("SKILL.md"),false).unwrap_or(false);
     let mut check=if has_root_md{
-        one(&root,&id,draft,b["security"]==true,false,runner)?["check"].clone()
+        one(&root,&id,draft,b["security"]==true,false,runner,&probe["rules"])?["check"].clone()
     }else{
         let mut left=512;
         let mut targets=vec![];
         snapshot::targets(&skill_root,&id,&mut left,&mut targets)?;
         if targets.is_empty(){return Err(MISS)}
         if targets.len()==1{
-            one(&root,&targets[0],None,b["security"]==true,false,runner)?["check"].clone()
+            one(&root,&targets[0],None,b["security"]==true,false,runner,&probe["rules"])?["check"].clone()
         }else{
-            aggregate(&root,&targets,b["security"]==true,runner)?
+            aggregate(&root,&targets,b["security"]==true,runner,&probe["rules"])?
         }
     };
     if !fallback_reason.is_empty()&&check.is_object(){check["fallbackReason"]=json!(fallback_reason)}
     Ok(json!({"ok":true,"check":check}))
 }
-fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str)->R<V>{
+fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str,rules:&V)->R<V>{
     let mut checks=vec![];
     let mut issues=vec![];
     let mut missing=vec![];
@@ -84,7 +88,7 @@ fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str)->R<V>{
     let mut failed=false;
     for target in targets{
         let label=target.file_name().and_then(|s|s.to_str()).unwrap_or_default().to_owned();
-        let c=one(root,target,None,security,true,runner)?["check"].clone();
+        let c=one(root,target,None,security,true,runner,rules)?["check"].clone();
         if s(&c,"status")!="passed"{failed=true}
         errors+=c["errors"].as_u64().unwrap_or(0);
         warnings+=c["warnings"].as_u64().unwrap_or(0);
@@ -96,13 +100,13 @@ fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str)->R<V>{
         }
         missing.extend(c["missing"].as_array().cloned().unwrap_or_default());
     }
-    Ok(json!({"engine":if runner=="local"{"local"}else{"skillevaluator"},
+    Ok(json!({"engine":runner,
         "checks":checks,"profiles":[{"name":"nested-bundle","notes":[format!("{}개 하위 스킬",targets.len())]}],
         "issues":issues,"status":if failed{"failed"}else{"passed"},"score":min_score,
         "errors":errors,"warnings":warnings,"missing":missing}))
 }
-fn one(root:&Path,id:&Path,draft:Option<&str>,security:bool,reuse:bool,runner:&str)->R<V>{
-    let tag=if runner=="local"{"local-v2"}else{"1.5.0-basic-v2"};
+fn one(root:&Path,id:&Path,draft:Option<&str>,security:bool,reuse:bool,runner:&str,rules:&V)->R<V>{
+    let tag=if runner!="skillevaluator"{format!("{runner}-v3-{rules}")}else{"1.5.0-basic-v2".to_owned()};
     let cache=folder(root).join(format!("{}.json",hash(&format!("{tag}:{}",id.to_string_lossy()))));
     let v=snapshot::get(&root.join("skills").join(id),draft.is_some())?;
     if reuse{
@@ -113,8 +117,10 @@ fn one(root:&Path,id:&Path,draft:Option<&str>,security:bool,reuse:bool,runner:&s
             }
         }
     }
-    let check=if runner=="local"{
-        local::run(id,&v,draft)?
+    let check=if runner!="skillevaluator"{
+        let mut out=local::run(id,&v,draft,rules)?;
+        if runner=="creator"{creator::apply(&v,draft,&mut out)?}
+        out
     }else{
         evaluate::run(id,&v,draft,security)?
     };

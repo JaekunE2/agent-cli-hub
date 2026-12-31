@@ -1,5 +1,15 @@
 use super::*;
 #[test]
+fn steering_is_one_group(){
+    let mut rows=vec![json!({"status":"running","startedAt":10})];
+    for t in (2..=10).rev(){
+        rows.push(json!({"status":"answered","startedAt":t-1,"endedAt":t,"steeredAt":t}));
+    }
+    let mut book=json!({"recent":rows});
+    trim(&mut book);
+    assert_eq!(book["recent"].as_array().unwrap().len(),10);
+}
+#[test]
 fn keeps_three_groups_and_drops_old_bodies(){
     let mut rows=vec![json!({"requestId":"active","status":"running","startedAt":41000})];
     for i in (1..=40).rev(){

@@ -77,7 +77,7 @@ function select(sel, tab, persistTab = false) {
   if (sel.kind === 'hub-issue') return openCHBookActivity('local');
   if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('gemini-')) sel = { ...sel, kind: 'gemini' };
   if (sel.kind === 'recent' && typeof sel.id === 'string' && sel.id.startsWith('chat-')) sel = { ...sel, kind: 'structured' };
-  // A live session selected from the sidebar opens its console window, if it has one.
+  if (sel.kind === 'usage') state.usageFilter = usageEntryFilter(sel.provider, state.sel);
   if (sel.kind === 'session') {
     const s = state.live.find((x) => x.sessionId === sel.id);
     const c = s && !isDesktopSession(s) && consoleOf(s.pid); // desktop-app sessions: transcript only
@@ -1290,7 +1290,7 @@ const terminalShortcutPreference = 'ach-terminal-shortcut-shell';
 function terminalShortcutShell() {
   try {
     const kind = localStorage.getItem(terminalShortcutPreference);
-    if (terminalShellChoices.some(([value]) => value === kind)) return kind;
+    if (terminalShellChoices.some(([value]) => value === kind) && state.features?.terminalKinds?.[kind] !== false) return kind;
   } catch {}
   return 'cmd';
 }
@@ -1340,6 +1340,8 @@ document.addEventListener('keydown', async e => {
     }
     let term = shortcutWindowTerm(state.terms, parent, sessionId);
     if (!term) {
+      if (!parent && sessionId && !apiChat) await ensureAgyWorkspace(recentSession(sessionId));
+      if (gen !== viewGen) return;
       term = await api('/api/term/new', { method: 'POST', requireOk: true,
         body: { kind: terminalShortcutShell(), cwd, ...(parent?.startedAt && {parentTermId:termId,parentStartedAt:parent.startedAt}), windowParent: { termId, sessionId: sessionId || '' } } });
       if (!term.windowParent) throw new Error('세션의 창에 터미널을 연결하지 못했습니다.');
@@ -1380,10 +1382,7 @@ function refreshVisibleFeed(name) {
   pendingFeeds.delete(name);
   if (name === 'research') return refreshResearch();
   if (name === 'recent') return refreshRecent();
-  return refreshGpu().then(result => {
-    if (result === false) return false;
-    window.HUB_UX?.syncGpuChip?.();
-  });
+  return refreshGpu();
 }
 // A change notification may arrive after the server took a snapshot.
 // Share one trailing read per feed, including reads started by navigation.
@@ -1467,11 +1466,10 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const agyCnt = agySwapCount || countAcc(/antigravity|agy/i);
   const geminiCnt = countAcc(/gemini|google/i);
   const cursorCnt = countAcc(/cursor/i);
+  const installed = state.features?.terminalKinds || {};
   const enabledAgent = {
-    claude: !usageKnown || claudeCnt > 0,
-    codex: !usageKnown || codexCnt > 0,
-    agy: state.features?.agy !== false && (!usageKnown || agyCnt > 0),
-    cursor: !usageKnown || cursorCnt > 0,
+    claude: installed.claude !== false, codex: installed.codex !== false, cursor: installed.cursor !== false,
+    agy: state.features?.agy !== false && installed.agy !== false,
     gemini: showGemini && (!usageKnown || geminiCnt > 0),
   };
   let resolvedKind = (groupName && !agentKind(preferredKind)) ||
@@ -1485,24 +1483,20 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const agTile = (val, icoKind, name, sub, tip = '', enabled = true) => `<label class="nt-tile${enabled ? '' : ' is-disabled'}"${tip ? ` title="${esc(tip)}"` : ''}>
     <input type="radio" name="k" value="${val}" ${chk(val)} ${enabled ? '' : 'disabled'}>
     ${agentIcon(icoKind)}
-    <span class="nt-tile-txt"><span class="nt-tile-name">${esc(name)}</span><span class="nt-tile-sub">${esc(enabled ? sub : '계정 관리에서 등록')}</span></span>
+    <span class="nt-tile-txt"><span class="nt-tile-name">${esc(name)}</span><span class="nt-tile-sub">${esc(enabled ? sub : val === 'gemini' ? '계정 관리에서 등록' : '실행 파일 없음')}</span></span>
   </label>`;
-  const shTile = (val, name) => `<label class="nt-tile">
-    <input type="radio" name="k" value="${val}" ${chk(val)}>
-    ${agentIcon('shell')}
-    <span class="nt-tile-txt"><span class="nt-tile-name">${esc(name)}</span></span>
-  </label>`;
+  const shTile = (val, name) => agTile(val, 'shell', name, '', '', installed[val] !== false);
   const body = `
-    <div class="nt-sec">
+    <div class="nt-choices"><div class="nt-sec">
       <div class="row" style="justify-content:space-between;align-items:center">
-        <div class="drw-lbl">AI CLI 에이전트 (계정 등록된 항목만 활성)</div>
+        <div class="drw-lbl">AI CLI 에이전트</div>
         <button type="button" class="ghost btn-sm" id="nManageAcc" style="min-height:22px;height:22px;padding:0 6px;font-size:11px">계정 관리 →</button>
       </div>
       <div class="nt-grid">
         ${agTile('claude', 'claude', 'Claude Code', claudeCnt ? `Anthropic CLI · 계정 ${claudeCnt}` : 'Anthropic CLI 에이전트', '', enabledAgent.claude)}
         ${agTile('codex', 'codex', 'GPT (Codex)', codexCnt ? `OpenAI CLI · 계정 ${codexCnt}` : 'OpenAI 코딩 에이전트', 'ChatGPT 계정(Codex 앱 로그인)으로 GPT 대화형 세션', enabledAgent.codex)}
         ${state.features?.agy === false ? '' : agTile('agy', 'agy', 'Antigravity', agyCnt ? `Google CLI · 계정 ${agyCnt}` : 'Google 에이전트 CLI (agy)', '', enabledAgent.agy)}
-        ${agTile('cursor', 'cursor', 'Cursor', cursorCnt ? `cursor-agent · 계정 ${cursorCnt}` : 'cursor-agent 터미널', 'Cursor 터미널 에이전트 (계정 등록 필요)', enabledAgent.cursor)}
+        ${agTile('cursor', 'cursor', 'Cursor', cursorCnt ? `cursor-agent · 계정 ${cursorCnt}` : 'cursor-agent 터미널', 'Cursor 터미널 에이전트', enabledAgent.cursor)}
       </div>
       ${showStructured ? `<div id="nStructuredRow" hidden>
         <input type="checkbox" id="nStructured" hidden>
@@ -1536,7 +1530,8 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${state.researchEnabled && !groupName ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
       </div>
     </div>`}
-    <div id="nTerm" style="display:flex;flex-direction:column;gap:10px;padding-top:4px;border-top:1px solid var(--line)">
+    </div>
+    <div id="nTerm" style="display:flex;flex-direction:column;gap:10px">
       <div id="nRemoteRow" style="display:flex;flex-direction:column;gap:5px">
         <div class="row" style="justify-content:space-between;align-items:center">
           <span style="font-size:12.5px;font-weight:600;color:var(--muted)">실행 위치</span>
@@ -1569,7 +1564,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       <label class="nt-account">실행 계정<select id="nAccount"></select></label>
       <details class="new-term-options">
         <summary>모델 및 추론 옵션 <span id="nModelSummary"></span></summary>
-        <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}<label data-n-fast-wrap hidden class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nFastMode"> Codex Fast 모드</label></div>
+        <div id="nMeHost" style="display:flex;flex-direction:column;gap:8px">${typeof projectModelEffortFields === 'string' ? projectModelEffortFields : ''}</div>
       </details>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nSkip" checked> YOLO 모드 자동 승인 (Claude · Codex · Antigravity)</label>
       <label class="row" style="font-size:12.5px;cursor:pointer"><input type="checkbox" id="nWorktree"> 격리 Git worktree로 시작 <span class="ums">(현재 커밋 기준 · 미커밋 변경 제외)</span></label>
@@ -1590,15 +1585,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     || $('input[name=k]:enabled',d) || $('input[name=k]',d);
   preferred.checked = true;
   resolvedKind = preferred.value;
-  const tile = preferred.closest('label');
-  tile.parentElement.prepend(tile);
-  const section = tile.closest('.nt-sec');
-  section.parentElement.prepend(section);
   const kindOf = () => $('input[name=k]:checked', d).value;
   const supportsME = (k) => k === 'claude' || k === 'codex' || k === 'agy';
   const account = $('#nAccount',d);
   const nMeCtl = typeof createCliModelEffortController === 'function'
-    ? createCliModelEffortController({ modelPick: d.querySelector('[name=modelPick]'), modelIn: d.querySelector('[name=model]'), effortSel: d.querySelector('[name=effort]'), fastChk: $('#nFastMode', d), fastWrap: $('[data-n-fast-wrap]', d), hintEl: d.querySelector('[data-cli-opt-hint]'), initialKind: supportsME(resolvedKind) ? resolvedKind : 'claude', useSavedDefaults: true, persistDefaults: true, getAccount: () => account.value, onOptionsLoaded: () => explain() })
+    ? createCliModelEffortController({ modelPick: d.querySelector('[name=modelPick]'), modelIn: d.querySelector('[name=model]'), effortSel: d.querySelector('[name=effort]'), fastChk: $('#nMeHost [name=fastMode]',d), allowCustomModel: true, hintEl: d.querySelector('[data-cli-opt-hint]'), initialKind: supportsME(resolvedKind) ? resolvedKind : 'claude', useSavedDefaults: true, persistDefaults: true, getAccount: () => account.value, onOptionsLoaded: () => { restoreAccount(); explain(); } })
     : null;
   const isRemoteCli = (k) => k === 'claude' || k === 'codex';
   const remoteHostSel = $('#nRemoteHost', d);
@@ -1629,6 +1620,10 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   summary.innerHTML = '<summary></summary><p>자동 승인 시 CLI가 파일 수정과 명령 실행을 개별 확인 없이 진행할 수 있습니다. 관리자 실행은 Windows 권한을 높여 별도 창을 엽니다.</p>';
   $('.drw-foot',d).prepend(summary);
   const accountChoices = new Map();
+  const restoreAccount = () => {
+    const saved = accountChoices.get(accountKind) ?? readSavedCliDefaults(accountKind).account;
+    if (saved && [...account.options].some(o=>o.value===saved)) account.value = saved;
+  };
   let accountSequence = 0;
   let accountKind = '', localCtl, launching = false;
   let suggestionPath, suggestionTimer;
@@ -1657,7 +1652,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const worktree = $('#nWorktree',d)?.checked;
     $('#nExt',d).hidden = !!worktree;
     suggestWorktree(remote || admin || worktree || $('#nWorktree',d).closest('label').hidden ? '' : cwd, worktree);
-    const automatic = !nativeRemote() && $('#nSkip',d).checked;
+    const automatic = supportsME(k) && !structured && !nativeRemote() && $('#nSkip',d).checked;
     const route = remote ? remoteHostSel.selectedOptions[0].text : k==='local' ? $('[data-local-server]',d).selectedOptions[0]?.text : '이 PC';
     const selected = $('input[name=k]:checked',d)?.closest('label');
     const name = $('.nt-tile-name',selected)?.textContent;
@@ -1669,7 +1664,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       [name,alias,route,cwd || (remote ? '원격 기본 폴더' : '홈 폴더'),access].filter(Boolean).join(' · ');
     $('summary',summary).textContent = line;
     $('summary',summary).title = line;
-    $('#nModelSummary',d).textContent = [me?.model || '기본 모델',me?.effort || '자동'].join(' · ');
+    $('#nModelSummary',d).textContent = [me?.model || '기본 모델',me?.effort || '자동',me?.serviceTier === 'fast' && 'Fast'].filter(Boolean).join(' · ');
     $('#nOk',d).disabled = launching || (k === 'local' && !localCtl?.params()) || $('input[name=k]:checked',d).disabled;
   };
   const showAccounts = async (k,structured) => {
@@ -1678,8 +1673,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (accountKind===k) return;
     accountKind = k;
     const seq = ++accountSequence;
-    const fallback = k==='codex' ? '실행 시 계정 자동 선택' : 'CLI 로그인 계정';
-    account.replaceChildren(new Option(fallback,''));
+    account.replaceChildren(new Option('CLI 로그인 계정',''));
     if (!supportsME(k)) return;
     const result = await api('/api/projects/accounts?agent='+k).catch(()=>null);
     if (!d.isConnected || k!==accountKind || seq!==accountSequence) return;
@@ -1687,8 +1681,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       if (!item.id) continue;
       account.append(new Option(sessionAccountAlias(item.label || item.id),item.id));
     }
-    const saved = accountChoices.get(k);
-    if (saved && [...account.options].some(o=>o.value===saved)) account.value = saved;
+    restoreAccount();
     explain();
   };
   account.onchange = () => {
@@ -1696,7 +1689,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     accountChoices.set(kind, account.value);
     if (!nMeCtl) return;
     const pref = readSavedAccountPref(account.value, kind);
-    nMeCtl.setCli(kind, pref.model, pref.effort);
+    nMeCtl.setCli(kind, pref.model, pref.effort, pref.serviceTier);
   };
   if (showLocalLlm) localCtl = bindNewLocalSession(d,explain);
   d.addEventListener('change',explain);
@@ -1707,8 +1700,6 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   };
   const updateRemoteTiles = () => {
     const isRemote = !!remoteHostId();
-    const kind = kindOf();
-    const structured = !isRemote && agentKind(kind) && kind !== 'local' && !!$('#nStructured', d)?.checked;
     d.querySelectorAll('input[name=k]').forEach((r) => {
       const tile = r.closest('.nt-tile');
       const sub = tile?.querySelector('.nt-tile-sub');
@@ -1722,7 +1713,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         tile?.classList.add('is-disabled');
         if (tile) tile.title = '원격 격리 실행은 Claude Code · Codex만 지원합니다';
       } else {
-        r.disabled = !nativeRemote() && origDis && !(structured && agentKind(r.value));
+        r.disabled = !nativeRemote() && origDis;
         tile?.classList.toggle('is-disabled', r.disabled);
         if (tile) tile.title = tile.dataset.origTitle || '';
       }
@@ -1809,7 +1800,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       }
       $('#nStructuredHint',d).textContent = nativeRemote() ? 'SSH 비밀번호가 필요하면 터미널에서 입력하세요.' :
         unavailable ? '원격 또는 관리자 실행은 터미널에서만 가능합니다.' :
-        input.checked ? 'Hub에서 답변과 승인을 확인합니다. 모델은 채팅에서 설정합니다.' : 'CLI 화면과 채팅을 함께 사용할 수 있습니다.';
+        input.checked ? 'Hub에서 답변과 승인을 확인합니다. 모델은 채팅에서 설정합니다.' : 'CLI 화면과 채팅을 함께 엽니다.';
     }
     if (localCtl) {
       $('#nLocalOptions',d).hidden = !isLocal;
@@ -1849,7 +1840,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   $('#nManageAcc', d)?.addEventListener('click', () => openAccounts(type => {
     const kind = type==='claude-token' ? 'claude' : type;
     const tile = [...d.querySelectorAll('input[name=k]')].find(r=>r.value===kind);
-    if (tile) {
+    if (tile && installed[kind] !== false) {
       tile.dataset.origDisabled = '';
       $('.nt-tile-sub',tile.closest('label')).textContent = '계정 등록됨';
     }
@@ -1960,13 +1951,14 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     return {
       kind,
       cwd: nativeRemote() ? '' : $('#nCwd', d).value,
-      skipPermissions: !nativeRemote() && $('#nSkip', d).checked,
+      skipPermissions: supportsME(kind) && !$('#nStructured',d)?.checked && !nativeRemote() && $('#nSkip', d).checked,
       ...(!nativeRemote() && supportsME(kind) && account.value ? {account:account.value} : {}),
       admin: rHost ? false : !!$('#nAdmin', d)?.checked,
       ...(!rHost && $('#nWorktree', d)?.checked ? { isolateWorktree: true } : {}),
       ...(rHost ? { remoteHost: rHost, remoteCwd: remoteCwdIn?.value.trim() || '' } : {}),
       ...(me.model ? { model: me.model } : {}),
       ...(me.effort ? { effort: me.effort } : {}),
+      ...(!rHost && kind === 'codex' && me.serviceTier ? { serviceTier: me.serviceTier } : {}),
     };
   };
   $('#nExt', d).onclick = async () => {
@@ -2030,7 +2022,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const p = launchParams(kind);
     let t;
     try {
-      const body = windowParent && !p.admin ? { ...p, parentTermId: windowParent.termId, windowParent } : p;
+      const body = windowParent && !p.admin ? { ...p, ...(windowParent.termId && {parentTermId:windowParent.termId}), windowParent } : p;
       t = await api('/api/term/new', { method: 'POST', body, requireOk: true });
       if (t.error) throw new Error(t.error);
     }
@@ -2143,17 +2135,19 @@ function bindPreferenceGroups(view, focus) {
     sgEverything: [ICO.search, 'Everything · 이름으로 파일 열기', '파일 이름 경로 Everything'],
     sgCHBook: [ICO.chat, '접속 이름과 API 경로', '웹 어댑터 웹어댑터 web adapter chbook 게시판 동기화'],
     sgAppStore: [ICO.chat, '목록 주소와 데이터 형식', '웹 어댑터 웹어댑터 web adapter 앱스토어 앱 스토어 github catalog'],
+    sgSystem: [ICO.monitor, '파일 무결성 검사 · 버그 리포트 · Windows 샌드박스', '시스템 오류 진단 sandbox 복구'],
     sgHubUpdate: [ICO.refresh || ICO.settings, '릴리즈 버전 확인 · 설치 · 롤백', '허브 업데이트 버전 릴리즈 release update rollback'],
   };
   const groups = [...view.querySelectorAll('.settings-group')];
   const sections = $('.settings-groups', view);
   const categories = [
-    ['화면과 효과', 'sgTheme', 'sgStyle', 'sgNavEffect', 'sgAppearance', 'sgMotion', 'sgVfx', 'fxTestBar'],
-    ['작업 환경', 'sgTopRightApp', 'sgTerminal', 'sgStaleDays', 'sgDormantHours', 'sgAlertCue', 'sgTokenBudget'],
+    ['화면과 효과', 'sgTheme', 'sgStyle', 'sgNavEffect', 'sgAppearance', 'sgMotion', 'sgVfx'],
+    ['작업 환경', 'sgTopRightApp', 'sgTerminal', 'sgStaleDays', 'sgDormantHours', 'sgTokenBudget'],
+    ['알림', 'sgNotifications', 'sgAlertCue'],
     ['AI와 자동화', 'sgDelegation', 'sgOperator', 'sgLocalLlm'],
     ['파일과 기록', 'sgMemory', 'sgEverything'],
     ['웹 어댑터', 'sgCHBook', 'sgAppStore'],
-    ['연결과 업데이트', 'sgRemote', 'sgHubUpdate'],
+    ['연결', 'sgRemote'], ['시스템', 'sgSystem', 'sgHubUpdate'],
   ];
   const layout = document.createElement('div');
   layout.className = 'settings-layout';
@@ -2185,7 +2179,7 @@ function bindPreferenceGroups(view, focus) {
     nav.append(tab);
     panels.push({tab,block,keys});
   }
-  const initial = {'local-llm':'sgLocalLlm',operator:'sgOperator',chbook:'sgCHBook','hub-update':'sgHubUpdate'}[focus];
+  const initial = {'local-llm':'sgLocalLlm',operator:'sgOperator',chbook:'sgCHBook',system:'sgSystem','hub-update':'sgHubUpdate'}[focus];
   content.append(basics, ...sections.querySelectorAll(':scope > .settings-block'));
   const current = panels.find(p => p.keys.includes(initial)) ||
     panels.find(p => p.block.id === preferenceViewState.category) || panels[0];
@@ -2203,6 +2197,7 @@ function bindPreferenceGroups(view, focus) {
     };
   }
   const expanded = preferenceViewState.expanded;
+  expanded.add('sgSystem');
   if (initial) { expanded.add(initial); preferenceViewState.search = ''; }
   const items = groups.map(group => {
     const id = group.getAttribute('aria-labelledby');
@@ -2242,6 +2237,7 @@ function bindPreferenceGroups(view, focus) {
     ['AI 사용량', '계정 한도 quota usage', ICO.chart, () => select({kind:'usage'})],
     ['GPU 대기열', '그래픽 메모리 gpu queue', ICO.gpu, () => select({kind:'gpu'})],
     ['공통 자원', '스킬 도구 skill mcp vault', ICO.layers, () => select({kind:'vault'})],
+    ['세션 푸시 알림', '안드로이드 모바일 알람 push android', ICO.phone, window.HUB_OPS?.openSessionPush],
     ['외부 알림 (Webhook) 설정', '알림 웹훅 slack discord telegram', ICO.send, window.HUB_OPS?.openWebhookSettings],
     ['전체 단축키 보기', '키보드 shortcut keyboard', ICO.terminal, window.HUB_OPS?.openShortcutsModal],
   ].flatMap(([label,keywords,icon,open]) => {
@@ -2282,6 +2278,11 @@ function bindPreferenceGroups(view, focus) {
       const active = block.id === preferenceViewState.category;
       tab.setAttribute('aria-pressed', String(!words.length && active));
       block.hidden = words.length ? !$('.settings-group:not([hidden])', block) : !active;
+      if (!block.hidden && !block.dataset.loaded) {
+        block.dataset.loaded='1';
+        if ($('#sgMemory',block)) mountProjectMemory(view);
+        if ($('#sgRemote',block)) { mountRemoteAccess($('#remoteSettings',view)); mountQuickTunnel($('#quickTunnel',view)); }
+      }
     }
     if(!words.length && matchMedia('(max-width:760px)').matches) {
       const tab=nav.querySelector('[aria-pressed=true]');
@@ -2540,6 +2541,14 @@ function viewAppearance({ focusSection = '' } = {}) {
             <option value="standard">표준</option><option value="soft">약하게</option><option value="off">끄기</option>
           </select>
         </section>
+        <section class="settings-group" aria-labelledby="sgNotifications">
+          <div><h2 id="sgNotifications">알림 설정</h2><small class="muted">PC 알림과 안드로이드 푸시는 기기별로 설정합니다.</small>
+          <div class="row" style="flex-wrap:wrap;margin-top:var(--sp-2)">
+            <button data-notify-device type="button" aria-pressed="${!!state.notifyEnabled}">작업 완료 · AI 비서 알림 ${state.notifyEnabled?'켜짐':'꺼짐'}</button>
+            <button data-notify-push type="button">안드로이드 · 세션 푸시 알림</button>
+            <button data-notify-hook type="button">외부 알림 (Webhook)</button>
+          </div></div>
+        </section>
         <section class="settings-group" aria-labelledby="sgAlertCue">
           <div><h2 id="sgAlertCue"><label for="hubAlertCue">${ICO.bell || ICO.spark} 알림음과 진동</label></h2>
             <small class="muted">승인 대기·작업 완료·전송 실패·연결 복구 시</small></div>
@@ -2550,28 +2559,6 @@ function viewAppearance({ focusSection = '' } = {}) {
             <small class="muted">팝업으로 열기 · 웹과 모바일 동기화</small></div>
           <select id="hubTopRightApp"><option value="chbook">CHBook (기본)</option><option value="none">표시 안 함</option></select>
         </section>
-        <div class="fx-test-bar" id="fxTestBar" aria-label="FX 실시간 미리보기">
-          <span class="fx-test-label">FX 즉시 시험</span>
-          <div class="fx-test-btns">
-            <button type="button" class="ghost" data-fx-test="splash">스플래시</button>
-            <button type="button" class="ghost" data-fx-test="send">전송</button>
-            <button type="button" class="ghost" data-fx-test="approval">승인</button>
-            <button type="button" class="ghost" data-fx-test="done">완료</button>
-            <button type="button" class="ghost" data-fx-test="error">실패</button>
-          </div>
-          <button type="button" class="fx-pad">누르거나 좌우로 그어 보세요</button>
-          <details class="sk-samples">
-            <summary>이펙트 51개 · 컴포넌트 31개</summary>
-            <input type="search" id="skSearch" placeholder="효과나 적용 위치 검색 · 예: 연기, 첨부" aria-label="효과나 적용 위치 검색" autocomplete="off">
-            <div class="sk-picker">
-              <button type="button" class="ghost" data-step="-1" aria-label="이전 예제">‹</button>
-              <select aria-label="Sakuga 예제 선택" aria-describedby="skMatch"></select>
-              <button type="button" class="ghost" data-step="1" aria-label="다음 예제">›</button>
-            </div>
-            <small id="skMatch" data-sk-match aria-live="polite"></small>
-            <div data-sk-stage></div>
-          </details>
-        </div>
         <section class="settings-group" aria-labelledby="sgAppearance">
           <div><h2 id="sgAppearance"><label for="hubFont">${ICO.font} 전체 글꼴</label></h2><small class="muted" id="fontPreview">한글 Aa 0123</small></div>
           <select id="hubFont" aria-describedby="fontPreview">
@@ -2769,10 +2756,9 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-body"><div id="hubUpdateSettingsSlot" class="ums" style="margin:0">불러오는 중…</div></div>
       </section>
     </section></div></div>`;
+  window.HUB_INTEGRITY_UI.mountSystem(view);
   bindPreferenceGroups(view, focusSection);
-  mountProjectMemory(view);
-  mountRemoteAccess($('#remoteSettings',view));
-  mountQuickTunnel($('#quickTunnel',view));
+  window.HUB_OPS.bindNotifications(view);
   const theme = $('#hubTheme', view);
   theme.value = document.documentElement.dataset.theme || 'system';
   theme.onchange = () => applyTheme(theme.value, { user: true, el: theme });
@@ -2860,245 +2846,6 @@ function viewAppearance({ focusSection = '' } = {}) {
       topAppSel.value = curTop;
     }).catch(() => {});
     topAppSel.onchange = () => applyTopRightApp(topAppSel.value, { user: true, el: topAppSel });
-  }
-  const fxBar = $('#fxTestBar', view);
-  if (fxBar) {
-    const demo = document.createElement('div');
-    demo.className = 'sk-compose-demo';
-    demo.innerHTML = '<textarea rows="1" aria-label="입력 효과 시험" placeholder="전송 없이 입력 연습"></textarea><button class="ghost" type="button">전송 연습</button>';
-    fxBar.querySelector('.fx-pad').after(demo);
-    window.hubAscii?.samples(demo);
-    const sample = demo.firstChild;
-    demo.lastChild.onclick = () => {
-      if (!sample.value.trim()) sample.value = '안녕하세요!';
-      ChatFeed.clearSent(sample);
-      sample.focus({preventScroll:true});
-    };
-    sample.onkeydown = e => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-        e.preventDefault();
-        demo.lastChild.click();
-      }
-    };
-    const pad = $('.fx-pad', fxBar);
-    let last = null, drew = false;
-    pad.onpointerdown = e => {
-      if (e.button !== 0 || !e.isPrimary || !window.hubStyleFx?.enabled()) return;
-      drew = false;
-      pad.setPointerCapture(e.pointerId);
-      last = e;
-    };
-    pad.onpointermove = e => {
-      if (!last || !pad.hasPointerCapture(e.pointerId) || !window.hubStyleFx?.enabled()) return;
-      const rect = pad.getBoundingClientRect();
-      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-        pad.releasePointerCapture(e.pointerId);
-        return;
-      }
-      const dx = e.clientX - last.clientX, dy = e.clientY - last.clientY;
-      if (Math.hypot(dx,dy) < 10 || e.timeStamp-last.timeStamp < 48) return;
-      drew = true;
-      const soft = hubVfx.level() === 'subtle';
-      if (isMatrix()) window.hubAscii.trail(pad,e);
-      else if (isNeural()) window.hubNeuralFx.trail(pad,e);
-      else SakugaFX.windRibbon(last.pageX,last.pageY,{
-        ang:Math.atan2(dy,dx),len:soft ? 24 : 44,thick:soft ? 2 : 4,curl:.32,life:.28
-      });
-      last = e;
-    };
-    pad.onlostpointercapture = () => { last = null; };
-    pad.onclick = e => {
-      if (drew && e.detail) return;
-      if (window.hubStyleFx?.enabled()) hubVfx.burstEl(pad,'send',e);
-    };
-    const samples = $('.sk-samples', fxBar);
-    const picker = $('select', samples);
-    const stage = $('[data-sk-stage]', samples);
-    const names = {
-      toggle:'스위치', button:'기본 버튼', secondary:'보조 버튼', 'agent-status':'AI 작업 상태',
-      composer:'메시지 작성', input:'입력창', checkbox:'체크박스', radio:'라디오 버튼',
-      select:'선택 메뉴', slider:'슬라이더', segmented:'분할 선택', tabs:'탭', progress:'진행률',
-      command:'명령 팔레트', copy:'복사', dropzone:'드롭 영역', 'pull-refresh':'세션 새로고침',
-      'swipe-deck':'카드 넘기기', accordion:'아코디언', dialog:'대화상자', popover:'팝오버',
-      toast:'알림', 'notify-stack':'알림 모음', tooltip:'도움말', sortable:'드래그 정렬',
-      'hold-button':'길게 누르기', stepper:'숫자 증감', dial:'다이얼', otp:'인증 번호 예제',
-      rating:'평점', 'star-rating':'별점',
-    };
-    const effects = {"fx-blast":"폭발 연기","fx-blastInk":"잉크 폭발과 파편","fx-blastCloud":"뭉게구름과 연기 고리","fx-groundSlamSmoke":"지면 폭발","fx-smokePlume":"연기 기둥","fx-smokeRingWisp":"연기 고리","fx-puff":"뭉게 연기","fx-brakeDust":"제동 먼지","fx-mechaExhaust":"기계 배기","fx-dialBackfire":"역화","fx-burst":"충격파","fx-inkBurst":"잉크 폭발","fx-impactFlash":"섬광","fx-impactRays":"충격 광선","fx-shards":"파편","fx-yutaponCubes":"입체 조각","fx-pebble":"돌 튀기","fx-starNova":"별 폭발","fx-ignitionFlare":"점화","fx-animeBolt":"애니 번개","fx-kutsunaBolt":"갈래 번개","fx-auraSwirl":"회전 오라","fx-beamJet":"빔 분사","fx-kira":"반짝임","fx-ring":"타원 고리","fx-donut":"도넛 고리","fx-liquidBurst":"물기둥","fx-splash":"물방울","fx-splashCrown":"왕관 물보라","fx-windRibbon":"바람 리본","fx-windSpear":"바람 창","fx-capeVortex":"회오리","fx-afterimageDash":"질주 잔상","fx-afterimageRoll":"숫자 잔상","fx-smearTrail":"번진 궤적","fx-itanoContrail":"비행 궤적","fx-zipTail":"상승 꼬리","fx-dialogZipDismiss":"닫기 궤적","fx-wob":"흔들림","fx-scrollUnfurl":"두루마리 펼침","fx-scrollRollShut":"두루마리 접기","fx-slash":"사선 베기","fx-slashWrap":"감싸는 베기","fx-seamSlash":"수평 베기","fx-zSlash":"Z자 베기","fx-dryBrushFangs":"거친 붓질","fx-lines":"속도선","fx-ticks":"강조선","fx-focusLines":"집중선","fx-suctionLines":"흡입선","fx-sfx":"만화 효과음"};
-    for (const [label, options] of [['이펙트',effects],['컴포넌트',names]]) {
-      const group = document.createElement('optgroup');
-      group.label = label;
-      for (const [value,title] of Object.entries(options)) group.append(new Option(title,value));
-      picker.append(group);
-    }
-    Object.assign(names,effects);
-    const destinations = {
-      'fx-groundSlamSmoke': '새 터미널 버튼',
-      'fx-smokeRingWisp': '토스트·더보기·슬래시 메뉴',
-      'fx-puff': '텍스트 입력·SMART 진행',
-      'fx-mechaExhaust': '예제 전용 · 대형 장치 가동 후보',
-      'fx-dialBackfire': '예제 전용 · 다이얼 조작 후보',
-      'fx-burst': '기본 작업 버튼',
-      'fx-shards': '체크박스 선택',
-      'fx-yutaponCubes': '파일 드롭',
-      'fx-kutsunaBolt': '오류 알림',
-      'fx-auraSwirl': '승인·입력 대기',
-      'fx-kira': '작업 완료·파일 첨부',
-      'fx-ring': '단일 항목 선택',
-      'fx-liquidBurst': '모바일 새로고침',
-      'fx-afterimageRoll': '호출 설정 숫자 변경',
-      'fx-slash': '전송 버튼·체크박스',
-      'fx-seamSlash': '선택 상자',
-      'fx-ticks': '일반 클릭·약한 효과',
-      'fx-focusLines': '명령 팔레트 열기',
-      'fx-sfx': '만화 효과음 글자',
-      'fx-blast': '새 터미널 열기',
-      'fx-ignitionFlare': '실패한 전송·첨부·검토 재시도',
-      'fx-brakeDust': '실행 중단',
-      'fx-animeBolt': '메시지에서 대화 분기',
-      'fx-impactFlash': '메시지·코드·터미널 복사',
-      'fx-smearTrail': '메시지 인용',
-      'fx-dryBrushFangs': '메시지 편집 시작',
-      'fx-zSlash': '파일 변경 내역 열기',
-      'fx-scrollUnfurl': '이전 메시지 더 보기',
-      'fx-suctionLines': '인용·명령 칩 해제',
-      'fx-blastCloud': '첨부 해제',
-      'fx-slashWrap': '작업 파일·산출물 열기',
-      'fx-capeVortex': '파일·미리보기·기억 새로고침',
-      'fx-donut': '음성 입력 전환',
-      'fx-zipTail': '최신 답변으로 이동',
-      'fx-itanoContrail': '고정 메시지·부모 세션 이동',
-      'fx-dialogZipDismiss': '서랍·분기 대화상자 닫기',
-      'fx-starNova': '즐겨찾기 전환',
-      'fx-windSpear': '캘린더 이전·다음 구간',
-      'fx-impactRays': '오늘 날짜로 이동',
-      'fx-blastInk': '캘린더 일정 추가 열기',
-      'fx-inkBurst': '할 일 추가 열기',
-      'fx-pebble': '일정·날짜 선택',
-      'fx-scrollRollShut': '사이드바 접기',
-      'fx-windRibbon': '목록 펼치기 · 메시지 되돌리기',
-      'fx-splashCrown': '통합 이벤트 인박스',
-      'fx-beamJet': '멀티 세션 관제',
-      'fx-afterimageDash': '세션 전환',
-      'fx-lines': '추천 칩·슬래시 명령',
-      'fx-wob': '홈 통계 카드',
-      'fx-smokePlume': '터미널 출력 표시 전환',
-      'fx-splash': '표시 옵션·캘린더 연동 메뉴',
-      'toggle': '진행 보고 · 만화적 표현 · 화면 이동 스위치',
-      'button': 'AI 간 호출 · 정책 저장',
-      'secondary': '프로젝트 기억 · 용량 새로고침',
-      'agent-status': 'AI 응답 상태',
-      'composer': '대화 입력 영역',
-      'input': '검색·텍스트 입력',
-      'checkbox': 'AI 간 호출 · 사용할 AI',
-      'radio': '단일 선택 버튼',
-      'select': '알림음과 진동 드롭다운',
-      'slider': '패널 폭 조절',
-      'segmented': 'AI 간 호출 권한 · 세션 실행 화면',
-      'tabs': '화면 전환 탭',
-      'progress': '프로젝트 카드 완료율',
-      'command': '빠른 이동 및 검색',
-      'copy': '메시지·코드 복사',
-      'dropzone': '파일 변환기 · 파일 선택과 드롭',
-      'pull-refresh': '모바일 세션 새로고침',
-      'swipe-deck': '모바일 메시지 밀기',
-      'accordion': '접이식 정보',
-      'dialog': '대화상자와 서랍',
-      'popover': '추가 작업·슬래시 메뉴',
-      'toast': '단일 상태 알림',
-      'notify-stack': '알림 여러 개',
-      'tooltip': '세션 도움말·코드 미리보기',
-      'sortable': '사이드바 세션·그룹 정렬',
-      'hold-button': '파일 링크 길게 누르기',
-      'stepper': 'AI 호출 한도 증감',
-      'dial': '홈 · GPU 목록 · 장치 상세의 사용률 계기판 (RPM)',
-      'otp': 'Delta Hub 인증번호',
-      'rating': '스킬 평가 품질 점수',
-      'star-rating': '프로젝트 코드 건강도 점수',
-    };
-    const live = new Set(['toggle','button','secondary','checkbox','segmented','agent-status','select','progress','dropzone','stepper','dial','rating','star-rating']);
-    const usage = key => key.startsWith('fx-') ? destinations[key]
-      : (live.has(key) ? '실제 컴포넌트' : '허브 기본 UI') + ' · ' + destinations[key];
-    const search = $('#skSearch', samples);
-    search.placeholder = '적용 위치 검색 · 실제 컴포넌트 ' + live.size + '개 · 허브 기본 UI ' + (picker.length - Object.keys(effects).length - live.size) + '개';
-    const steps = [...samples.querySelectorAll('[data-step]')];
-    const groups = [...picker.children];
-    let timer;
-    function move(delta) {
-      if (timer) return filterSamples();
-      if (!picker.length) return;
-      picker.selectedIndex = (picker.selectedIndex + delta + picker.length) % picker.length;
-      picker.onchange();
-    }
-    for (const button of steps) button.onclick = () => move(Number(button.dataset.step));
-    function filterSamples() {
-      clearTimeout(timer);
-      timer = null;
-      const query = search.value.trim().replace(/\s+/g,'').toLowerCase();
-      const before = picker.value;
-      const filtered = groups.map(group => {
-        const copy = group.cloneNode(false);
-        for (const opt of group.children) {
-          const label = [group.label, opt.text, opt.value, usage(opt.value)].join(' ');
-          if (label.replace(/\s+/g,'').toLowerCase().includes(query)) copy.append(opt.cloneNode(true));
-        }
-        return copy;
-      }).filter(group => group.children.length);
-      picker.replaceChildren(...filtered);
-      if ([...picker.options].some(o=>o.value===before)) picker.value=before;
-      picker.disabled = !picker.length;
-      for (const button of steps) button.disabled = picker.length < 2;
-      picker.onchange();
-    }
-    search.oninput = () => {
-      clearTimeout(timer);
-      timer = setTimeout(filterSamples, 150);
-    };
-    search.onkeydown = event => {
-      if (event.isComposing) return;
-      if (event.key === 'Escape' && search.value) {
-        event.preventDefault();
-        event.stopPropagation();
-        search.value = '';
-        filterSamples();
-      } else if (['Enter','ArrowUp','ArrowDown'].includes(event.key)) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.key === 'Enter') filterSamples();
-        else move(event.key === 'ArrowDown' ? 1 : -1);
-      }
-    };
-    samples.ontoggle = picker.onchange = () => {
-      stage.replaceChildren();
-      if (!picker.length) {
-        $('#skMatch',samples).textContent = '검색 결과가 없습니다. 다른 단어를 입력하세요.';
-        return;
-      }
-      const match = usage(picker.value) || '';
-      $('#skMatch',samples).textContent = match.startsWith('예제 전용') ? match : '적용 위치 · ' + match;
-      if (!samples.open || !Object.hasOwn(names, picker.value) || !window.hubSakuga?.enabled()) return;
-      // The demos own their keyboard shortcuts and local state, never the Hub document.
-      const frame = document.createElement('iframe');
-      frame.title = 'Sakuga VFX · ' + names[picker.value];
-      frame.setAttribute('sandbox', 'allow-scripts');
-      frame.srcdoc = `<!doctype html><meta charset="utf-8"><style>
-        body{margin:0;display:grid;place-items:center;min-height:100vh;overflow-x:hidden}
-        main{display:grid;place-items:center}canvas.sakuga-fx{filter:grayscale(1)}
-        </style><main></main><script src="sakuga-core.js"></script><script src="sakuga-controls.js"></script>
-        <script src="sakuga-preview.js" data-sample="${picker.value}"></script>`;
-      stage.append(frame);
-    };
-    fxBar.addEventListener('click', (e) => {
-      const btn = e.target?.closest?.('[data-fx-test]');
-      if (!btn) return;
-      e.stopPropagation();
-      if (btn.dataset.fxTest === 'splash') {
-        window.playHubSplash?.(true);
-        return;
-      }
-      if ((isMatrix() || isNeural()) && btn.dataset.fxTest === 'send') return demo.lastChild.click();
-      window.hubVfx?.notify?.(btn.dataset.fxTest, btn);
-    });
   }
   const staleSel = $('#sideStaleDays', view);
   if (staleSel) {
@@ -5368,7 +5115,6 @@ $('.side').addEventListener('keydown', e => {
 hubNarrow.addEventListener('change', () => {
   setSidebarOpen(false);
   resumeVisibleFeeds();
-  if (!hubNarrow.matches) window.HUB_UX?.syncGpuChip?.();
 });
 $('#btnTheme').onclick = () => cycleTheme();
 $('#btnLang').onclick = () => toggleLang();
@@ -5452,29 +5198,14 @@ $('#btnSideMore').onclick = (e) => {
   const opener = e.currentTarget;
   openMoreMenu(opener, [
     { heading: '원격 · 기기' },
-    { label: 'Windows Sandbox', icon: ICO.monitor || ICO.terminal, onClick: () => openSandboxDialog(opener) },
     { label: '원격 기기 관리', icon: ICO.gpu, onClick: () => { state.gpuTab = 'devices'; select({ kind: 'gpu' }); } },
     { heading: '보기 · 알림' },
-    !desktopInvoke && state.mobileWeb?.push && window.HubSessionPush && {
-      label: '세션 푸시 알림', icon: ICO.phone, onClick: () => window.HubSessionPush.open(),
+    window.HUB_OPS?.openSessionPush && {
+      label: '세션 푸시 알림', icon: ICO.phone, onClick: window.HUB_OPS.openSessionPush,
     },
     {
-      label: desktopInvoke ? '작업 완료·확인 필요 알림' : '작업 완료 데스크톱 알림',
-      checked: !!state.notifyEnabled,
-      icon: ICO.bell,
-      onClick: async () => {
-        if (!desktopInvoke && !state.notifyEnabled) {
-          if (!isSecureContext) return toast('HTTPS 주소로 Hub에 접속하세요.');
-          if (!window.Notification) return toast('이 브라우저에서는 지원하지 않습니다. iPhone은 홈 화면에 추가한 앱에서 여세요.');
-          if (Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
-          if (Notification.permission !== 'granted') return toast('기기 또는 브라우저 설정에서 Hub 알림을 허용하고 다시 시도하세요.');
-        }
-        state.notifyEnabled = !state.notifyEnabled;
-        try { localStorage.setItem('ach-notify', state.notifyEnabled ? '1' : '0'); } catch {}
-        toast(desktopInvoke
-          ? (state.notifyEnabled ? '작업 완료·확인 필요 알림을 켰습니다' : '작업 완료·확인 필요 알림을 껐습니다')
-          : (state.notifyEnabled ? '작업 완료 알림을 켰습니다' : '작업 완료 알림을 껐습니다'));
-      },
+      label: '작업 완료 · AI 비서 알림', checked: !!state.notifyEnabled,
+      icon: ICO.bell, onClick: window.HUB_OPS.toggleNotifications,
     },
     {
       label: '숨은 콘솔 창 표시', checked: !!state.showHidden,
@@ -5838,7 +5569,9 @@ function initialSelection(previous) {
   state.chatEventsOnline = () => state.transcriptEvents && eventsOnline();
   const pollOverview = async () => {
     try {
-      if ((!eventsOnline() || state.hubDown) && (!document.hidden || (desktopInvoke && state.notifyEnabled))) await refreshOverview();
+      if ((!eventsOnline() || state.hubDown || (state.terms.some(t=>t.exited===null &&
+          (t.observedTurn==='busy' || termStatusMeta(t).checking || terminalProgress.status(t))))) &&
+          (!document.hidden || (desktopInvoke && state.notifyEnabled))) await refreshOverview();
     } finally {
       const active = !document.hidden && state.terms.some(t => termStateOf(t) === 'busy');
       setTimeout(pollOverview, state.hubDown ? 2000 : hubReadPace.delay(active ? 2000 : 4000));

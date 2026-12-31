@@ -21,9 +21,10 @@ pub(in crate::history::smart) fn append(rows:&mut Vec<V>,proof:&V){
         let time=at.max(start).max(last);
         row["endedAt"]=time.into();
         if let Some(v)=row["history"].as_array_mut().and_then(|a|a.last_mut()){v["at"]=time.into()}
-    }else if old["agent"]=="codex"&&old["status"]=="stopped"&&proof["steeredAt"]==end&&
+    }else if old["agent"]=="codex"&&matches!(old["status"].as_str(),Some("stopped"|"answered"))&&proof["steeredAt"]==end&&
         rows.iter().any(|r|r["agent"]=="codex"&&r["channel"]=="terminal"&&r["startedAt"]==end){
         let row=&mut rows[i];
+        row["steeredAt"]=end.into();
         row["status"]=proof["status"].clone();
         row["endedAt"]=proof["endedAt"].clone();
         for k in ["message","history","percent"]{

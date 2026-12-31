@@ -12,6 +12,7 @@ fn load()->Option<V>{
     map.as_object()?.values().all(|v|receipts::ts(v)>0).then_some(map)
 }
 pub fn decorate(mut terms:Vec<V>)->(Vec<V>,bool){
+    crate::history::observed::annotate(&mut terms);
     let Ok(mut guard)=CACHE.lock() else{return (terms,false)};
     if guard.is_none(){*guard=load()}
     let Some(data)=guard.as_ref() else{return (terms,false)};
@@ -30,7 +31,8 @@ fn persist(data:&V)->Option<()>{
     tmp.persist(file).ok()?;
     Some(())
 }
-fn commit(terms:Vec<V>,b:V,manual:bool,bus:events::Bus)->Result<V,u16>{
+fn commit(mut terms:Vec<V>,b:V,manual:bool,bus:events::Bus)->Result<V,u16>{
+    if manual||b.get("doneAt").is_some()||b["items"].is_array(){crate::history::observed::annotate(&mut terms)}
     let mut guard=CACHE.lock().map_err(|_|500u16)?;
     if guard.is_none(){*guard=load()}
     let old=guard.as_ref().ok_or(500u16)?;

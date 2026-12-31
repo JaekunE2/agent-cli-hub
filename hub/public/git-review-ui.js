@@ -841,7 +841,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     const render = async (snapshot,resolveTarget=false) => {
       if (!host.isConnected) return;
       const generation = ++reading;
-      if (!host.dataset.gitPainted) host.innerHTML = '<div class="empty">Git 상태를 불러오는 중…</div>';
+      if (!host.dataset.gitPainted) host.innerHTML = `<div class="empty" role="status"><b>${esc(base(activeCwd||'')||'Git')}</b> · 브랜치와 변경 파일을 확인하는 중…</div>`;
       let r;
       try {
         const joint=resolveTarget && !snapshot && state.features?.gitTargetReview && !projectId &&
@@ -1500,6 +1500,11 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     if (document.querySelector('.drw-body [data-git-panel]')) return;
     const drawer = openDrawer({title:'Git 변경 검토',width:760,focus:true,
       bodyHTML:'<div data-git-panel></div>'});
-    return mountGitReviewPanel(drawer.querySelector('[data-git-panel]'), {cwd,compact:true});
+    const panel=drawer.querySelector('[data-git-panel]');
+    const load=()=>mountGitReviewPanel(panel,{cwd,compact:true}).catch(()=>{
+      panel.innerHTML='<div role="alert">Git 화면을 열지 못했습니다. <button class="btn-sm">다시 시도</button></div>';
+      panel.querySelector('button').onclick=load;
+    });
+    return load();
   };
 })();

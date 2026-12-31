@@ -28,7 +28,13 @@ fn header<'a>(headers:&'a HeaderMap,name:&str)->&'a str{
     if vs.next().is_some(){""}else{item}
 }
 fn local(h:&Hub,headers:&HeaderMap)->bool{
-    h.port==7777&&sessions::local(headers)&&eq(header(headers,"x-token"),&h.auth.token)
+    local_headers(h,headers)&&eq(header(headers,"x-token"),&h.auth.token)
+}
+fn local_chat(h:&Hub,headers:&HeaderMap)->bool{
+    local_headers(h,headers)&&crate::auth::same_origin_session(&h.auth,headers)
+}
+fn local_headers(h:&Hub,headers:&HeaderMap)->bool{
+    h.port==7777&&sessions::local(headers)
         &&!headers.keys().any(|k|k.as_str().starts_with("tailscale-")||k.as_str().starts_with("x-forwarded-")||k=="forwarded")
 }
 fn enabled()->bool{servers::config().is_ok_and(|v|v["remote"]!="off"&&v["remote"]!=false)}

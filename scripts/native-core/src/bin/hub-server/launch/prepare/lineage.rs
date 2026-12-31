@@ -24,7 +24,7 @@ pub(in crate::launch) fn available(id:&str)->Option<bool>{
     let head:V=serde_json::from_slice(&line).ok()?;
     let p=&head["payload"];
     if head["type"]!="session_meta"||p["id"]!=id&&p["session_id"]!=id{return None}
-    if p["history_mode"]!="paginated"{return Some(true)}
+    if p["history_mode"]!="paginated"||p["history_base"].is_null(){return Some(true)}
     let base=text(&p["history_base"]["thread_id"]);
     if !source::valid(base)||id.eq_ignore_ascii_case(base)||policy::read()?.hidden.contains(base){return None}
     if catalog::cached().is_some_and(|list|list.files.iter().any(|s|

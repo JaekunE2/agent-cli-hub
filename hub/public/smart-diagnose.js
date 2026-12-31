@@ -49,7 +49,11 @@ window.smartDiagnose=async(view,term,cwd,turn)=>{
     line.textContent=label+' · 확인 중…';
     health.append(line);
     Promise.resolve().then(read).catch(()=>null).then(data=>{
-      if(view.isConnected) line.textContent=format(data);
+      if(!view.isConnected)return;
+      line.textContent=format(data);
+      if(label==='연결' && (!data||data.restart||data.relay===false||data.external===false) ||
+         label==='동시 편집' && data?.overlaps?.length)
+        view.querySelector('[data-warnings]')?.append(line);
     });
   }
   check('연결',()=>api('/api/smart/health?'+query,{requireOk:true}),s=>!s?'허브 응답 확인 필요':[

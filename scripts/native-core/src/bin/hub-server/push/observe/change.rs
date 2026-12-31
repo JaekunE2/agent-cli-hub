@@ -28,7 +28,8 @@ pub(super) fn update(t:&V,old:Option<Row>,last:u64,now:u64)->(Row,Option<&'stati
     }
     r.waiting=false;
     let exited=!t["exited"].is_null();
-    if !exited&&(t["status"]=="busy"||t["turnActive"]==true){
+    if at("queuedChatCount")>0{r.busy=false;r.pending=false;return (r,None)}
+    if !exited&&(t["status"]=="busy"||t["turnActive"]==true||t["observedTurn"]=="busy"){
         let resize=at("lastResizeAt");
         let startup=t["hasInitialPrompt"]!=true&&input<=start&&now.saturating_sub(start)<15000;
         if !startup&&(resize<=input||now.saturating_sub(resize)>=6000){r.busy=true}
@@ -44,8 +45,11 @@ pub(super) fn update(t:&V,old:Option<Row>,last:u64,now:u64)->(Row,Option<&'stati
     }
     r.pending=false;
     r.sent=now;
-    let status=if stop>0&&stop>=input||t["turnAborted"]==true&&end>=input{"stopped"}
+    let status=if t["observedTurn"]=="failed"{"failed"}
+        else if t["observedTurn"]=="stopped"{"stopped"}
+        else if stop>0&&stop>=input||t["turnAborted"]==true&&t["observedTurn"]!="done"&&end>=input{"stopped"}
         else if t["exited"]==0{"exited"}else if exited{"failed"}else{"done"};
-    let seen=at("seenAt")>=end.max(at("lastOutputAt"))&&at("seenAt")>start;
+    let completed_at=if end>0{end}else{at("lastOutputAt")};
+    let seen=at("seenAt")>=completed_at&&at("seenAt")>start;
     (r,(!(status=="done"&&seen)).then_some(status))
 }

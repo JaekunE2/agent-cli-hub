@@ -46,7 +46,7 @@ impl Index{
         }
         self.info.activity.get_or_insert_with(||super::extras::Activity::for_session(sid));
         self.info.usage.get_or_insert_with(Default::default);
-        self.info.work.get_or_insert_with(Default::default);
+        self.info.work.get_or_insert_with(Default::default).changes.bind(sid);
         reader.seek(self.committed)?;
         self.stamp=None;
         self.created=created;

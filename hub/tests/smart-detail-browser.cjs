@@ -19,6 +19,8 @@ const {chromium}=require('playwright');
     files:Array.from({length:55},(_,i)=>({path:'src/long/feature/path/to/file/'+i+'.js',hasDiff:true})),
     calls:[{cooperation:true,startedAt:5,status:'error',agent:'agy',error:'Timeout <script>'}]
    },'files'));
+   assert.equal(await p.locator('[data-report="extra"]').evaluate(el=>el.open),false);
+   await p.locator('[data-report="extra"] > summary').click();
    await p.locator('[data-health]').getByText(/1.0.7/).waitFor();
    release();
    const lines=p.locator('[data-scope] div');
@@ -29,6 +31,7 @@ const {chromium}=require('playwright');
    assert.equal(await p.locator('[data-reviews] button').count(),1);
    assert.equal(await p.locator('[data-reviews] script').count(),0);
    const tools=p.locator('.drw-foot [data-tools]');
+   await p.locator('.drw-foot summary').click();
    const pos=await tools.boundingBox();
    assert.ok(pos.y+pos.height<=781);
    await p.locator('.drw-body').evaluate(el=>el.scrollTop=el.scrollHeight);

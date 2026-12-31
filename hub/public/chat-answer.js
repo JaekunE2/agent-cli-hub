@@ -104,6 +104,15 @@ function chatAnswerFeed(container, host, current) {
   return {sync,close,paint};
 }
 
+// Delivery of Esc is not confirmation that the CLI dismissed the question.
+async function confirmChatSkip(key, readKey) {
+  for (const delay of [120, 300, 600]) {
+    await new Promise(resolve=>setTimeout(resolve, delay));
+    if (await readKey() !== key) return;
+  }
+  throw Error('선택창이 아직 열려 있습니다. 터미널에서 건너뛰기 키를 확인하세요.');
+}
+
 window.HUB_BULLET_PROMPT = function(lines) {
   if (!Array.isArray(lines) || !lines.length) return null;
   const cleaned = lines
@@ -130,6 +139,8 @@ window.HUB_BULLET_PROMPT = function(lines) {
     if (questionRe.test(body[i])) { qIdx = i; break; }
   }
   if (qIdx < 0) return null;
+  // Codex keeps old questions in scrollback, followed by its answer and composer.
+  if (body.slice(qIdx+1).some(line=>/^\s*(?:[›❯>▶](?!\s+[•◦○●◉])|[•◦]\s+(?:Working\s*\(|Hook failed\b)|(?:[─▸]\s*)?Worked for\b|└|■\s*Conversation interrupted|esc again\b)/i.test(line))) return null;
 
   const bulletRe = /^\s*(?:([›❯>▶])\s+)?([•◦○●◉])\s+(.+)$/;
   const qLines = [body[qIdx].trim()];
@@ -158,17 +169,18 @@ window.HUB_BULLET_PROMPT = function(lines) {
       prev.label = (prev.label + ' ' + trimmed).trim();
       prev.isWriteIn = /write-in|type (?:your|something|custom)|직접\s*입력|기타\s*(?:입력)?|\bother\b/i.test(prev.label);
     } else {
-      break;
+      return null;
     }
   }
   if (choices.length < 2) return null;
 
   let selectedIndex = choices.findIndex(c => c.selected);
+  const active = selectedIndex >= 0 || cleaned.slice(end).some(s=>/enter|esc|select|선택|엔터|navigate/i.test(s));
   if (selectedIndex < 0) selectedIndex = 0;
   choices.forEach((c, i) => { c.num = i + 1; c.selected = i === selectedIndex; });
 
   const question = qLines.join('\n') || '선택이 필요합니다';
   const multi = /space\s+toggle.*enter\s+submit/i.test(tailText);
   const key = JSON.stringify([question, selectedIndex, choices.map(c => c.label), multi]);
-  return { question, choices, selectedIndex, key, multi };
+  return { question, choices, selectedIndex, key, multi, bullet:true, active };
 };

@@ -7,6 +7,8 @@ mod args;
 mod client;
 mod codex;
 mod hud;
+#[cfg(debug_assertions)]
+mod ui_dev;
 mod system;
 mod hub_ops;
 mod lifecycle_ops;
@@ -51,6 +53,8 @@ async fn run()->Result<()>{
     let c=Client::open()?;
     match cmd{
         "ls"|"read"|"send"|"keys"|"wait"=>terminal::run(&c,&a).await,
+        #[cfg(debug_assertions)]
+        "ui-dev"=>ui_dev::run(&c).await,
         "hud-brief"=>hud::run(&c).await,
         "codex"=>codex::run(&c,&a).await,
         "log"|"search"=>history::run(&c,&a).await,

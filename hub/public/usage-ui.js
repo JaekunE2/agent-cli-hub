@@ -321,10 +321,10 @@ function agyBenefitsStripHTML(email) {
   const fmtUsd = (n) => `$${Number(n || 0).toFixed(2).replace(/\.00$/, '')}`;
   const items = [];
   if (b.colab?.ok || cli.colab || cfg.adcConfigured) {
-    items.push({ label: 'Colab', val: b.colab?.ok ? `${b.colab.balance} CCU` : '로그인 필요', ok: !!b.colab?.ok });
+    items.push({ label: 'Colab', val: b.colab?.ok ? `${b.colab.balance} CCU` : cfg.colabConnected ? '인증 저장됨 · 잔액 미수신' : '연결 확인 필요', ok: !!b.colab?.ok });
   }
   if (b.flow?.ok || cli.gflow) {
-    items.push({ label: 'Flow', val: b.flow?.ok ? `${Number(b.flow.balance).toLocaleString(uiLocale())}점` : '로그인 필요', ok: !!b.flow?.ok });
+    items.push({ label: 'Flow', val: b.flow?.ok ? `${Number(b.flow.balance).toLocaleString(uiLocale())}점` : '잔액 미수신', ok: !!b.flow?.ok });
   }
   const dev = b.devCredits || {};
   if (dev.ok || dev.monthlyUsd > 0 || dev.bqConfigured) {
@@ -349,10 +349,10 @@ function agyBenefitsDrawerHTML(email) {
   const dev = b.devCredits || {};
   const colabTxt = colab.ok
     ? `${colab.balance} CCU${colab.burnRate != null ? ` (${colab.burnRate}/h)` : ''}`
-    : (colab.error || (cli.colab ? '설치됨 · 로그인 필요' : '미설치 (아래에서 추가 설치)'));
+    : (cfg.colabConnected ? '인증 저장됨 · 잔액 미수신' : colab.error || (cli.colab ? '연결 확인 필요' : '미설치 (아래에서 추가 설치)'));
   const flowTxt = flow.ok
     ? `${Number(flow.balance).toLocaleString(uiLocale())}점`
-    : (cli.gflow ? '설치됨 · 로그인 필요' : '미설치 (아래에서 추가 설치)');
+    : (cli.gflow ? '설치됨 · 잔액 미수신' : '미설치 (아래에서 추가 설치)');
   const devTxt = dev.ok
     ? (dev.remainingUsd != null ? `${fmtUsd(dev.remainingUsd)} 남음 / ${fmtUsd(dev.monthlyUsd)} (사용 ${fmtUsd(dev.usedUsd)})` : `이번 달 ${fmtUsd(dev.usedUsd)} 사용`)
     : (dev.error || (dev.monthlyUsd > 0 ? `월 ${fmtUsd(dev.monthlyUsd)} · BigQuery Export 미연결` : '미설정'));
@@ -480,15 +480,31 @@ function openAgyDetailDrawer(cardId = 'agy') {
     footerHTML: buildFooter(),
     width: 460,
   });
+  let checking=false;
+  const refreshBenefits=async (email,force=true)=>{
+    if(!email || checking || !d.isConnected)return;
+    checking=true;
+    try {
+      const b=await api('/api/agy/benefits?email='+encodeURIComponent(email)+(force?'&force=1':''),{requireOk:true});
+      const key=email.toLowerCase();
+      if(!b.accounts?.[key])return;
+      state.agyBenefits={...state.agyBenefits,[key]:b.accounts[key]};
+      state.agyBenefitsCli=b.cli;
+      const body=$('.drw-body',d);
+      if(d.isConnected && body && !body.querySelector('input:focus,[data-colab-code-box]'))
+        body.innerHTML=agyDrawerBodyHTML(state.agyQuota,findSwap());
+      if(state.sel.kind==='usage')paintUsage();
+      return b.accounts[key];
+    } catch { return null; }
+    finally { checking=false; }
+  };
   const bindActions = () => {
     const refBtn = $('#drwAgyRef', d);
     const swapBtn = $('#drwAgySwap', d);
     const runRefresh = async () => {
       await Promise.all([
         openAgyUsage(refBtn),
-        api('/api/agy/benefits?force=1').then((b) => {
-          if (b?.accounts) { state.agyBenefits = b.accounts; state.agyBenefitsCli = b.cli || null; }
-        }).catch(() => {}),
+        refreshBenefits(findSwap()?.email || state.agyQuota?.account),
       ]);
       swapAcc = findSwap();
       const bodyEl = $('.drw-body', d);
@@ -552,7 +568,16 @@ function openAgyDetailDrawer(cardId = 'agy') {
               connBtn.textContent = prevTxt;
               return;
             }
-            toast('PC에 Chrome 로그인 창을 열었습니다. 로그인 완료 후 “지금 조회”를 눌러주세요.', 6500);
+            toast('로그인 후 사용량을 자동으로 확인합니다.', 5000);
+            let tries=0;
+            const poll=async()=>{
+              if(!d.isConnected)return;
+              const result=await refreshBenefits(email);
+              if(result?.flow?.ok)return toast('Flow 사용량을 확인했습니다.');
+              if(++tries<6)setTimeout(poll,8000);
+              else toast('Flow 잔액을 받지 못했습니다. 지금 조회로 다시 확인하세요.');
+            };
+            setTimeout(poll,5000);
             connBtn.disabled = false;
             connBtn.textContent = prevTxt;
           } catch (err) {
@@ -576,7 +601,9 @@ function openAgyDetailDrawer(cardId = 'agy') {
             if (!state.agyBenefits) state.agyBenefits = {};
             if (r.benefit) state.agyBenefits[r.email.toLowerCase()] = r.benefit;
             if (r.cli) state.agyBenefitsCli = r.cli;
-            toast('Colab 계정 연결이 완료되었습니다.');
+            codeBtn.closest('[data-colab-code-box]')?.remove();
+            await refreshBenefits(r.email,false);
+            toast('Colab 인증을 저장했습니다.');
             bodyEl.innerHTML = agyDrawerBodyHTML(state.agyQuota, findSwap());
             if (state.sel.kind === 'usage') paintUsage();
           } catch (err) {
@@ -643,6 +670,7 @@ function openAgyDetailDrawer(cardId = 'agy') {
     }
   };
   bindActions();
+  void refreshBenefits(swapAcc?.email || state.agyQuota?.account);
 
 }
 const codexCount = value => Number(value || 0).toLocaleString(uiLocale());
@@ -823,7 +851,7 @@ function openUsageDetailDrawer(a) {
     button.disabled = true; status.textContent = '한도 조회 중…';
     try {
       await refreshUsage(true,true);
-      const updated = !state.usage?.stale && state.usage?.accounts?.find(item => item.id === a.id && item.email===a.email);
+      const updated = !state.usage?.stale && state.usage?.accounts?.find(item => usageKindOf(item) === 'claude' && item.id === a.id && item.email===a.email);
       if (updated?.ok) {
         status.textContent = [usageStamp(state.usage.generatedAt),...(updated.meters||[]).filter(m=>Number.isFinite(m.usedPercent)).map(m=>`${m.name} ${usageLeft(m.usedPercent)}% 남음`)].join(' · ');
         const meters=drawer.querySelector('[data-usage-meters]');
@@ -832,6 +860,13 @@ function openUsageDetailDrawer(a) {
     } catch (e) { status.textContent = e.message; }
     finally { if (button.isConnected) button.disabled = false; }
   };
+}
+function usageEntryFilter(provider, from) {
+  if (!provider && from.kind === 'term') provider = displayAgent(state.terms.find(t => String(t.id) === String(from.id)));
+  if (!provider && ['recent','session','structured','console'].includes(from.kind))
+    provider = from.sessionAgent || displayAgent(null, from.session || from.id);
+  if (['codex','claude','agy','cursor'].includes(provider)) return provider;
+  return from.kind === 'usage' ? state.usageFilter : 'all';
 }
 function usageKindOf(a) {
   const tag = `${a.type || ''} ${a.provider || ''}`;
@@ -909,7 +944,9 @@ function viewUsage() {
     if (card) {
       const id = card.dataset.usageCard;
       if (card.closest('.uring-subgrp') || id === 'agy' || id.startsWith('agyswap:')) return openAgyDetailDrawer(id);
-      const acc = (state.usage?.accounts || []).find((a) => String(a.id || a.label) === id);
+      const provider = card.dataset.usageProvider || providerBox?.dataset.provider;
+      const acc = dedupeUsageAccounts(state.usage?.accounts || []).find(a =>
+        usageKindOf(a) === provider && String(a.id || a.label) === id);
       if (acc) openUsageDetailDrawer(acc);
     } else if (providerBox && !e.target.closest('button,a,input,select')) {
       const accounts = providerBox.querySelectorAll('[data-usage-card]');
@@ -1181,7 +1218,7 @@ function paintUsage() {
   const tightLabel = counts.tightFive && !counts.tightWeekly ? '5시간 부족'
     : counts.tightWeekly && !counts.tightFive ? '주간 부족' : '10% 이하 남음';
 
-  const uf = counts[state.usageFilter] || state.usageFilter === 'cursor' ? state.usageFilter : 'all';
+  const uf = counts[state.usageFilter] || ['claude','codex','cursor','agy'].includes(state.usageFilter) ? state.usageFilter : 'all';
   const us = state.usageSort || 'headroom-desc';
   const filtered = allAccs.filter((a) => {
     if (uf === 'all') return true;
@@ -1197,9 +1234,9 @@ function paintUsage() {
     <div class="seg" role="group" aria-label="AI 사용량 필터">
       ${seg('all', '전체', counts.all)}
       ${counts.tight ? seg('tight', tightLabel, counts.tight) : ''}
-      ${counts.claude ? seg('claude', 'Claude', counts.claude) : ''}
-      ${counts.codex ? seg('codex', 'Codex', counts.codex) : ''}
-      ${counts.agy ? seg('agy', 'AGY', counts.agy) : ''}
+      ${counts.claude || uf === 'claude' ? seg('claude', 'Claude', counts.claude) : ''}
+      ${counts.codex || uf === 'codex' ? seg('codex', 'Codex', counts.codex) : ''}
+      ${counts.agy || uf === 'agy' ? seg('agy', 'AGY', counts.agy) : ''}
       ${seg('cursor', 'Cursor', counts.cursor)}
       ${counts.other ? seg('other', '기타', counts.other) : ''}
     </div>
@@ -1235,7 +1272,7 @@ function paintUsage() {
         ? `${tightMeter.name} · ${untilText(tightMeter.resetsAt)}`
         : tightMeter?.detail || a.plan || '상세 보기';
     const lowInfo = usageLowInfo(a);
-    return { attention: !a.ok || limitLow(worst), worst, label: String(a.label || ''), html: `<div class="ucard click${soon ? ' reset-soon' : ''}" data-usage-card="${esc(a.id || a.label)}">
+    return { attention: !a.ok || limitLow(worst), worst, label: String(a.label || ''), html: `<div class="ucard click${soon ? ' reset-soon' : ''}" data-usage-provider="${usageKindOf(a)}" data-usage-card="${esc(a.id || a.label)}">
       <div class="uh">${agentIcon(kind, a.live ? 'idle' : '')}<button type="button" class="usage-open" data-usage-open="${esc(a.id||a.label)}" title="${esc(a.label)}">${esc(shortLabel(a))}</button>${!a.ok ? '<span class="badge lim">조회 실패</span>' : ''}${lowInfo ? `<span class="badge lim">${esc(lowInfo.label)}</span>` : ''}${soon ? `<span class="badge soon">${ICO.clock} 금일 리셋</span>` : ''}</div>
       ${!a.ok ? `<button class="ghost btn-sm" data-usage-retry="${esc(a.id)}" ${state.usageLoading?'disabled':''}>대시보드 다시 조회</button>`:''}
       ${showWindows ? usageAccountWindows(a, kind) : `<div>

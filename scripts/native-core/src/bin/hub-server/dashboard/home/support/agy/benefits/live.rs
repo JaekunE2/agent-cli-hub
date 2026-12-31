@@ -9,7 +9,9 @@ fn fetch(tools:V,email:String,view:V){
     if tools["gflow"]==true{
         let profile=text(&view["gflowProfile"]);
         let id=if profile.is_empty(){&email}else{profile};
-        if let Some(v)=probe::run("gflow",None).and_then(|raw|balance::flow(&raw,id)){rows["flow"]=v}
+        let exe=actions::find_python_script_exe("gflow");
+        if let Some(v)=probe::capture(Path::new(&exe),json!(["credits","list","--json"]),None)
+            .and_then(|raw|balance::flow(&raw,id)){rows["flow"]=v}
     }
     if tools["colab"]==true&&view["adcConfigured"]==true{
         let data=policy::load(CONFIG);
@@ -24,7 +26,7 @@ fn fetch(tools:V,email:String,view:V){
 }
 pub(super) fn attach(out:&mut V,key:String,force:bool){
     let tools=&out["cli"];
-    let view=&out["accounts"][&key]["config"];
+    let view=out["accounts"][&key]["config"].clone();
     if !view.is_object()||tools["gflow"]!=true&&!(tools["colab"]==true&&view["adcConfigured"]==true){return}
     if force{
         if let Ok(mut lock)=PENDING.lock(){
@@ -42,8 +44,9 @@ pub(super) fn attach(out:&mut V,key:String,force:bool){
             }
         }
     }
+    out["refreshing"]=json!(PENDING.lock().is_ok_and(|p|*p));
     let Ok(slot)=SAMPLE.lock()else{return};
-    let Some(s)=slot.as_ref().filter(|s|s.key==key&&s.view==*view)else{return};
+    let Some(s)=slot.as_ref().filter(|s|s.key==key&&s.view==view)else{return};
     if crate::usage::millis().saturating_sub(s.at)>=120000{return}
     out["stale"]=json!(!s.rows["flow"].is_object()&&!s.rows["colab"].is_object());
     out["fetchedAt"]=json!(s.at);

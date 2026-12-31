@@ -795,7 +795,7 @@
           else toast(run.kind === 'agent' ? '세션에 요약 요청을 전달했습니다' : '실행을 시작했습니다');
           if (!btn.isConnected) return;
           reportRunId = app.type === 'report' && run.kind !== 'agent' ? run.runId : '';
-          activeTab = 'runs';
+          activeTab = app.type === 'url' && aid === 'start' ? 'view' : 'runs';
           viewApps(app.id);
         } catch (e) {
           btn.disabled = false;
@@ -909,7 +909,7 @@
       box.innerHTML = `<iframe credentialless sandbox="allow-scripts allow-forms allow-downloads" referrerpolicy="no-referrer" title="${esc(app.name)}" src="${esc(src)}" style="width:100%;height:74vh;border:1px solid var(--line-strong);border-radius:12px;background:var(--bg);"></iframe>`;
       return;
     }
-    if (app.type === 'url' && (app.viewUrl || app.entryUrl)) {
+    if (app.type === 'url') {
       const src = hubAppFrameUrl(app);
       if (!src) {
         box.innerHTML = '<div class="empty" role="status">앱 주소를 확인하세요. 허브 내부 포트와 디버깅 포트는 사용할 수 없습니다.</div>';
@@ -941,7 +941,7 @@
     const curFile = views.some((v) => v.name === selectedViewFile) ? selectedViewFile : views[0].name;
     selectedViewFile = curFile;
     const viewUrl = hubAuthUrl(`/api/apps/${encodeURIComponent(app.id)}/view/${encodeURIComponent(curFile)}`);
-    const frameUrl = window.isTauriHost?.() ? `${viewUrl}&hub_ext=1` : viewUrl;
+    const frameUrl = window.isTauriHost?.() ? `${viewUrl}${viewUrl.includes('?') ? '&' : '?'}hub_ext=1` : viewUrl;
     box.innerHTML = `
       <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
         <select id="selViewFile" aria-label="결과 파일" class="btn-sm">${views.map((v) => `<option value="${esc(v.name)}" ${v.name === curFile ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
@@ -1553,7 +1553,7 @@
       return;
     }
     if (changingApp && app.status === 'running') {
-      activeTab = 'runs';
+      activeTab = app.type === 'url' || app.latestView ? 'view' : 'runs';
       reportRunId = app.type === 'report' ? app.activeRunId : '';
     }
     showCompletedReport(app);

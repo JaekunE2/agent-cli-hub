@@ -2,8 +2,10 @@ use super::*;
 mod panel;
 mod funnel;
 pub(super) async fn local(State(h):State<Hub>,m:Method,OriginalUri(uri):OriginalUri,x:HeaderMap,b:Bytes)->Response{
-    if !super::local(&h,&x){return respond(Err(NO))}
     let op=uri.path().strip_prefix(BASE).unwrap_or("").trim_start_matches('/').to_owned();
+    let chat=if m==Method::GET{op.is_empty()||op=="files"||op.starts_with("show/")||op.starts_with("f/")}
+        else{matches!(op.as_str(),"add"|"say"|"status")};
+    if !(super::local(&h,&x)||chat&&super::local_chat(&h,&x)){return respond(Err(NO))}
     if op=="android"||op.starts_with("android/"){return android::local(&h,&uri,m,&x,b).await}
     if m==Method::GET&&op.starts_with("f/"){
         return match tokio::task::spawn_blocking(move||files::send(&op[2..],header(&x,"range"))).await.unwrap_or(Err(IO)){

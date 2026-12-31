@@ -10,7 +10,7 @@ pub fn summary(id:&str,book:V,goal:Option<V>,rev:u64)->V{
     let mut rows=vec![];
     for r in book["recent"].as_array().into_iter().flatten().filter(|r|r["requestId"].is_string()){
         let mut row=json!({"history":[]});
-        for key in ["requestId","agent","channel","startedAt","endedAt","status","reason","percent",
+        for key in ["requestId","agent","channel","startedAt","endedAt","steeredAt","status","reason","percent",
                     "message","steps","activityAt","tools","bins","iteration","roundTimes","waits","waitingSince","partialWaits","deliveredAt","toolCountsVersion"]{
             if let Some(v)=r.get(key){row[key]=v.clone()}
         }

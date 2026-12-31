@@ -45,7 +45,7 @@ fn execute(root:&Path)->R<()>{
         return Err((Code::NOT_IMPLEMENTED,
             "선택한 CLI/API 스킬 검사기는 아직 연결되지 않았습니다. '자동' 또는 '로컬 정적 규칙'을 선택하세요."));
     }
-    let effective=if configured=="skillevaluator"||configured=="auto"&&ready{"skillevaluator"}else{"local"};
+    let effective=if configured=="creator"{"creator"}else if configured=="skillevaluator"||configured=="auto"&&ready{"skillevaluator"}else{"local"};
     let fallback_reason=if configured=="auto"&&!ready{s(&probe,"reason")}else{""};
     update(|v|{
         v["runner"]=json!(effective);
@@ -66,7 +66,7 @@ fn execute(root:&Path)->R<()>{
         if !enabled(root,group)?{continue}
         let n=id.file_name().and_then(|s|s.to_str()).filter(|s|valid(s)).ok_or(BAD)?;
         update(|v|v["current"]=json!(n))?;
-        let mut row=one(root,&id,None,false,true,effective).unwrap_or_else(|(_,msg)|json!({"error":msg}));
+        let mut row=one(root,&id,None,false,true,effective,&probe["rules"]).unwrap_or_else(|(_,msg)|json!({"error":msg}));
         if !enabled(root,group)?{continue}
         row["group"]=json!(group);row["name"]=json!(n);
         row["path"]=json!(id.to_string_lossy().replace('\\',"/"));

@@ -9,7 +9,7 @@ pub(crate) mod adapters;
 mod prepare;
 #[cfg(windows)]pub(crate) mod external;
 pub(crate) use prepare::env::variables as child_env;
-pub(crate) use prepare::{wake_agy,terminal_id,remote_args};
+pub(crate) use prepare::{wake_session,terminal_id,remote_args,terminal_kinds};
 mod host;
 pub(crate) mod isolation;
 pub(crate) use prepare::lineage::verify as verify_lineage;

@@ -21,9 +21,15 @@ impl Viewer{
             if (initial||reset)&&diff>limit{
                 if let Some(i)=data.find('\n').filter(|&i|i<512){data.drain(..=i);}
             }
-            if reset&&!initial{data.insert_str(0,"\x1bc")}
+            let mut frame=json!({"type":"data","replay":self.deferred});
+            if !self.preview&&(initial||reset||self.deferred){
+                let sizes=t.buf.sizes(&data);
+                if !sizes.is_empty(){frame["sizes"]=json!(sizes)}
+            }
+            if reset&&!initial{data.insert_str(0,"\x1bc");frame["sizes"]=Value::Null;}
             self.offset=t.buf.end;
-            frames.push(json!({"type":"data","data":data,"replay":self.deferred}));
+            frame["data"]=data.into();
+            frames.push(frame);
         }
         self.deferred=false;
         if let Some(code)=t.exited{

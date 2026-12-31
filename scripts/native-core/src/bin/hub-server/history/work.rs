@@ -9,6 +9,7 @@ mod agy;
 mod checks;
 mod diff;
 mod log;
+mod git;
 pub(super) mod evidence;
 pub(crate) use diff::{local,run};
 const MAX:usize=512*1024;
@@ -17,12 +18,13 @@ fn rows(v:&V)->&[V]{v.as_array().map_or(&[],Vec::as_slice)}
 fn valid(s:&str)->bool{!s.is_empty()&&s.len()<=2048&&!s.chars().any(char::is_control)}
 #[derive(Clone,Default)]
 pub(super) struct Log{
+    pub(in crate::history) changes:git::Changes,
     current:Option<Turn>,
     results:BTreeMap<u64,Arc<Record>>,
 }
 #[derive(Clone,Default)]
 struct Turn{
-    id:String,answer:Option<u64>,finish:String,final_seen:bool,
+    tags:Vec<String>,started:i64,id:String,answer:Option<u64>,finish:String,final_seen:bool,
     calls:VecDeque<(String,Action)>,files:Vec<Entry>,more_files:bool,checks:Vec<V>,
     dirty:bool,more_checks:bool,overflow:bool,plan:V,
 }

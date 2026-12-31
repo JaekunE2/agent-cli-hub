@@ -78,8 +78,16 @@
     & > input { grid-column:1/-1; }
   }
 }
-[data-smart-report] { word-break:keep-all; }
-[data-smart-report] details { padding-block:var(--sp-1); border-top:1px solid var(--line); }
+[data-smart-report] { word-break:keep-all; font-variant-numeric:tabular-nums; }
+[data-smart-report] [data-summary] { display:flex; justify-content:space-between; font-size:17px; }
+[data-smart-report] [data-summary] b { color:var(--accent); }
+[data-smart-report] > p { margin:var(--sp-1) 0 var(--sp-3); }
+[data-smart-report] .smart-step { display:grid; grid-template-columns:max-content 5ch minmax(0,1fr); gap:var(--sp-2); padding-block:var(--sp-2); }
+[data-smart-report] .smart-step time { color:var(--muted); font-size:12px; white-space:nowrap; }
+[data-smart-report] .smart-step b { text-align:right; font-size:13px; }
+[data-smart-report] :is([data-warnings],.smart-failed) { color:var(--danger); }
+[data-smart-report] details details { padding-inline-start:var(--sp-2); box-sizing:border-box; }
+[data-smart-report] details { box-sizing:border-box; max-width:100%; padding-block:var(--sp-1); border-top:1px solid var(--line); }
 [data-smart-report] summary { cursor:pointer; font-weight:600; line-height:2.1; }
 [data-smart-report] [data-health], [data-smart-report] [data-impact] [role=status] { font-size:13px; padding-block:var(--sp-1); }
 [data-smart-report] button[data-diff] { display:block; width:100%; height:auto; padding:var(--sp-2); overflow-wrap:anywhere; border-bottom:1px solid var(--line); border-radius:0; }

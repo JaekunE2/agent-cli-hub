@@ -230,7 +230,8 @@
             <b style="font-size:12.5px">Pickle 양방향 릴레이</b>
             <span class="badge" id="relayStateBadge">확인 중</span>
           </div>
-          <div class="row" style="gap:8px;flex-wrap:wrap;font-size:12px">
+          <small id="relayReadOnly" hidden>릴레이 설정은 허브 PC의 관리 화면에서 변경할 수 있습니다.</small>
+          <div class="row" id="relayControls" style="gap:8px;flex-wrap:wrap;font-size:12px">
             <label>연속 왕복 상한 <input id="relayMaxTurns" type="number" min="1" max="200" value="50" style="width:64px;padding:3px 6px"> 왕복</label>
             <button type="button" id="btnCheckRelay">연결 점검</button>
             <button type="button" id="btnRelayTarget">현재 Dot에 연결</button>
@@ -777,7 +778,7 @@
       });
     }
 
-    async function loadDotsForCurrentAccount() {
+    async function loadDotsForCurrentAccount(force = false) {
       const acc = currentAccount();
       if (!acc || !acc.hasAuth) {
         dots = []; selectedDotId = ''; lastMsgSig = '';
@@ -799,13 +800,16 @@
         return;
       }
       try {
-        const r = await api('/api/dots/list', { method: 'POST', body: { codexHome: acc.codexHome } });
+        const r = await api('/api/dots/list', { method: 'POST', body: { codexHome: acc.codexHome, force } });
         if (currentAccount()?.id !== acc.id) return;
         dots = r.dots || [];
         selectedDotId = dots.find((d) => d.id === selectedDotId)?.id || dots.find(d=>d.id===acc.defaultDotId)?.id || dots.find((d) => d.isPrimary)?.id || dots[0]?.id || '';
         renderDotStrip();
-        if (selectedDotId) await loadMessages(false);
-        else renderMessages([], true);
+        if (selectedDotId) await loadMessages(false, force);
+        else {
+          serverMessages = []; lastMessages = []; lastMsgSig = '';
+          document.getElementById('chatFeed').innerHTML = '<div class="empty">이 계정에서 Dot을 찾지 못했습니다. 계정을 확인한 뒤 대화 갱신을 눌러 주세요.</div>';
+        }
         if (!document.getElementById('insightsPanel').hidden) void loadInsights();
       } catch (err) {
         if (currentAccount()?.id !== acc.id) return;
@@ -1371,7 +1375,7 @@
     }
     document.getElementById('btnCopyDotGuide').onclick = () => useGuide(false);
     document.getElementById('btnSendDotGuide').onclick = () => useGuide(true);
-    async function boot() {
+    async function boot(force = false) {
       try {
         const st = await api('/api/dots/status');
         renderSettings(st);
@@ -1384,7 +1388,7 @@
             renderMessages(cached.messages,true);
           }
         } catch {}
-        await loadDotsForCurrentAccount();
+        await loadDotsForCurrentAccount(force);
       } catch (err) { toast(`초기화 실패: ${err.message}`); }
     }
 
@@ -1481,7 +1485,7 @@
       document.getElementById('btnToggleSettings').setAttribute('aria-expanded', String(!p.hidden));
       if (!p.hidden) setInsightsOpen(false);
     };
-    document.getElementById('btnRefresh').onclick = boot;
+    document.getElementById('btnRefresh').onclick = () => boot(true);
     document.getElementById('btnLogin').onclick = async () => {
       const acc = currentAccount();
       if (!acc) return;
@@ -1549,7 +1553,17 @@
     hubHost.bindAssistantLinks?.(document.getElementById('chatFeed'), '.bubble:not(.md)');
     let dialogLink;
     const appKey = relayBase ? 'relay-session' : getToken();
-    if (appKey) import(relayBase+'/app-ai-relay/'+encodeURIComponent(appKey)+'/team.js')
+    if (hubHost.HUB_NATIVE_WEB_APPS && hubHost.assistantUnread) {
+      const updateDotAlert = (arrived = false) => {
+        const reading = !document.hidden && hubHost.document.hasFocus() && msgInput.getClientRects().length &&
+          (!window.frameElement || window.frameElement.getClientRects().length);
+        if (reading || arrived) hubHost.assistantUnread('dot', !reading);
+      };
+      window.onDotReply = () => updateDotAlert(true);
+      new IntersectionObserver(() => updateDotAlert()).observe(msgInput);
+      window.addEventListener('focus', () => updateDotAlert());
+      document.addEventListener('visibilitychange', () => updateDotAlert());
+    } else if (appKey) import(relayBase+'/app-ai-relay/'+encodeURIComponent(appKey)+'/team.js')
       .then(({link}) => {
         dialogLink = link('Dots', msgInput, () => Number(sessionStorage.getItem('relay.muse') || 1), () => loadMessages(true,true), async () => {
           const acc = currentAccount(), dot = currentDot();
@@ -1662,7 +1676,10 @@
       const evHost = document.getElementById('relayEvents');
       if (!badge) return;
       const revision=recoveryRevision;
-      void relayApi('/api/recovery').then(state=>{
+      const readOnly = hubHost.HUB_NATIVE_WEB_APPS && !getToken();
+      document.getElementById('relayReadOnly').hidden = !readOnly;
+      document.getElementById('relayControls').hidden = !!readOnly;
+      if (!readOnly) void relayApi('/api/recovery').then(state=>{
         if(revision===recoveryRevision)paintRecovery(state);
       }).catch(()=>{});
       try {
@@ -1694,6 +1711,7 @@
           ? s.threads.map((t) => `<div class="step"><span><b>${esc(t.taskId)}</b> · 왕복 ${t.round ?? t.turn ?? 0}/${s.maxTurns} (${esc(stLbl[t.state] || t.state || '활성')})</span><div class="row" style="gap:4px"><button type="button" data-r-toggle="${esc(t.taskId)}">${t.paused ? '재개' : '정지'}</button><button type="button" data-r-reset="${esc(t.taskId)}">초기화</button></div></div>`).join('')
           : '<div class="muted">연동된 Pickle 작업이 아직 없습니다 (hub-pickle 또는 @dots로 시작).</div>';
         thHost.querySelectorAll('[data-r-toggle],[data-r-reset]').forEach(b => {
+          if (readOnly) { b.hidden = true; return; }
           b.onclick = async () => {
             b.disabled = true;
             const id = b.dataset.rToggle || b.dataset.rReset;

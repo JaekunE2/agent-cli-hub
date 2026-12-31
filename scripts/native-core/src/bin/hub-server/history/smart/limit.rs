@@ -32,7 +32,7 @@ pub(super) fn trim(book:&mut V){
         let same=r["channel"]=="terminal"&&r["source"].as_str().is_some_and(|s|!s.is_empty())&&!seen.insert(source(r));
         if !same||r["status"]!="failed"{
             let closed=r["status"]=="done"&&r["percent"]==100||r["status"]=="answered"||r["status"]=="unverified"&&r["reason"]=="report";
-            if closed&&newer.is_some_and(|t|at(r)<=t){group+=1}
+            if closed&&newer.is_some_and(|t|at(r)<t||at(r)==t&&r["steeredAt"]!=t){group+=1}
             newer=Some(value(r,"startedAt"));
         }
         index+=1;
