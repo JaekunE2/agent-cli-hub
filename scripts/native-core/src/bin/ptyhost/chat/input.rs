@@ -36,7 +36,11 @@ fn text(b:&V,screen:&ready::Screen,agent:&str)->String{
     s
 }
 pub(super) fn send(host:&Host,t:&mut Term,b:&V,screen:&ready::Screen)->Reply{
-    if let Some(v)=b["keys"].as_array().filter(|v|!v.is_empty()){return keys::send(t,v)}
+    if let Some(v)=b["keys"].as_array().filter(|v|!v.is_empty()){
+        let Some(raw)=keys::encode(v)else{return fail("INVALID_INPUT","지원하지 않는 터미널 키입니다.")};
+        if !write(t,&raw){return fail("INPUT_FAILED","터미널 키 입력을 전달하지 못했습니다.")}
+        return (200,json!({"ok":true}))
+    }
     let speed=t.agent()=="codex"&&b["submit"]==true&&speed_command(b);
     if speed&&(screen.busy||screen.blocked||!queue::items(t).is_empty()){
         return fail("INPUT_BLOCKED","진행 중인 작업과 대기 요청이 끝난 뒤 속도를 변경하세요.")

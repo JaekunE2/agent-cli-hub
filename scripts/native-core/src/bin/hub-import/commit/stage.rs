@@ -22,7 +22,7 @@ fn write(path:&Path,body:&[u8])->Result<(),Error>{
     f.write_all(body)?;
     Ok(f.sync_all()?)
 }
-pub(super) fn prepare(source:&Path,dir:&Path,items:Pending)->Result<(),Error>{
+pub(super) fn prepare(source:&Path,dir:&Path,items:Pending,local:bool)->Result<(),Error>{
     if plain(dir)?.is_some(){return Err(Error::Used)}
     let tmp=tempfile::Builder::new().prefix(".prepare-").tempdir_in(dir.parent().ok_or(Error::Invalid)?)?;
     let mut files=json!({});
@@ -32,17 +32,18 @@ pub(super) fn prepare(source:&Path,dir:&Path,items:Pending)->Result<(),Error>{
         files[name]=json!(file::digest(&body));
     }
     if files.get("config.json").is_none(){return Err(Error::Invalid)}
-    let bytes=serde_json::to_vec(&json!({"key":key(source)?,"files":files}))?;
+    let bytes=serde_json::to_vec(&json!({"local":local,"key":key(source)?,"files":files}))?;
     write(&tmp.path().join("manifest"),&bytes)?;
     fs::rename(tmp.path(),dir)?;
     let _=tmp.keep();
     Ok(())
 }
-pub(super) fn read(source:&Path,dir:&Path)->Result<Value,Error>{
+pub(super) fn read(source:&Path,dir:&Path,local:bool)->Result<Value,Error>{
     let manifest=dir.join("manifest");
     if !plain(dir)?.is_some_and(|m|m.is_dir())||
        !plain(&manifest)?.is_some_and(|m|m.is_file()&&m.len()<=4096){return Err(Error::Used)}
     let mut data:Value=serde_json::from_slice(&fs::read(manifest)?)?;
+    if data["local"].as_bool().unwrap_or(false)!=local||!local&&data["files"].get("schedules.json").is_some(){return Err(Error::Used)}
     if data["key"]!=key(source)?&&data["key"]!=key(&source.canonicalize()?)?{return Err(Error::Used)}
     let files=data.get_mut("files").ok_or(Error::Used)?.take();
     let entries=files.as_object().ok_or(Error::Used)?;

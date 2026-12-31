@@ -9,7 +9,7 @@ use tauri::{
     AppHandle, Manager, WebviewWindow, Wry,
 };
 
-mod dialog;
+pub(crate) mod dialog;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerStatus {

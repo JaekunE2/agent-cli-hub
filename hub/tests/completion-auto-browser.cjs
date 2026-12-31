@@ -11,9 +11,11 @@ const {chromium}=require('playwright');
     const t={id:'1',agent:'codex',status:'idle',exited:null,startedAt:1,lastInputAt:2,turnEndedAt:3,seenAt:1,manualUnread:true,unreadDone:true};
     await p.route('**/api/overview*',r=>r.fulfill({json:{terms:[t]}}));
     await p.route('**/api/term/seen',async r=>{
-      const {doneAt}=r.request().postDataJSON();
+      const {at,startedAt,doneAt}=r.request().postDataJSON();
+      assert.equal(startedAt,1);
+      assert.equal(doneAt,undefined);
       await gate.promise;
-      await r.fulfill({json:{ok:true,seenAt:doneAt}});
+      await r.fulfill({json:{ok:true,seenAt:at}});
     });
     await p.goto(app.url);
     await p.waitForFunction(()=>booted&&state.unreadTerms.has('1'));
@@ -23,7 +25,7 @@ const {chromium}=require('playwright');
       api=(url,options)=>{
         const promise=request(url,options);
         if (url==='/api/term/seen') {
-          sent.push(options.body.doneAt);
+          sent.push(options.body.at);
           waiting.push(promise);
         }
         return promise;

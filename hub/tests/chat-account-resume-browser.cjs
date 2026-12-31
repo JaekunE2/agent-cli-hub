@@ -15,7 +15,15 @@ const history=require('./chat-account-fixture');
     await p.evaluate(()=>document.querySelector('[data-chat-settings]').click());
     permit.resolve();
     await p.waitForFunction(()=>document.querySelector('[data-chat-acc]')?.value==='chosen');
-    await p.locator('[data-chat-cancel]').click();
+    const panel=p.locator('[data-chat-me]');
+    for(const width of [1280,768,390]){
+     await p.setViewportSize({width,height:844});
+     assert.ok(await panel.evaluate(e=>e.clientWidth===e.scrollWidth &&
+       [...e.querySelectorAll('select')].filter(s=>s.offsetWidth).every(s=>s.offsetWidth>=96 && s.offsetHeight<=44)));
+    }
+    await acc.focus();await p.keyboard.press('Escape');
+    await panel.waitFor({state:'hidden'});
+    assert.equal(await p.getAttribute('[data-chat-settings]','aria-expanded'),'false');
     assert.equal(await acc.inputValue(),'chosen');
     assert.match(await p.textContent('[data-chat-saved]'),/Demo/);
     assert.deepEqual([launches,sends,errors],[[],[],[]]);

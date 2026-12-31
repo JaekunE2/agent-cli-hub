@@ -51,14 +51,18 @@ async fn connect_hub(
         && mode.as_deref() == Some("auto")
         && std::env::args().any(|arg| arg == "--setup")
     {
-        return Err("설치가 끝났습니다. 기존 데이터를 한 번 가져오거나 사용할 허브를 선택하세요.".into());
+        return Err(if hub::side() {
+            "병행 실행 모드입니다. 이 설치본은 로컬 포트 17777을 사용합니다. 기존 허브의 터미널과 모바일 연결은 유지됩니다."
+        } else {
+            "설치가 끝났습니다. 기존 데이터를 한 번 가져오거나 사용할 허브를 선택하세요."
+        }.into());
     }
-    if mode.as_deref() == Some("import") {
+    if matches!(mode.as_deref(), Some("import" | "import-local")) {
         let guard = server.try_lock().map_err(|_| "연결 중입니다.")?;
         if guard.is_some() || linked::active().is_some() {
             return Err("새 설치본에서만 가져올 수 있습니다.".into());
         }
-        linked::transfer::run(window.clone()).await?;
+        linked::transfer::run(window.clone(), mode.as_deref()==Some("import-local")).await?;
         linked::resolve(&window, "local").await?;
         return Ok(());
     }
@@ -98,6 +102,10 @@ fn main() {
     if let Err(error) = elevation::wait_for_launcher() {
         elevation::show_startup_error(&error);
         return;
+    }
+    let mut context = tauri::generate_context!();
+    if hub::side() {
+        context.config_mut().identifier.push_str(".side");
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -156,11 +164,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             connect_hub,
+            linked::supplement::supplement_hub,
             bridge::pick_folder,
             bridge::window_action,
             notifications::notify_terminal,
             notifications::notify_attention
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("Could not run Agent CLI Hub");
 }

@@ -30,6 +30,7 @@ pub fn exercise(app: &tauri::AppHandle, root: PathBuf) -> Result<(),String> {
         wait(&window,"!document.querySelector('#choices').hidden && document.querySelector('#status').textContent.includes('처음')","first run")?;
         click("import")?;
         wait(&window,"document.getElementById('status').textContent.includes('취소')","cancelled folder")?;
+        click("extended")?;
         *app.state::<Picker>().0.lock().unwrap() = Some(root.join("fixture"));
         click("import")?;
         wait(&window,"document.getElementById('import').hidden && !document.getElementById('choices').hidden","completed import")?;

@@ -2149,7 +2149,6 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .mw-grid [data-results] button { display:block; width:100%; }
 .mw-grid small { display:block; color:var(--muted); font-weight:400; }
 .mw-grid [aria-current=page] { color:var(--accent); background:var(--panel2); }
-.mw-grid button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .mw-links { display:flex; flex-wrap:wrap; gap:var(--sp-1); margin-block:var(--sp-3); }
 .mw-grid pre { font:inherit; line-height:1.65; }
 .mw-links strong,.mw-links[hidden] { display:none; }
@@ -2158,8 +2157,8 @@ body.is-side-dragging, body.is-side-dragging * { user-select: none !important; c
 .mw-links input[type=checkbox] { width:auto; }
 .mw-links label,.mw-links small { display:block; margin-block:var(--sp-2); }
 .shared-editor { display:grid; gap:var(--sp-3); grid-template-columns:minmax(0,1fr); }
-.shared-editor :is(input,textarea,select) { width:100%; display:block; margin-top:var(--sp-1); }
-.shared-editor textarea { line-height:1.65; min-height:35vh; resize:vertical; }
+.shared-editor :is(input:not([type=checkbox]),textarea,select) { width:100%; display:block; margin-top:var(--sp-1); }
+.shared-editor textarea { line-height:1.65; min-height:clamp(8rem,25vh,22rem); resize:vertical; }
 .wiki-common { display:flex; justify-content:flex-end; }
 .wiki-common button { color:var(--accent); }
 .shared-ai { margin-block:var(--sp-3); border-block:1px solid var(--line); padding-block:var(--sp-2); }

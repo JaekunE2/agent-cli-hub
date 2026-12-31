@@ -19,7 +19,7 @@ const {chromium}=require('playwright');
    const efforts=[{id:'',label:'Default'},{id:'low',label:'Low'},{id:'high',label:'High'}];
    state.cliOptions={codex:{models,efforts},claude:{models:models.slice(1),efforts:efforts.slice(0,1)}};
    const ctl=createCliModelEffortController({modelPick,modelIn,effortSel,initialKind:'codex',
-      initialModel:'a',initialEffort:'low',useSavedDefaults:false,persistDefaults:false});
+      initialModel:'a',initialEffort:'low',allowCustomModel:true,useSavedDefaults:false,persistDefaults:false});
    const m=modelPick.options[1],e=effortSel.options[1];
    modelPick.value='b';
    modelPick.dispatchEvent(new Event('change'));
@@ -35,8 +35,8 @@ const {chromium}=require('playwright');
    ctl.setCli('codex');
    return {selected,stable,rename,custom,restored:ctl.getValues(),enabled:!effortSel.disabled};
   });
-  assert.deepEqual(result,{selected:{kind:'codex',model:'b',effort:'low'},stable:[true,true,'a','high'],
-    rename:['Renamed',true],custom:['custom-model','',true],restored:{kind:'codex',model:'a',effort:'high'},enabled:true});
+  assert.deepEqual(result,{selected:{kind:'codex',model:'b',effort:'low',serviceTier:''},stable:[true,true,'a','high'],
+    rename:['Renamed',true],custom:['custom-model','',true],restored:{kind:'codex',model:'a',effort:'high',serviceTier:''},enabled:true});
   assert.deepEqual(errors,[]);
   console.log('PASS CLI option reuse, edits, labels, custom model and agent switch');
  }finally{await b.close();await app.close()}

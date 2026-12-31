@@ -10,7 +10,12 @@ use std::{
 use tauri::Url;
 use tokio::{net::TcpStream, time::timeout};
 
+pub fn side() -> bool {
+    std::env::args_os().any(|arg| arg == "--side")
+}
+
 pub fn port() -> Result<u16, String> {
+    if side() { return Ok(17777); }
     env::var("CCD_PORT")
         .unwrap_or_else(|_| "7777".into())
         .parse::<u16>()

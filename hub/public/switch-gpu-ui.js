@@ -176,8 +176,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     if (goBtn) goBtn.disabled = !sel;
     const targetAgent = sel?.dataset.agent || srcAgent;
     const accSaved = (sel?.value && typeof readSavedAccountPref === 'function') ? readSavedAccountPref(sel.value, targetAgent) : null;
-    if (accSaved) swMeCtl?.setCli(targetAgent, accSaved.model, accSaved.effort);
-    else swMeCtl?.setCli(targetAgent);
+    swMeCtl?.setCli(targetAgent, accSaved?.model, accSaved?.effort, accSaved?.serviceTier);
     const mode = $('input[name=swMode]:checked', d)?.value || 'dashboard';
     const whereTxt = mode === 'external' ? '새 Windows 외부 콘솔 창' : '대시보드 터미널';
     const skipRow = $('#swSkipRow', d);

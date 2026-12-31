@@ -1,9 +1,9 @@
 'use strict';
-function openSharedLibrary({stage,draft,learn=false}={}){
+function openSharedLibrary({stage,draft,learn=false,settings=false}={}){
   const call=(action,extra={})=>api('/api/shared-library',{method:'POST',requireOk:true,body:{action,...extra}});
   let snapshot;
   const options={
-    draft,stage,call,learn,cache:new Map(),
+    draft,stage,call,learn,settings,cache:new Map(),
     async read(){
       const prior=snapshot;
       const update=await call('list',{since:prior?.version});
@@ -50,16 +50,17 @@ function wikiWork(mode,shared,reload,from){
     };
     status(items.length?'위 순서로 학습합니다. 같은 이름과 내용으로 학습한 문서는 건너뜁니다.':'');
   };
-  const d=openDrawer({title:mode,width:760,focus:true,beforeClose:()=>!busy,bodyHTML:`
+  const d=openDrawer({title:ingest?'자료 학습 · AI로 문서 정리':lint?'지식 점검 · 출처와 내용 확인':'위키 질문 · 문서에서 답 찾기',width:760,focus:true,beforeClose:()=>!busy,bodyHTML:`
     <div class="shared-editor" data-wiki-work>
-      ${ingest?'<label>자료 이름<input maxlength="74" placeholder="예: 12월 배포 회의"></label><label>자료 파일 가져오기<input type="file" multiple accept=".md,.txt"></label><label hidden>원문 확인<select data-preview-doc></select></label>':''}
-      ${lint?'<p>전체 문서의 출처와 연결 상태를 확인하고, AI가 상충된 주장과 보완할 내용을 찾습니다.</p>':'<label>'+(ingest?'원문':'질문')+'<textarea rows="5" maxlength="'+(ingest?64000:550)+'"></textarea></label>'}
+      ${lint?'':'<p class="ums">'+(ingest?'원문을 보관하고 AI가 관련 문서를 만들거나 갱신합니다. 직접 작성한 본문은 유지됩니다.':'AI가 위키 문서를 근거로 답합니다. 결과를 검토한 뒤 저장할 수 있습니다.')+'</p>'}
+      ${ingest?'<label>자료 이름<input maxlength="74" placeholder="예: 12월 배포 회의"></label><label>파일에서 불러오기 (선택)<input type="file" multiple accept=".md,.txt"></label><label hidden>원문 확인<select data-preview-doc></select></label>':''}
+      ${lint?'<p>전체 문서의 출처와 연결 상태를 확인하고, AI가 상충된 주장과 보완할 내용을 찾습니다.</p>':'<label>'+(ingest?'원문':'질문')+'<textarea rows="5" placeholder="'+(ingest?'여기에 글을 붙여넣거나 위에서 파일을 선택하세요.':'예: 지난 회의에서 정한 배포 기준은 무엇인가요?')+'" maxlength="'+(ingest?64000:550)+'"></textarea></label>'}
       ${!lint&&!ingest?'<label><input type="checkbox" data-whole> 전체 위키 종합 · 질문이 비어 있으면 개요 작성</label>':''}
       ${ingest&&shared.background?'<label><input type="checkbox" data-queue-wiki> 백그라운드 학습 · 창을 닫아도 계속</label>':''}
       <label>사용할 AI<select data-wiki-agent><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">AGY</option></select></label>
-      <small>${ingest?'원문을 보관하고 AI가 관련 지식 문서를 생성하거나 갱신합니다. 직접 쓴 본문은 보존합니다.':'답변을 읽고 필요한 결과만 위키에 저장할 수 있습니다.'} 자료와 관련 문서가 선택한 AI에 전송됩니다. 분량에 따라 여러 번 호출할 수 있습니다.</small>
+      <small>자료와 관련 문서가 선택한 AI에 전송됩니다. 분량에 따라 여러 번 호출할 수 있습니다.</small>
       <p role="status"></p><div data-report></div>
-    </div>`,footerHTML:'<button data-drw-close>닫기</button><button data-stop-wiki hidden>중단</button><button class="primary" data-run-wiki>'+mode+'</button>'});
+    </div>`,footerHTML:'<button data-drw-close>닫기</button><button data-stop-wiki hidden>중단</button><button class="primary" data-run-wiki>'+(ingest?'학습 시작':lint?'점검 시작':'질문 보내기')+'</button>'});
   const q=s=>d.querySelector(s),run=q('[data-run-wiki]'),out=q('[data-report]'),area=q('textarea');
   const status=s=>q('[role=status]').textContent=prefix+s;
   const cancel=q('[data-stop-wiki]');
@@ -78,7 +79,7 @@ function wikiWork(mode,shared,reload,from){
     }
     if(shared.originals&&shared.importFiles){
       const box=document.createElement('div');
-      box.innerHTML='<label hidden><input type="checkbox" data-archive> PDF·이미지 원본도 공용 위키에 보관</label><details><summary>웹 주소에서 가져오기</summary><label>공개 HTTPS 주소<input type="url" placeholder="https://…"></label><button type="button" data-clip>본문 가져오기</button></details>';
+      box.innerHTML='<label hidden><input type="checkbox" data-archive> PDF·이미지 원본도 공용 위키에 보관</label><details><summary tabindex="0">웹 주소에서 가져오기</summary><label>공개 HTTPS 주소<input type="url" placeholder="https://…"></label><button type="button" data-clip>본문 가져오기</button></details>';
       picker.parentElement.after(box);
       const clip=q('[data-clip]');
       clip.onclick=async()=>{
@@ -252,10 +253,20 @@ function wikiWork(mode,shared,reload,from){
   };
 }
 function sharedSettings(host,data,shared,reload){
+  const storageOpen=host.querySelector('.mw-settings details')?.open;
+  const focused=host.contains(document.activeElement)&&document.activeElement.getAttributeNames().find(k=>k.startsWith('data-'));
   host.replaceChildren();
-  const add=(label,fn)=>{
+  const add=(label,fn,hint)=>{
+    const row=document.createElement('div');
+    row.className='mw-choice';
+    host.append(row);
     const b=document.createElement('button');
-    b.className='btn-sm';b.textContent=label;b.onclick=fn;host.append(b);
+    b.className=label==='자료 학습'?'primary':'btn-sm';b.textContent=label;b.onclick=fn;row.append(b);
+    if(hint){
+      b.title=hint;
+      const note=document.createElement('small');
+      note.textContent=hint;row.append(note);
+    }
   };
   const offline=data.custom&&data.available===false;
   if(!data.external&&!offline){
@@ -263,11 +274,15 @@ function sharedSettings(host,data,shared,reload){
       shared.learn=false;
       queueMicrotask(()=>{if(host.isConnected)wikiWork('자료 학습',shared,reload)});
     }
-    for(const mode of ['자료 학습','위키 질문','지식 점검'])add(mode,()=>wikiWork(mode,shared,reload));
+    add('자료 학습',()=>wikiWork('자료 학습',shared,reload),'파일이나 글을 넣으면 AI가 주제별 문서로 정리합니다.');
+    add('새 문서',()=>sharedEditor(shared.call,reload),'직접 작성한 내용을 이 허브의 사용자와 공유합니다.');
+    if(data.pages.length){
+      add('위키 질문',()=>wikiWork('위키 질문',shared,reload),'저장된 문서에서 답과 근거를 찾습니다.');
+      add('지식 점검',()=>wikiWork('지식 점검',shared,reload),'누락된 출처와 서로 다른 주장을 확인합니다.');
+    }
     const pending=data.pages.filter(p=>p.needsLearning&&/^raw\/[^/]{1,74}\.md$/.test(p.id));
     if(pending.length)add('변경 원문 '+pending.length+'개 재학습',()=>wikiWork('자료 학습',shared,reload,
       pending.map(p=>({title:p.id.slice(4,-3),text:p.text}))));
-    add('새 문서',()=>sharedEditor(shared.call,reload));
   }
   if(!data.external&&!offline&&shared.draft?.text)add('현재 내용 공유',()=>sharedEditor(shared.call,reload,null,{category:'raw',...shared.draft}));
   if(data.external){
@@ -281,34 +296,39 @@ function sharedSettings(host,data,shared,reload){
     if(data.custom!==undefined)host.append(location);
     return;
   }
-  const tools=document.createElement('details');
-  tools.innerHTML=`<summary></summary>
+  const tools=document.createElement('section');
+  tools.className='mw-settings';
+  tools.innerHTML=`<h2>문서 저장 위치</h2>
     <p></p>
+    <details><summary tabindex="0">저장소 변경 및 외부 위키 연결</summary>
     <small>Obsidian 없이도 허브에 저장됩니다. 보관함을 연결하면 그 안의 Hub Wiki 폴더로 전환합니다. 기존 문서는 이동하지 않습니다.</small>
     <button data-discover>Obsidian 보관함 찾기</button><div data-vaults role="status"></div>
     <button data-bind>보관함 선택</button><button data-default>허브 기본 저장소로 전환</button>
     <button data-inspect>외부 위키 검사 · 읽기 전용</button>
-    <label><input type="checkbox" data-recall> 관련 문서를 AI에 자동 참조</label>
-    <small>켜면 CLI 세션과 프로젝트 작업에 일치하는 공용 문서의 발췌문이 전달됩니다.</small>
-    <label>자동 위키 학습 (기본 AI) <select data-default-agent><option value="">끔</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">AGY</option></select></label>
-    <label><input type="checkbox" data-default-include-req> 요청 내용도 함께 위키에 포함</label>
-    <small>프로젝트별 별도 설정이 없으면 이 기본 AI로 새 대화의 결정·해결·선호·결과를 공용 위키 대기열에 자동 등록합니다.</small>`;
+    </details>
+    <h2>AI가 문서를 사용하는 방법</h2>
+    <label><input type="checkbox" data-recall> 작업할 때 관련 문서 자동 참조</label>
+    <small>켜면 작업과 관련된 공용 문서의 일부를 CLI와 프로젝트의 AI에 보냅니다.</small>
+    <label>새 대화를 위키에 정리할 AI <select data-default-agent><option value="">끔</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="agy">AGY</option></select></label>
+    <label><input type="checkbox" data-default-include-req> 내가 입력한 요청도 함께 저장</label>
+    <small>프로젝트에 별도 설정이 없으면 새 대화의 결정 사항과 해결 방법 등을 공용 위키에 자동으로 정리합니다.</small>`;
   host.append(tools);
-  tools.querySelector('summary').textContent=data.external?'저장소 전환 · AI 설정':data.custom?location+' · 저장소 변경':'허브에 저장 중 · Obsidian 연결';
+  if(data.external)tools.querySelector('h2').textContent='외부 위키 · 읽기 전용';
   if(data.external===undefined){
     tools.querySelector('[data-discover]').hidden=tools.querySelector('[data-inspect]').hidden=true;
     const note=document.createElement('small');
     note.textContent='보관함 자동 검색과 외부 위키 검사는 허브 서버 업데이트 후 사용할 수 있습니다.';
-    host.append(note);
+    tools.querySelector('details').append(note);
   }
-  tools.open=offline;
-  tools.querySelector('p').textContent=(offline?'연결 끊김 · ':data.custom?'연결됨 · ':'기본 폴더 · ')+data.root;
+  tools.querySelector('details').open=!!offline||!!storageOpen;
+  tools.querySelector('p').textContent=location+' · '+data.root;
   const recall=tools.querySelector('[data-recall]');
   recall.checked=data.recall;
   const defaultAgent=tools.querySelector('[data-default-agent]');
   const defaultReq=tools.querySelector('[data-default-include-req]');
   defaultAgent.value=data.defaultAgent||'';
   defaultReq.checked=!!data.defaultIncludeRequests;
+  if(focused)tools.querySelector('['+focused+']')?.focus({preventScroll:true});
   defaultAgent.disabled=!!data.external;
   defaultReq.disabled=!!data.external||!defaultAgent.value;
   async function saveAutoLearning(){

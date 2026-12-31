@@ -354,6 +354,7 @@ function createCliModelEffortController({
   modelIn,
   effortSel,
   fastChk = null,
+  fastWrap = null,
   hintEl = null,
   project = null,
   initialKind = 'claude',
@@ -384,7 +385,7 @@ function createCliModelEffortController({
 
   const currentModel = () => (modelIn && modelPick?.value === '__custom__' ? modelIn.value.trim() : (modelPick?.value || modelIn?.value || '').trim());
   const currentEffort = () => (effortSel?.value || '');
-  const currentTier = () => (curKind === 'codex' && fastChk?.checked ? 'fast' : '');
+  const currentTier = () => curKind === 'codex' && fastChk && !fastChk.disabled ? tierByCli.get(curKind) || '' : '';
   const findModelMeta = (cfg, id) => {
     const list = cfg?.models || [];
     const target = id || cfg?.defaultModel || '';
@@ -408,11 +409,11 @@ function createCliModelEffortController({
       if (effortSel.disabled !== (eOpts.length <= 1)) effortSel.disabled = eOpts.length <= 1;
     }
     if (fastChk) {
-      const fastRow = fastChk.closest('[data-fast-row]');
+      const fastRow = fastWrap || fastChk.closest('[data-fast-row]');
       const showFast = kind === 'codex' && meta?.supportsFast !== false;
       if (fastRow) fastRow.hidden = !showFast;
       fastChk.disabled = !showFast;
-      if (!showFast) fastChk.checked = false;
+      fastChk.checked = showFast && currentTier() === 'fast';
     }
     if (hintEl) {
       const base = kind === 'codex'
@@ -427,7 +428,8 @@ function createCliModelEffortController({
       const cw = fmtCtxTokens(meta?.contextWindow);
       const mcw = fmtCtxTokens(meta?.maxContextWindow);
       const ctxNote = cw ? ` · 컨텍스트 ${cw}${mcw && mcw !== cw ? ` (최대 ${mcw})` : ''}` : '';
-      hintEl.textContent = base + ctxNote;
+      const launch = document.documentElement.lang === 'en' ? 'These options apply to the new session.' : '새 세션에 적용할 모델과 추론 강도를 선택하세요.';
+      hintEl.textContent = (hintEl.closest('.nt-launch') ? launch : base) + ctxNote;
     }
   };
 
@@ -468,10 +470,7 @@ function createCliModelEffortController({
       }
     }
 
-    if (fastChk && curKind === 'codex') {
-      const wt = wantTier !== undefined ? wantTier : (tierByCli.get(curKind) || '');
-      fastChk.checked = wt === 'fast';
-    }
+    if (fastChk && curKind === 'codex' && wantTier !== undefined) tierByCli.set(curKind, wantTier);
     updateEffortAndHint(curKind, cfg, modelPick?.value === '__custom__' ? modelIn?.value?.trim() || '' : (modelPick?.value || wm), wantEffort);
   };
 
@@ -536,7 +535,10 @@ function createCliModelEffortController({
     });
   }
   if (fastChk) {
-    fastChk.addEventListener('change', () => emit());
+    fastChk.addEventListener('change', () => {
+      tierByCli.set(curKind, fastChk.checked ? 'fast' : 'default');
+      emit();
+    });
   }
 
   paint(curKind, startModel, startEffort, false, startTier);

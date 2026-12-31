@@ -478,6 +478,40 @@
     return d;
   }
 
+  function importPanel(group) {
+    const details=document.createElement('details');
+    details.innerHTML=`<summary>누락 파일 추가 가져오기</summary>
+      <p class="ums">기존 파일은 그대로 둡니다. 신뢰하는 로컬 허브 폴더를 선택하고 추가할 파일 수를 확인하세요.</p>
+      <div class="row" style="flex-wrap:wrap;gap:12px">
+        <label>GPU 서버 <select aria-label="GPU 서버 가져오기"><option value="">제외</option>
+          <option value="gpu">목록만</option><option value="gpu-private">목록 및 비밀번호·키 경로</option></select></label>
+        <label><input type="checkbox" value="vault"> 공용 자원 · 스킬, MCP 서버 및 인증 설정, 지침·규칙</label>
+        <label><input type="checkbox" value="calendar"> 일반 일정</label>
+        <label><input type="checkbox" value="schedules"> 예약 (일시정지)</label>
+        <label><input type="checkbox" value="teams"> Teams 비공개 일정 주소</label>
+        <label><input type="checkbox" value="google"> Colab·Google 인증 파일과 사용량 설정</label>
+      </div>
+      <p class="ums">공용 자원은 이전 설치의 기본 vault에서 가져옵니다. 같은 이름의 스킬과 기존 설정 파일은 유지합니다. 사용자 지정 저장소는 공통 자원 → 경로 설정에서 연결하세요.</p>
+      <p><button type="button" class="btn-sm" data-compare>원본 폴더 선택 및 비교</button></p>
+      <div role="status" style="white-space:pre-line"></div>`;
+    const button=details.querySelector('button'), out=details.querySelector('[role=status]');
+    if (!desktopInvoke) {
+      button.disabled=true;
+      out.textContent='설치된 Hub 데스크톱 앱에서 사용할 수 있습니다.';
+    }
+    button.onclick=async()=>{
+      const categories=Array.from(details.querySelectorAll('select,input:checked'),el=>el.value).filter(Boolean);
+      if(!categories.length){out.textContent='가져올 항목을 선택하세요.';return;}
+      button.disabled=true;
+      out.textContent='원본 폴더 선택 대기 중…';
+      try {
+        out.textContent=await desktopInvoke('supplement_hub',{categories});
+      } catch(e){
+        out.textContent=/not allowed|not found/i.test(String(e))?'업데이트된 런처를 다시 열어 주세요.':String(e);
+      } finally {button.disabled=false;}
+    };
+    group.querySelector('.settings-group-body').append(details);
+  }
   function mountSystem(view) {
     const group = document.createElement('section');
     group.className = 'settings-group';
@@ -497,6 +531,7 @@
       button.onclick = action;
       group.querySelector('.row').append(button);
     }
+    importPanel(group);
     view.querySelector('#settingsHubUpdateGroup').before(group);
   }
   window.HUB_INTEGRITY_UI = { openIntegrityCheck, openBugReport, mountSystem };

@@ -14,6 +14,28 @@ This branch is in development. `start.bat`, `stop.bat`, `launch.vbs`, `tray.ps1`
 
 From the repository root, run `node scripts/native-cutover.cjs --counts` to inspect server retirement, browser and build counts separately. The inventory does not establish feature parity.
 
+### Windows installation and parallel startup
+
+1. Run `dist/Agent-CLI-Hub-Setup.exe`. On a fresh install, select parallel startup on the last page to use loopback ports 17777 and 17779. Reopen with `.\agent-cli-hub.exe --side` from the install folder.
+2. On first launch, select the optional local transfer checkbox, import a trusted Hub folder and choose the installed Hub. Default import covers projects, tasks, group structure, favorites and UI preferences.
+3. Updates preserve data. To install and migrate into a separate empty folder, run the PowerShell example below. Use an absolute path to a trusted hub snapshot. Keep `/D` last. Silent setup leaves Windows registration and shortcuts unchanged.
+
+```powershell
+$p = Start-Process .\dist\Agent-CLI-Hub-Setup.exe -ArgumentList '/S /LOCALFROM="D:\backup\hub" /D=D:\HubRust' -Wait -PassThru -WindowStyle Hidden
+if ($p.ExitCode -ne 0) { throw "Setup or migration failed $($p.ExitCode)" }
+& D:\HubRust\agent-cli-hub.exe --side
+```
+
+Parallel mode keeps remote access and schedule execution disabled. Finish existing terminal work before retiring the original server and PTY. Once 7777 and 7779 are free, shut down the parallel server, launch normally and configure mobile access again. Source changes after import do not sync automatically.
+
+### Verify alongside a running Hub
+
+1. With the debug binaries and Playwright available, run `node scripts/preview-native-side.cjs` at the repository root. The Rust server and PTY use separate loopback ports for the 390px and 1280px browser checks.
+2. Run `node scripts/preview-native-side.cjs --open` for an interactive Chromium preview. Closing the preview browser discards its temporary data. Keep real work in the original Hub, which retains existing Node terminals.
+3. To migrate separately, run `& 'D:\path\hub-import.exe' --local 'D:\backup\hub'` from a fresh Hub data folder before first startup. Use an absolute path to a trusted local snapshot. The debug executable lives in `dist/native-target/debug`.
+
+`--local` adds group notes and wikis, `mobileWeb` and schedule definitions to the default import. Active schedules arrive paused. Run history, queued work, credential files and other server settings stay behind. Review the copied document and schedule content before resuming schedules. Retry interrupted imports with the same source and options.
+
 ### Build storage
 
 Reuse `--target-dir dist/native-target` for native builds. For fast day-to-day checks, run `scripts/build-fast.ps1 -CheckOnly -Target server -Health -Sources`; it reuses `dist/native-target` and `HUB_DESKTOP_TARGET` (or the main repository's `desktop/target`) and cleans up its scoped temp folder on exit.

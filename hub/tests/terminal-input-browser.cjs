@@ -5,14 +5,18 @@ const fixture = require('./browser-fixture');
 
 (async () => {
   let reject = true, disconnect = false;
-  const writes = [], errors = [], receipts=[];
+  const writes = [], errors = [], receipts=[], stream=[];
   const received=new Set();
   const app = await fixture({ list: () => [], hidden: () => new Set() }, async (url, req, res) => {
-    if (!['/api/term/send','/api/term/delivery'].includes(url.pathname))return false;
+    if (!['/api/term/send','/api/term/delivery','/api/term/stream'].includes(url.pathname))return false;
     let text = '';
     req.setEncoding('utf8');
     for await (const part of req) text += part;
     const body=JSON.parse(text);
+    if(url.pathname==='/api/term/stream'){
+      if(body.data)stream.push(body);
+      res.end(JSON.stringify({ok:true}));return true;
+    }
     if(url.pathname==='/api/term/delivery'){
       receipts.push(body.deliveryId);
       res.end(JSON.stringify({ok:received.has(body.deliveryId),queued:true,queueId:'q'}));return true;
@@ -30,7 +34,7 @@ const fixture = require('./browser-fixture');
   });
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({args:['--disable-gpu']});
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     page.on('pageerror', error => errors.push(error.message));
@@ -79,6 +83,16 @@ const fixture = require('./browser-fixture');
     assert.deepEqual(receipts,[writes[4].deliveryId]);
     await page.reload();
     assert.equal(await chat.inputValue(), '다음 초안');
+    await page.evaluate(()=>{
+      state.terms.push({id:'3',kind:'powershell',startedAt:2468,exited:null,cwd:'D:/demo'});
+      select({kind:'term',id:'3'},'screen');
+    });
+    if(!await term.isVisible())await page.click('#tDockToggle');
+    await term.fill('echo hello');
+    await page.click('#tsend');
+    await page.waitForFunction(()=>document.querySelector('#tin')?.value==='');
+    assert.equal(writes.length,5);
+    assert.deepEqual(stream.map(b=>[b.id,b.expectedStartedAt,b.data]),[['3',2468,'echo hello\r']]);
     assert.deepEqual(errors, []);
     console.log('PASS separate drafts, rejected send, Korean IME and next message');
   } finally { await browser?.close(); await app.close(); }

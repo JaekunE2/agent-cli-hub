@@ -81,9 +81,11 @@ fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
 fn port(name:&str,default:u16)->io::Result<u16>{
     env::var(name).map_or(Ok(default),|s|s.parse().map_err(|_|io::ErrorKind::InvalidInput.into()))
 }
+#[path="../../data_lock.rs"] mod data_lock;
 #[tokio::main(worker_threads=2)]
 async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--report-tool")){return Ok(sessions::hooks::report().await?)}
+    let _lock=data_lock::acquire(std::path::Path::new("."))?;
     if std::path::Path::new(".import-pending").try_exists()?{
         return Err("Data import incomplete".into())
     }

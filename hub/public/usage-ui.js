@@ -220,7 +220,7 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
       close();
       return;
     }
-    const controls = [...d.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+    const controls = [...d.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
       .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length
         && getComputedStyle(el).visibility === 'visible');
     const active = document.activeElement;
@@ -238,6 +238,12 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
     downOnBackdrop = false;
   });
   parent.appendChild(d);
+  // A centered dialog must not recenter each time a field expands.
+  requestAnimationFrame(() => {
+    if (!d.isConnected || !d.matches('.drw-compact') || !matchMedia('(min-width:1041px)').matches) return;
+    const panel = $('.drw-panel',d);
+    panel.style.setProperty('--opened-height', panel.offsetHeight + 'px');
+  });
   if (focus) $('[data-drw-close]', d).focus();
   d.close = close;
   return d;

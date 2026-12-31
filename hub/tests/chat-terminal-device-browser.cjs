@@ -67,7 +67,12 @@ const fixture = require('./browser-fixture');
     const tool = async name => {
       await page.locator('[data-chat-tools]').click();
       const menu=page.locator('[role=menuitem]:visible');
-      assert.ok(await menu.count() <= 4);
+      assert.deepEqual((await menu.allTextContents()).map(v=>v.trim()),
+        ['공용 LLM 위키','실행 설정','AI 협업','터미널 조작','더 보기']);
+      assert.ok(await menu.evaluateAll(items=>items.every(item=>{
+        const r=item.getBoundingClientRect();
+        return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+      })));
       assert.equal(await page.locator('[data-chat-toc]').count(),0);
       await page.getByText(name, { exact: true }).click();
     };

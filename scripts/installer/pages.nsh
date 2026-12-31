@@ -1,5 +1,6 @@
 Var Page
 Var RunHub
+Var SideHub
 
 !macro Frame PREFIX
 Function ${PREFIX}.onGUIInit
@@ -61,10 +62,13 @@ Function Finished
   HubUI::Control /NOUNLOAD $0 0 153 420 34 14 4
   ${NSD_CreateCheckbox} 0 0 100% 20u "Agent CLI Hub 실행(&R)"
   Pop $RunHub
-  HubUI::Control /NOUNLOAD $RunHub 0 240 420 32 15 0
+  HubUI::Control /NOUNLOAD $RunHub 0 200 420 32 15 0
   ${NSD_Check} $RunHub
   ${If} $Updating != 1
-    !insertmacro Label 280 48 14 2 "첫 실행 시 데이터 가져오기 또는 Hub 연결을 선택하세요."
+    ${NSD_CreateCheckbox} 0 0 100% 20u "기존 Hub를 유지하고 병행 실행 (17777)(&S)"
+    Pop $SideHub
+    HubUI::Control /NOUNLOAD $SideHub 0 238 420 32 15 0
+    !insertmacro Label 278 44 14 2 "첫 실행에서 데이터 이전을 선택할 수 있습니다."
   ${EndIf}
   nsDialogs::Show
 FunctionEnd
@@ -75,7 +79,12 @@ Function FinishLeave
     ${If} $Updating == 1
       Exec '"$INSTDIR\agent-cli-hub.exe"'
     ${Else}
-      Exec '"$INSTDIR\agent-cli-hub.exe" --setup'
+      ${NSD_GetState} $SideHub $1
+      ${If} $1 == ${BST_CHECKED}
+        Exec '"$INSTDIR\agent-cli-hub.exe" --setup --side'
+      ${Else}
+        Exec '"$INSTDIR\agent-cli-hub.exe" --setup'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd

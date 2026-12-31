@@ -1,19 +1,19 @@
 use crate::{plain,Error};
 use std::{fs,io,path::{Path,PathBuf}};
 mod stage;
-mod file;
+pub(crate) mod file;
 
-const NAMES:[&str;5]=["config.json","projects.json","session-groups.json","favorites.json","ui-prefs.json"];
+const NAMES:[&str;6]=["config.json","projects.json","session-groups.json","favorites.json","ui-prefs.json","schedules.json"];
 type Pending=Vec<(&'static str,Vec<u8>)>;
 
-pub(super) fn run(source:&Path,target:&Path,pending:Option<Pending>)->Result<(),Error>{
+pub(super) fn run(source:&Path,target:&Path,pending:Option<Pending>,local:bool)->Result<(),Error>{
     let _guard=file::lock(target)?;
     crate::unused(target)?;
     let dir=target.join(".import-pending");
     let data=target.join("data");
     if plain(&data)?.is_some_and(|m|!m.is_dir()){return Err(Error::Invalid)}
     let destination=|name:&str|match name{
-        "projects.json"|"ui-prefs.json"=>data.join(name),_=>target.join(name)
+        "projects.json"|"ui-prefs.json"|"schedules.json"=>data.join(name),_=>target.join(name)
     };
     let fresh=pending.is_some();
     if let Some(files)=pending{
@@ -21,9 +21,9 @@ pub(super) fn run(source:&Path,target:&Path,pending:Option<Pending>)->Result<(),
         for name in NAMES{
             if plain(&destination(name))?.is_some(){return Err(Error::Used)}
         }
-        stage::prepare(source,&dir,files)?;
+        stage::prepare(source,&dir,files,local)?;
     }
-    let files=stage::read(source,&dir)?;
+    let files=stage::read(source,&dir,local)?;
     let mut links=vec![];
     for name in NAMES{
         let src=dir.join(name);

@@ -51,8 +51,8 @@ module.exports=async({api,dir,id})=>{
     ins.run(id(8),'erase-8');
     ins.run(id(9),'keep-9');
   }finally{db.close()}
-  // Wait past the 3s catalog cache TTL so newly written Codex files are discovered.
-  await new Promise(r=>setTimeout(r,3200));
+  // Discover the new rollouts explicitly instead of depending on the catalog TTL.
+  await api('recent?fresh=1');
   await save(7,s7,['codex q','codex a']);
   await save(8,s8,['codex q','codex a']);
   const keptIdx=fs.readFileSync(idxFile,'utf8').trim().split(/\r?\n/);

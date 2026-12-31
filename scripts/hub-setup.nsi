@@ -34,10 +34,30 @@ UninstPage instfiles "" un.Progress
 UninstPage custom un.Finished
 !include update.nsh
 !include pages.nsh
+Var MigrationSource
 
 Section "Agent CLI Hub (필수)" SEC_HUB
   SectionIn RO
   Call CheckDirectory
+  StrCpy $MigrationSource ""
+  ${If} ${Silent}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/LOCALFROM=" $MigrationSource
+    ${IfNot} ${Errors}
+      ${If} $Updating == 1
+      ${OrIf} $MigrationSource == ""
+        SetErrorLevel 10
+        Abort
+      ${EndIf}
+      IfFileExists "$MigrationSource\*.*" +3
+      SetErrorLevel 10
+      Abort
+    ${Else}
+      StrCpy $MigrationSource ""
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
   !include "install-files.nsh"
   SetOutPath "$INSTDIR\research-harness"
   SetOverwrite off
@@ -52,6 +72,23 @@ Section "Agent CLI Hub (필수)" SEC_HUB
   IfErrors 0 +2
   Abort
   !include "retire-files.nsh"
+  ${If} $MigrationSource != ""
+    SetOutPath "$INSTDIR\hub"
+    ClearErrors
+    ExecWait '"$INSTDIR\agent-cli-hub.exe" --verify-package' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      SetErrorLevel 11
+      Abort
+    ${EndIf}
+    ExecWait '"$INSTDIR\runtime\hub-import.exe" --local "$MigrationSource\."' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      SetErrorLevel 12
+      Abort
+    ${EndIf}
+    SetOutPath "$INSTDIR"
+  ${EndIf}
   IfSilent done
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "Agent CLI Hub"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${HUB_VERSION}"

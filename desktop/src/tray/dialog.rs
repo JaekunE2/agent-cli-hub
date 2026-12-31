@@ -21,6 +21,13 @@ fn show(window: &WebviewWindow, message: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(handle.0, text.as_ptr(), title.as_ptr(), flags) }
 }
 
+pub fn confirm_import(window: &WebviewWindow, message: &str) -> bool {
+    #[cfg(windows)]
+    { show(window, message, 0x134) == 6 }
+    #[cfg(not(windows))]
+    { let _ = (window,message); false }
+}
+
 pub fn confirm(window: &WebviewWindow) -> bool {
     #[cfg(windows)]
     {

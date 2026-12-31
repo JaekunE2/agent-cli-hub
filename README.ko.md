@@ -14,6 +14,28 @@
 
 저장소 루트에서 `node scripts/native-cutover.cjs --counts`로 서버 전환 목록과 브라우저·빌드 파일 수를 구분해 확인합니다. 이 수치는 기능 동등성 검증 결과가 아닙니다.
 
+### Windows 설치 및 병행 실행
+
+1. `dist/Agent-CLI-Hub-Setup.exe`를 실행합니다. 신규 설치 완료 화면에서 **기존 Hub를 유지하고 병행 실행**을 선택하면 로컬 서버 17777과 PTY 17779를 사용합니다. 다시 열 때는 설치 폴더에서 `.\agent-cli-hub.exe --side`를 실행하세요.
+2. 빈 설치본의 첫 실행에서 추가 이전 체크 상자를 선택하고 **데이터 가져오기**로 신뢰하는 기존 Hub 폴더를 선택한 뒤 **설치본 사용**을 누릅니다. 기본 이전은 프로젝트·작업, 그룹 구성, 즐겨찾기와 화면 설정만 옮깁니다.
+3. 기존 설치를 업데이트하면 기존 데이터가 유지됩니다. 별도 빈 폴더로 설치와 추가 이전을 함께 진행하려면 PowerShell에서 아래 예시를 사용하세요. 원본은 백업한 hub 폴더의 절대 경로로 지정합니다. `/D`는 마지막 인수입니다. 무인 설치는 Windows 앱 등록과 바로가기를 변경하지 않습니다.
+
+```powershell
+$p = Start-Process .\dist\Agent-CLI-Hub-Setup.exe -ArgumentList '/S /LOCALFROM="D:\backup\hub" /D=D:\HubRust' -Wait -PassThru -WindowStyle Hidden
+if ($p.ExitCode -ne 0) { throw "설치 또는 이전 실패 $($p.ExitCode)" }
+& D:\HubRust\agent-cli-hub.exe --side
+```
+
+병행 모드는 로컬 검증용이며 예약 실행과 원격 접속을 활성화하지 않습니다. 기존 터미널 작업을 마친 후 기존 Hub와 PTY가 모두 종료되고 7777·7779가 비어 있을 때 병행 서버를 종료하고 일반 실행하세요. 모바일 접속은 새 설치본에서 다시 설정합니다. 이전 후 원본 변경 사항은 자동으로 동기화되지 않습니다.
+
+### 운영 Hub와 함께 검증하기
+
+1. 개발 빌드와 Playwright가 준비된 저장소 루트에서 `node scripts/preview-native-side.cjs`를 실행합니다. Rust 서버와 PTY가 별도 로컬 포트에서 실행되며 390px와 1280px 화면을 검사합니다.
+2. 직접 보려면 `node scripts/preview-native-side.cjs --open`을 실행합니다. 별도 Chromium 창을 닫으면 임시 데이터가 삭제됩니다. 미리보기에서 실제 작업을 시작하지 마세요. 기존 Node 터미널은 운영 Hub에 그대로 남습니다.
+3. 데이터 이전은 별도 작업입니다. 처음 실행하기 전 새 Hub 데이터 폴더에서 `& 'D:\경로\hub-import.exe' --local 'D:\백업\hub'`처럼 신뢰하는 로컬 백업의 절대 경로를 지정합니다. 개발 빌드의 실행 파일은 `dist/native-target/debug`에 있습니다.
+
+`--local`은 기본 이전 항목에 그룹 메모·위키, `mobileWeb`, 예약 정의를 추가합니다. 활성 예약은 일시정지하며 실행 기록과 대기 작업, 인증 정보 파일, 다른 서버 설정은 가져오지 않습니다. 문서와 예약 본문은 그대로 옮기므로 내용을 확인한 뒤 예약을 재개하세요. 중단되면 같은 옵션과 원본으로 다시 실행하세요.
+
 ### 빌드 공간 관리
 
 Rust 빌드는 `--target-dir dist/native-target`을 재사용합니다. 일상 개발 점검은 `scripts/build-fast.ps1 -CheckOnly -Target server -Health -Sources`처럼 수정 대상만 빠르게 실행할 수 있으며, `desktop`은 `HUB_DESKTOP_TARGET`(또는 메인 저장소 `desktop/target`)을 자동 재사용합니다.

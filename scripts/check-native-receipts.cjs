@@ -30,6 +30,12 @@ require('./native-viewer-fixture.cjs')(async({cwd,api,hub,post})=>{
     assert((await read()).unreadDone);
     assert.equal((await post('term/seen',{...item,doneAt:doneAt-1})).status,409);
     assert(!fs.existsSync(file));
+    const auto={id,sessionId,startedAt,at:doneAt-1};
+    assert.equal((await post('term/seen',{...auto,startedAt:startedAt-1})).status,409);
+    assert.equal((await post('term/seen',{...auto,sessionId:'other-session'})).status,409);
+    assert.equal((await post('term/seen',auto)).status,200);
+    assert.equal((await next('term-seen')).at,auto.at);
+    assert((await read()).unreadDone);
     assert.equal((await post('term/seen',{items:[item]})).status,200);
     assert.equal((await next('term-seen')).items[0].at,doneAt);
     assert(!(await read()).unreadDone);

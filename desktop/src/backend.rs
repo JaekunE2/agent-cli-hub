@@ -90,6 +90,13 @@ pub(super) fn launch(dir: &Path, port: u16, pty: Option<(u16,u32)>, recovery: Op
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr);
+    if crate::hub::side() {
+        command.env("CCD_PTY_PORT","17779").env("CCD_USAGE_URL","disabled");
+        for key in ["CCD_USAGE_RESTART","CCD_NATIVE_RELAY","CCD_TELEGRAM","CCD_AUTOPILOT",
+                    "CCD_RECOVER","CCD_SCHEDULES","CCD_GPU_GRANT","CCD_CALENDAR_WRITE"] {
+            command.env(key,"0");
+        }
+    }
     if let Some(source) = recovery { command.env("CCD_RECOVERY_FROM", source); }
     if let Some((port,pid)) = pty {
         command.env("CCD_PTY_PID",pid.to_string());

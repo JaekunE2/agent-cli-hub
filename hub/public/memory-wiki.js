@@ -2,6 +2,10 @@
 function openMemoryWiki(request,attach,shared){
   const d=openDrawer({title:shared?'공용 LLM 위키':'LLM 위키 · 프로젝트 기억',width:980,focus:true,bodyHTML:`
     <div class="mw-grid">
+      <nav class="mw-tabs" aria-label="공용 위키" hidden>
+        <button type="button" class="ghost" data-wiki-pages>공용 문서</button>
+        <button type="button" class="ghost" data-wiki-switch>저장소 및 AI 설정</button>
+      </nav>
       <div>
         <input type="search" placeholder="제목 · 경로 · 본문 검색" aria-label="위키 검색">
         <select aria-label="문서 점검"></select>
@@ -53,7 +57,7 @@ function openMemoryWiki(request,attach,shared){
       sub.textContent=p.id;b.append(sub);
     }
     results.replaceChildren(fragment);
-    info.textContent=(pages.length?'표시 '+results.childElementCount+' / '+pages.length:shared?'학습할 자료를 추가하면 AI가 주제와 관련 문서를 정리합니다.':'이 프로젝트에 저장한 Markdown 문서가 없습니다.')+notice;
+    info.textContent=(pages.length?'표시 '+results.childElementCount+' / '+pages.length:shared?'아직 공용 문서가 없습니다.':'이 프로젝트에 저장한 Markdown 문서가 없습니다.')+notice;
   }
   function show(p){
     const jump=document.activeElement?.closest('[data-results], [data-doc]');
@@ -168,8 +172,9 @@ function openMemoryWiki(request,attach,shared){
       sharedActions({doc:extraHost,page:p,byId,button,shared,reload:load,close:()=>d.close()});
     }
     doc.scrollTop=0;
-    if(jump)heading.focus();
+    if(jump&&!doc.hidden)heading.focus({preventScroll:true});
   }
+  const scrollPositions=[0,0];
   async function load(selected,returning=false){
     const refresh=q('[data-refresh]');
     if(returning&&((!shared.watch&&returning!=='jobs')||refresh.disabled||
@@ -183,9 +188,11 @@ function openMemoryWiki(request,attach,shared){
       if(returning===true&&(!data.version||data.unchanged)&&previous===data.binding&&data.available&&pages.length===data.pages.length&&
           data.pages.every(p=>byId.get(p.id)?.mtime===p.mtime&&byId.get(p.id)?.text===p.text))return;
       const keep=returning&&previous===data.binding;
+      const reading=!selected&&previous===data.binding&&current?.id;
+      const readingTop=doc.scrollTop;
       const check=filter.value,category=scopeFilter.value;
       pages=data.pages.sort((a,b)=>b.mtime-a.mtime);
-      notice=(data.skipped?(data.limits?' · 일부 제외됨 (최대 2,000개, 파일당 64KiB, 합계 16MiB)':' · 일부 제외됨 (최대 500개, 파일당 64KB, 합계 4MB)'):'')+(data.indexed?'':' · 색인 비교 불가')+
+      notice=(data.skipped?(data.limits?' · 일부 제외됨 (최대 2,000개, 파일당 64KiB, 합계 16MiB)':' · 일부 제외됨 (최대 500개, 파일당 64KB, 합계 4MB)'):'')+(data.indexed||!pages.length?'':' · 색인 비교 불가')+
         (data.indexMissing?' · 색인에만 있는 문서 '+data.indexMissing+'개':'');
       byId=new Map(pages.map(p=>[p.id,p]));
       filter.replaceChildren(new Option('전체 문서 · '+pages.length,''));
@@ -208,7 +215,27 @@ function openMemoryWiki(request,attach,shared){
       if(keep)scope.value=category;
       if(shared){
         const tools=q('[data-shared-tools]');
-        tools.hidden=false;sharedSettings(tools,data,shared,load);
+        tools.hidden=false;
+        const grid=q('.mw-grid'),switcher=q('[data-wiki-switch]');
+        const reader=q('[data-wiki-pages]'),pane=tools.parentElement;
+        const configure=on=>{
+          scrollPositions[Number(!!shared.settings)]=pane.scrollTop;
+          shared.settings=!!(data.local&&on);
+          grid.classList.toggle('mw-config',shared.settings);
+          grid.classList.toggle('mw-empty',!pages.length);
+          switcher.parentElement.hidden=!data.local;
+          reader.setAttribute('aria-pressed',String(!shared.settings));
+          switcher.setAttribute('aria-pressed',String(shared.settings));
+          search.hidden=filter.hidden=shared.settings||!pages.length;
+          scope.hidden=search.hidden||!data.external;
+          doc.hidden=shared.settings||!pages.length;
+          results.hidden=shared.settings;
+          pane.scrollTop=scrollPositions[Number(shared.settings)];
+        };
+        reader.onclick=()=>configure(false);
+        switcher.onclick=()=>configure(true);
+        configure(shared.settings||(!returning&&data.custom&&data.available===false));
+        sharedSettings(tools,data,shared,load);
         if(pages.length&&typeof wikiMap==='function')
           button(tools,'전체 연결 지도',()=>wikiMap(pages,show));
         if(data.missing?.length){
@@ -223,6 +250,8 @@ function openMemoryWiki(request,attach,shared){
         }
       }
       show(byId.get(selected)||byId.get(current?.id)||pages[0]);
+      if(reading&&current?.id===reading)doc.scrollTop=readingTop;
+      if(shared&&selected&&current&&shared.settings)q('[data-wiki-pages]').click();
     }catch(e){info.textContent=e.message}
     finally{q('[data-refresh]').disabled=false}
   }

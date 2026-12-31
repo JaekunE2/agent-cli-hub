@@ -1,5 +1,9 @@
 use std::{env,fs,io,path::{Component,Path},process::ExitCode};
 mod portable;
+mod local;
+mod supplement;
+#[path="../hub-server/user_data.rs"] mod user_data;
+#[path="../../scheduler/store/schema.rs"] mod schema;
 mod commit;
 mod projects;
 mod groups;
@@ -38,7 +42,7 @@ fn check(dir:&Path)->Result<(),Error>{
     Ok(())
 }
 
-fn import(source:&Path,target:&Path)->Result<(),Error>{
+fn import(source:&Path,target:&Path,local:bool)->Result<(),Error>{
     check(source)?;
     check(target)?;
     if source.canonicalize()?==target.canonicalize()?{return Err(Error::Invalid)}
@@ -46,9 +50,9 @@ fn import(source:&Path,target:&Path)->Result<(),Error>{
     let pending=match plain(&target.join(".import-pending"))?{
         Some(m) if m.is_dir()=>None,
         Some(_)=>return Err(Error::Used),
-        None=>Some(portable::collect(source,target)?)
+        None=>Some(portable::collect(source,target,local)?)
     };
-    commit::run(source,target,pending)
+    commit::run(source,target,pending,local)
 }
 
 fn unused(target:&Path)->Result<(),Error>{
@@ -59,9 +63,18 @@ fn unused(target:&Path)->Result<(),Error>{
 }
 
 fn main()->ExitCode{
-    let mut args=env::args_os().skip(1);
+    let mut args=env::args_os().skip(1).peekable();
+    if args.next_if(|s|s=="--supplement").is_some(){
+        let (Some(keys),Some(src),None,Ok(dest))=(args.next(),args.next(),args.next(),env::current_dir()) else{return ExitCode::FAILURE};
+        return match supplement::run(Path::new(&src),&dest,&keys.to_string_lossy()){
+            Ok(())=>ExitCode::SUCCESS,
+            Err(Error::Used)=>ExitCode::from(2),
+            Err(_)=>ExitCode::FAILURE,
+        }
+    }
+    let local=args.next_if(|s|s=="--local").is_some();
     let (Some(src),None,Ok(dest))=(args.next(),args.next(),env::current_dir()) else{return ExitCode::FAILURE};
-    match import(Path::new(&src),&dest){
+    match import(Path::new(&src),&dest,local){
         Ok(())=>ExitCode::SUCCESS,
         Err(Error::Used)=>ExitCode::from(2),
         Err(Error::Empty)=>ExitCode::from(3),

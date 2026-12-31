@@ -21,6 +21,31 @@ function workspaceChanged() {
   return Promise.all([refreshOverview(), refreshRecent()]);
 }
 
+// Ask only when AGY reports several roots and the CLI did not identify a primary.
+async function ensureAgyWorkspace(session) {
+  const dirs = session?.observedDirs;
+  if (!localFolderUI() || session?.agent !== 'agy' || session.ideOnly || session.cwd || !Array.isArray(dirs) || dirs.length < 2) return;
+  const endpoint = folderEndpoint(folderTarget(session).key);
+  const saved = await workspaceRequest(endpoint);
+  if (saved.primaryCwd || !saved.editable) return saved.primaryCwd;
+  const primaryCwd = await new Promise(resolve => {
+    const drawer = openDrawer({
+      title: '이전 대화의 작업 폴더 선택', width: 520, focus: true,
+      bodyHTML: '<p>Antigravity에 여러 폴더가 기록되어 있습니다. 이 대화에 사용할 기본 폴더를 선택하면 다음에도 같은 위치에서 엽니다.</p>' +
+        dirs.map((path,i)=>'<button type="button" data-agy-root="'+i+'" style="white-space:normal;overflow-wrap:anywhere;text-align:left">'+esc(path)+'</button>').join(''),
+      footerHTML: '<button data-drw-close>취소</button>', onClose: () => resolve(null)
+    });
+    drawer.querySelectorAll('[data-agy-root]').forEach(b => b.onclick = () => {
+      resolve(dirs[Number(b.dataset.agyRoot)]);
+      drawer.close();
+    });
+  });
+  if (!primaryCwd) throw new Error('작업 폴더 선택을 취소했습니다.');
+  await workspaceRequest(endpoint, {method:'PUT',body:{revision:saved.revision,primaryCwd,referenceDirs:saved.referenceDirs}});
+  await workspaceChanged();
+  return primaryCwd;
+}
+
 function closeWorkspacePanel() { workspacePanel?.close(); }
 
 document.addEventListener('click', (event) => {

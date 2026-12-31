@@ -3044,7 +3044,8 @@ window.WORKPLAN_STATE = {
       "workLog": [
         "2026-12-30: Track-A — chat-ui.js(atEnd<=8, lastScrollHeight, 비차단 editing(), focusReply 5프레임 안정화) 및 chat-composer.js repIn blur 재개 수정",
         "검증: run-native-checks.cjs --release chat-send PASS(12640ms), check-native-chat.cjs PASS, check-native-history.cjs PASS",
-        "미실행(R3): 실시간 스트림 완료 자동 갱신 UI 및 K10 실제 터미널 IME/quiet-done/busy-steady E2E 미실행"
+        "미실행(R3): 실시간 스트림 완료 자동 갱신 UI 및 K10 실제 터미널 IME/quiet-done/busy-steady E2E 미실행",
+        "2026-12-30 · 7c85f39c · chat-answer-first-browser, chat-answer-resume-browser 통과. 격리된 Rust 서버의 테스트 대화에 새 요청과 답변을 추가하고 390px 화면에서 추가 클릭 없이 새 답변이 요청 다음에 스크롤 영역 안에 표시됨을 확인. native-chat-send 및 native-history 통과. 실제 CLI 장시간 실행은 미검증."
       ],
       "checksDone": {
         "0": false
@@ -3084,8 +3085,8 @@ window.WORKPLAN_STATE = {
       "verifications": [
         "Playwright 1280px/768px/390px 실행설정 바 확인"
       ],
-      "retryCount": 0,
-      "retryNote": "",
+      "retryCount": 1,
+      "retryNote": "2026-12-31 verified_fail → retry → verified_pass. 1280px에서 실행 설정 선택 폭이 16px로 좁아졌다. 중첩된 flex 규칙을 고치고 Playwright로 1280·960·780·768·390px 가로 넘침 0, Esc 닫힘을 확인했다. 테스트 서버에 누락된 addon-unicode11을 연결해 terminal-input-browser.cjs도 통과했다.",
       "workLog": [
         "2026-12-30: Track-F1 — project-plan-form.js·chat-composer.js·projects/options/models/entry.rs 추론 강도 한글 부연 제거(low/medium/high/xhigh), [data-chat-cancel] 제거 및 토글/Esc 통합, wave2-polish.css .chat-me-bar 1줄 정렬·.chat-me-fast·빈 액션바 숨김",
         "검증: check-native-wave2-qa.cjs PASS (effortLabelsClean=true), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
@@ -3133,7 +3134,9 @@ window.WORKPLAN_STATE = {
       "retryNote": "",
       "workLog": [
         "2026-12-30: Track-F1 — chat-navigation.js(채팅 미니맵·openChatMap 제거, 프로젝트 상황과 영향 유지), chat-tools-menu.js(4카테고리 그룹화+1줄 한국어 desc+우측/인라인 .mm-desc-pane), ui.js(enhance 연결), chat-composer.js",
-        "검증: check-native-wave2-qa.cjs PASS (toolsMenuOk headings=4, hasMinimap=false, hasDesc=true), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0"
+        "검증: check-native-wave2-qa.cjs PASS (toolsMenuOk headings=4, hasMinimap=false, hasDesc=true), build-fast -Release -Target native(750.40s) · server(routes.txt, 713.18s) exit 0, hub-server 381/381 · lib 6/6 · ptyhost 33/33 통과, check-native-ui(172자산) · check-native-wave2-qa WAVE2_QA_OK, check-code-health 0 위반(53파일), check-sources exit 0",
+        "2026-12-30 · pre_existing verified_fail · chat-terminal-device-browser.cjs:70에서 메뉴 4개 이하 단언 실패. 실제 5개(더 보기 포함). 진단용 메모리 실행에서 해당 단언만 계측으로 대체하니 후속 터미널 키 전달과 모의 기기 조작 통과. 원본 테스트는 실패 상태로 유지.",
+        "2026-12-30 · verified_pass · chat-terminal-device-browser.cjs에서 5개 메뉴의 이름과 화면 경계를 확인하고 터미널 키 전달·모의 기기 동작 통과. attention-sync-browser의 퇴역 모듈 의존성 제거 후 Rust 서버에서 390/1280px 읽음 동기화 통과. 실제 휴대폰은 미검증."
       ],
       "checksDone": {
         "0": true,
@@ -3861,8 +3864,8 @@ window.WORKPLAN_STATE = {
         "cargo test(model catalog)",
         "Playwright 실행설정 UI 확인"
       ],
-      "retryCount": 0,
-      "retryNote": "",
+      "retryCount": 1,
+      "retryNote": "2026-12-31 verified_fail → retry → verified_pass. 계정 집계만으로 설치된 CLI가 비활성화되고 옵션 갱신 시 serviceTier가 사라졌다. 실행 파일 확인 및 설정 저장을 수정하고 new-session-browser.cjs, cli-option-reuse-browser.cjs와 격리된 Rust 서버에서 Codex default·fast 실행 인자를 확인했다.",
       "workLog": [
         "2026-12-30: Track-E — projects/options(config/models/prefs) 자동 모델 카탈로그, app.js·switch-gpu-ui.js·chat-composer.js Codex Fast(serviceTier / /fast on|off) 토글 추가",
         "검증: check-native-wave1-k10-l3.cjs PASS (/api/projects/cli-options codex=9, claude=8, agy=31), run-native-checks.cjs launch PASS(9871ms), build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0",
@@ -4344,7 +4347,9 @@ window.WORKPLAN_STATE = {
       "workLog": [
         "2026-12-30: Track-A — terminals-ui.js(resyncTerminal(), lastCols/lastRows 가드 및 리사이즈 불일치 복구), components.css(#termwrap padding:0 overflow:hidden)",
         "검증: build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0, ptyhost 32/32 PASS",
-        "미실행(R3): 실제 분할 창 리사이즈/탭 왕복 후 xterm 하단 행 가시성 및 K10 E2E 미실행"
+        "미실행(R3): 실제 분할 창 리사이즈/탭 왕복 후 xterm 하단 행 가시성 및 K10 E2E 미실행",
+        "2026-12-30 · 7c85f39c · Playwright에서 1280×800, 650×550, 390×844, 390×530, 탭 왕복 후 1280×720으로 각 3천 줄 출력. 마지막 행 5/5 표시, 가로 넘침 0. pre_existing verified_fail · 탭 전환 시 /api/term/seen 409 두 건. 재현 시 같은 세션의 doneAt 불일치 확인, 4.6초 내 후속 성공 응답 없음. 실제 모바일 키보드 미검증.",
+        "2026-12-30 · verified_pass · 자동 읽음은 표시된 완료 시각까지만 기록. Rust PTY와 Chromium 390/1280px에서 오래된 읽음 요청 후 새 완료가 미읽음으로 남고 채팅·터미널 전환 시 읽음 응답 200, 가로 넘침·콘솔 오류·pageerror 0. check-native-receipts로 세션 교체·수동·일괄 충돌 검사 확인."
       ],
       "checksDone": {
         "0": false
@@ -4391,7 +4396,8 @@ window.WORKPLAN_STATE = {
       "workLog": [
         "2026-12-30: Track-A — ptyhost/read_lines.rs(하이라이트 우선순위 수정)·approval/detect.rs(? + • 불릿 메뉴 탐지), chat-answer.js(window.HUB_BULLET_PROMPT)·chat-ui.js fallback 추가",
         "검증: ptyhost 32/32 PASS (marks_colored_bullet_only_when_distinct 포함), check-native-wave1-k10-l3.cjs PASS (HUB_BULLET_PROMPT choices=3/selectedIndex=0)",
-        "미실행(R3): 실제 터미널 스크린샷 동일 출력의 채팅창 표시 및 K10 터미널 E2E 미실행"
+        "미실행(R3): 실제 터미널 스크린샷 동일 출력의 채팅창 표시 및 K10 터미널 E2E 미실행",
+        "2026-12-30 · 7c85f39c · 격리된 Rust PTY에 한국어 ? 질문과 글머리표 선택지를 출력한 뒤 390×844 Chromium 채팅 카드와 3개 선택지 표시 확인. 실제 휴대폰 및 원본 스크린샷 대조는 미실행."
       ],
       "checksDone": {
         "0": false

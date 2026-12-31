@@ -52,6 +52,9 @@ pub async fn resolve(window: &tauri::WebviewWindow, mode: &str) -> Result<Option
             Ok(path) => PathBuf::from(path),
             Err(e) if e.kind()==std::io::ErrorKind::NotFound => {
                 let local = backend::directory()?;
+                if mode=="auto" && hub::side() && local.join("config.json").is_file() {
+                    return Ok(None);
+                }
                 if mode=="auto" && crate::integrity::packaged()
                     && backend::token(&local, &hub::base_url()?).is_none() {
                     return Err("처음 사용할 허브를 선택하세요.".into());
@@ -74,3 +77,4 @@ pub async fn resolve(window: &tauri::WebviewWindow, mode: &str) -> Result<Option
 #[cfg(test)]
 mod tests;
 pub mod transfer;
+pub mod supplement;

@@ -3,6 +3,7 @@ use crate::Hub;
 use axum::extract::{State,Path as Id};
 mod open;
 pub(crate) use open::resolve;
+#[cfg(windows)]pub(crate) use open::extend_shell_path;
 mod send;
 pub use open::open;
 pub use send::send;

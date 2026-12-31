@@ -1,6 +1,6 @@
 use std::process::{Command, Stdio};
 
-pub async fn run(window: tauri::WebviewWindow) -> Result<(), String> {
+pub async fn run(window: tauri::WebviewWindow, local: bool) -> Result<(), String> {
     let picked = crate::bridge::pick_folder(window, None).await?
         .ok_or("폴더 선택을 취소했습니다.")?;
     let source = super::folder(&picked)?;
@@ -18,6 +18,7 @@ pub async fn run(window: tauri::WebviewWindow) -> Result<(), String> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        if local { cmd.arg("--local"); }
         cmd.arg(source).current_dir(dir)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()
     }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;

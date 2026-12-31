@@ -44,14 +44,15 @@ function sharedEditor(call,reload,page,draft={}){
   const d=openDrawer({title:page?'공용 문서 편집':'공용 문서 만들기',width:760,focus:true,
     beforeClose:()=>!saving&&(!dirty||confirmHubMessage('작성 중인 공용 문서를 닫을까요?')),
     bodyHTML:`<div class="shared-editor">
+      <small>이 허브의 사용자가 함께 읽고 편집합니다. 개인 정보와 인증 정보는 제외하세요.</small>
       <label>문서 이름<input maxlength="100" placeholder="예: 배포 기준"></label>
-      <label data-category>분류<select>
+      <label data-category>저장할 분류<select>
         <option value="concepts">주제</option><option value="entities">인물 · 도구</option>
         <option value="comparisons">비교</option><option value="queries">질문 · 답변</option>
         <option value="raw">원문 보관 · 저장 후 읽기 전용</option>
       </select></label>
-      <label>Markdown 본문<textarea rows="16" placeholder="원문은 [[문서 이름]]으로 연결하세요."></textarea></label>
-      <small>이 Hub에 접속한 사용자가 함께 읽고 편집합니다. 개인 정보와 인증 정보를 제거하세요.</small>
+      <label>본문<textarea rows="12" placeholder="내용을 작성하세요. Markdown을 사용할 수 있습니다."></textarea></label>
+      <small>다른 위키 문서를 연결하려면 [[문서 이름]]을 입력하세요.</small>
       <select hidden aria-label="이전 버전 불러오기"></select><p role="status"></p></div>`,
     footerHTML:'<button data-drw-close>취소</button><button class="primary" data-publish>공용으로 저장</button>'});
   const q=s=>d.querySelector(s),name=q('input'),text=q('textarea'),versions=q('[aria-label="이전 버전 불러오기"]'),msg=q('[role=status]');

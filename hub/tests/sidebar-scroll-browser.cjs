@@ -1,14 +1,9 @@
 'use strict';
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 (async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-sidebar-scroll-'));
-  const store = require('../projects')(path.join(dir, 'projects.json'));
-  const fixture = await require('./browser-fixture')(store);
-  const browser = await chromium.launch();
+  const fixture = await require('./browser-fixture')({ list: () => [], hidden: () => new Set() });
+  const browser = await chromium.launch({args:['--disable-gpu']});
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const errors = [];
@@ -63,5 +58,5 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     assert.match(activity.tooltip, /마지막 활동/);
     assert.deepEqual(errors, []);
     console.log('Sidebar selection and refresh preserve scroll; pageerror: 0');
-  } finally { await browser.close(); await fixture.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await browser.close(); await fixture.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

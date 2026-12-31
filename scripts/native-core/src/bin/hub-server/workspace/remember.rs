@@ -1,4 +1,15 @@
 use super::*;
+
+// A multi-root AGY conversation needs a saved primary, never an arbitrary first URI.
+pub(crate) fn agy_primary(sid:&str,dirs:&[String])->Option<String>{
+    let state=crate::history::policy::load(store::FILE)?;
+    let saved=&state["sessionFolders"][format!("session:agy:{sid}")]["primary"];
+    let path=saved["path"].as_str()?;
+    let dir=dirs.iter().find(|p|if cfg!(windows){p.eq_ignore_ascii_case(path)}else{*p==path})?;
+    folder::current(saved)?;
+    Some(dir.clone())
+}
+
 pub(crate) fn started(meta:&V,id:&str)->Result<V>{
     let plan=&meta["workspaceFolders"];
     let generation=&meta["spawnedAt"];

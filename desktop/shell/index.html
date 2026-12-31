@@ -10,7 +10,9 @@
     main { width: min(32rem, 88vw); overflow-wrap: anywhere; word-break: keep-all; }
     h1 { font-size: 1.6rem; }
     button { font: inherit; padding: .55rem .9rem; border-radius: .5rem; cursor: pointer; border: 1px solid GrayText; }
-    button:focus-visible { outline: 3px solid Highlight; outline-offset: 3px; }
+    label { display: block; padding-block: .6rem; }
+    [hidden] { display: none; }
+    input:focus-visible, button:focus-visible { outline: 3px solid Highlight; outline-offset: 3px; }
     #import { background: Highlight; color: HighlightText; border-color: Highlight; }
     nav { display: flex; gap: .75rem; flex-wrap: wrap; }
     small { display: block; margin: 1rem 0; }
@@ -21,15 +23,28 @@
     <h1>Agent CLI Hub</h1>
     <p id="status" role="status">허브 연결을 확인하고 있습니다.</p>
     <section id="choices" hidden>
-      <p>처음 한 번만 기존 프로젝트 폴더 또는 그 안의 hub 폴더에서 데이터를 가져옵니다. 이후에는 설치본에만 저장합니다.</p>
+      <p>기존 프로젝트 폴더 또는 그 안의 hub 폴더를 선택하세요. 전체 이전은 빈 설치본에서 한 번만 가능합니다.</p>
+      <label id="extras"><input id="extended" type="checkbox"> 신뢰하는 로컬 백업에서 그룹 노트·위키, 모바일 웹 설정과 예약도 가져오기. 같은 PC의 기존 기본 vault에 연결합니다(스킬·MCP 인증 설정·지침 공유).</label>
       <nav aria-label="허브 연결">
         <button id="import" type="button">데이터 가져오기</button>
         <button id="local" type="button">설치본 사용</button>
         <button id="existing" type="button">기존 허브 연결</button>
         <button id="retry" type="button">다시 시도</button>
       </nav>
+      <details>
+        <summary>누락 파일 추가 가져오기</summary>
+        <p>전체 이전이 필요하면 먼저 진행하세요. 이미 있는 파일은 유지하며, 설치 후에도 설정 → 시스템에서 다시 실행할 수 있습니다.</p>
+        <label><input type="checkbox" value="gpu"> GPU 서버 목록</label>
+        <label><input type="checkbox" value="gpu-private"> GPU 서버 목록과 저장된 비밀번호·키 경로</label>
+        <label><input type="checkbox" value="calendar"> 일반 일정</label>
+        <label><input type="checkbox" value="schedules"> 예약 (일시정지)</label>
+        <label><input type="checkbox" value="teams"> Teams 비공개 일정 주소</label>
+        <label><input type="checkbox" value="google"> Colab·Google 인증 파일과 사용량 설정</label>
+        <button type="button" id="supplement">원본 폴더 선택 및 비교</button>
+        <p id="result" role="status" style="white-space:pre-line"></p>
+      </details>
       <small>기존 허브 연결을 선택하면 실행 중인 서버에 직접 연결하고 폴더 위치를 기억합니다.</small>
-      <small>데이터 가져오기는 빈 설치본에 프로젝트·작업, 그룹 구성, 세션 즐겨찾기와 화면 설정을 복사합니다. 창 배치도 옮기려면 먼저 기존 허브의 설정 백업에서 현재 화면 배치를 저장하세요. 프로젝트는 일시정지되고 미완료 작업은 대기로 바뀝니다. 대화 원문·예약·계정·그룹 노트는 제외됩니다.</small>
+      <small>데이터 가져오기는 빈 설치본에 프로젝트·작업, 그룹 구성, 세션 즐겨찾기와 화면 설정을 복사합니다. 창 배치도 옮기려면 먼저 기존 허브의 설정 백업에서 현재 화면 배치를 저장하세요. 프로젝트는 일시정지되고 미완료 작업은 대기로 바뀝니다. 추가 이전 시 활성 예약은 일시정지됩니다. 대화 원문·계정·실행 기록·대기 중인 예약 실행은 제외됩니다.</small>
     </section>
   </main>
   <script>
@@ -42,10 +57,12 @@
       choices.hidden = true;
       message.textContent = ['existing','import'].includes(mode) ? '기존 허브 폴더를 선택하세요.' : '허브 연결을 확인하고 있습니다.';
       try {
-        await window.__TAURI_INTERNALS__.invoke('connect_hub', { mode });
+        const extended = mode === 'import' && document.getElementById('extended').checked;
+        await window.__TAURI_INTERNALS__.invoke('connect_hub', { mode: extended ? 'import-local' : mode });
         if (mode === 'import') {
           busy = false;
           document.getElementById('import').hidden = true;
+          document.getElementById('extras').hidden = true;
           message.textContent = '가져오기가 끝났습니다. 설치본 사용을 선택하세요. 기존 허브와 같은 포트는 동시에 사용할 수 없습니다.';
           choices.hidden = false;
           document.getElementById('local').focus();
@@ -57,7 +74,19 @@
         choices.querySelector('button:not([hidden])').focus();
       }
     }
-    for (const button of choices.querySelectorAll('button')) {
+    const compare = document.getElementById('supplement');
+    compare.onclick = async () => {
+      if (busy) return;
+      const out = document.getElementById('result');
+      const categories = Array.from(choices.querySelectorAll('details input:checked'), el => el.value);
+      if (!categories.length) { out.textContent = '가져올 항목을 선택하세요.'; return; }
+      if (categories.includes('gpu-private') && categories.includes('gpu')) categories.splice(categories.indexOf('gpu'),1);
+      busy = compare.disabled = true;
+      try { out.textContent = await window.__TAURI_INTERNALS__.invoke('supplement_hub',{categories}); }
+      catch (e) { out.textContent = String(e); }
+      finally { busy = compare.disabled = false; }
+    };
+    for (const button of choices.querySelectorAll('nav button')) {
       button.addEventListener('click', () => connect(button.id === 'retry' ? 'auto' : button.id));
     }
     connect('auto');

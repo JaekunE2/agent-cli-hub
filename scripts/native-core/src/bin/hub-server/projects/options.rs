@@ -52,10 +52,20 @@ pub(crate) async fn catalog(h:HeaderMap)->Reply{handle(h,None,true).await}
 pub(crate) async fn set(h:HeaderMap,Json(b):Json<V>)->Reply{handle(h,Some(b),false).await}
 pub(crate) fn launched(b:&V)->Option<V>{
     if b["rememberPreferences"]==false||!matches!(s(&b["kind"]),"claude"|"agy"|"codex")||
-        (b.get("model").is_none()&&b.get("effort").is_none()&&s(&b["account"]).is_empty()){return None}
-    Some(json!({"agent":b["kind"],"account":s(&b["account"]),"model":s(&b["model"]),"effort":s(&b["effort"])}))
+        (b.get("model").is_none()&&b.get("effort").is_none()&&b.get("serviceTier").is_none()&&s(&b["account"]).is_empty()){return None}
+    Some(json!({"agent":b["kind"],"account":s(&b["account"]),"model":s(&b["model"]),"effort":s(&b["effort"]),"serviceTier":s(&b["serviceTier"])}))
 }
 pub(crate) fn remember(prefs:V){
     if prefs::read(Some(&prefs)).is_err(){eprintln!("Could not save CLI preferences");}
 }
 pub(crate) use models::observed;
+
+#[test]
+fn launch_preserves_codex_tier(){
+    let mut b=json!({"kind":"codex","serviceTier":"fast"});
+    assert_eq!(launched(&b).unwrap()["serviceTier"],"fast");
+    b["serviceTier"]=json!("default");
+    assert_eq!(launched(&b).unwrap()["serviceTier"],"default");
+    b["rememberPreferences"]=false.into();
+    assert!(launched(&b).is_none());
+}

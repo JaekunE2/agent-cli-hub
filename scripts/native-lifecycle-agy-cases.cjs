@@ -31,6 +31,19 @@ module.exports=async({dir,work,h,key,terms,wait,post,one,multi,ide,bad,auto,root
   const resume=(id,status=200)=>post('new',{kind:'agy',account:'__cli__:agy',resume:id,launchId:randomUUID(),cwd:dir,rememberPreferences:false},status);
   for(const id of [ide,multi,bad,auto])await resume(id,409);
   a.equal((await terms()).length,0);
+  const choose=async(primaryCwd,revision)=>{
+    const r=await h.api('sessions/'+encodeURIComponent('session:agy:'+multi)+'/folders',{
+      method:'PUT',headers:{'x-token':key,'content-type':'application/json'},
+      body:JSON.stringify({primaryCwd,referenceDirs:[],revision})
+    });
+    a.equal(r.status,200);
+  };
+  await choose(require('node:path').dirname(dir),0);
+  a.equal((await view(multi)).cwd,'');
+  await resume(multi,409);
+  await choose(work,1);
+  a.equal((await view(multi)).cwd,work);
+  a.deepEqual((await view(multi)).observedDirs,[work,dir]);
   const missing=await post('new',{kind:'codex',resume:randomUUID(),recoverMissingSource:true,
     recoverFollowUp:'never delivered',cwd:dir,launchId:randomUUID(),rememberPreferences:false},409);
   a.equal(missing.code,'MISSING_SOURCE');a.equal(missing.delivery,'not-sent');

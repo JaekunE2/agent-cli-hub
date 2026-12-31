@@ -13,6 +13,7 @@ fn main() {
     }
     let manifest = tauri_build::AppManifest::new().commands(&[
         "connect_hub",
+        "supplement_hub",
         "pick_folder",
         "window_action",
         "notify_terminal",

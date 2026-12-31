@@ -16,6 +16,13 @@ const {once}=require('node:events');
   if(!resume){
     fs.mkdirSync(path.join(source,'data'),{recursive:true});
     for(const file of ['server.js','ptyhost.js'])fs.writeFileSync(path.join(source,file),'');
+    fs.writeFileSync(path.join(source,'session-groups.json'),JSON.stringify({
+      groups:[{id:'install',name:'Install',note:'InstalledWiki'}]
+    }));
+    fs.writeFileSync(path.join(source,'data/schedules.json'),JSON.stringify({
+      schemaVersion:1,seq:1,manualRequests:{},runs:[],schedules:[
+        {id:'timer',state:'active',revision:1,target:{},trigger:{kind:'event'},nextRunAt:null}]
+    }));
     fs.writeFileSync(path.join(source,'data/ui-prefs.json'),JSON.stringify({
       theme:'neural',neuralMode:'particle',neuralFlow:'still',vfx:'subtle',
       desktopLayout:{'ach-side-width':'332','ach-font':'mono','ach.dockOrder.v1':'["chat","term"]'}
@@ -53,6 +60,9 @@ const {once}=require('node:events');
     }
     assert.equal(code,0);
     assert.ok(output.includes('Passed: imported project'));
+    const read=name=>JSON.parse(fs.readFileSync(path.join(hub,name)));
+    assert.equal(read('session-groups.json').groups[0].note,'InstalledWiki');
+    assert.equal(read('data/schedules.json').schedules[0].state,'paused');
     if(run)assert.ok(output.includes('Passed: source unavailable on restart'));
   }
 })().catch(e=>{console.error(e.code||e.name);process.exitCode=1});

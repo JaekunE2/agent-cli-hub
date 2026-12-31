@@ -1,44 +1,42 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-(async()=>{
-  const bus=require('../hub-events').createHubEvents();
-  const seen=new Set();
-  const hub={publishEvent:(type,data)=>{
-    if(type==='attention-seen')data.ids.forEach(id=>seen.add(id));
-    bus.publish(type,data);
-  }};
-  const store=require('../attention-seen')(hub);
-  const list=[
-    {kind:'schedules',id:'a',event:'first',title:'Schedule'},
-    {kind:'recent',id:'b',event:'verification',at:12,title:'Report'},
+require('../../scripts/preview-native-side.cjs')(async(pc,server,key,cwd)=>{
+  const {readFileSync,existsSync}=require('node:fs');
+  const file=cwd+'/data/attention-seen.json';
+  const mobile=await pc.context().browser().newPage({viewport:{width:390,height:844}});
+  const origin=new URL(pc.url()).origin;
+  await mobile.request.get(origin+'/api/auth/cookie',{headers:{'x-token':key}});
+  const alerts=[
+    {kind:'schedules',id:'a',event:'first',title:'Schedule',ackId:'a'.repeat(64)},
+    {kind:'recent',id:'b',event:'verification',at:12,title:'Report',ackId:'b'.repeat(64)},
     {kind:'structured',id:'c',event:'question',title:'Input'}
   ];
-  const term={id:'1',agent:'codex',exited:null,status:'idle',startedAt:1,lastInputAt:2,turnEndedAt:3,unreadDone:true};
-  hub.terms=new Map([['1',term]]);
-  hub.termInfo=t=>t;
-  const route=require('../routes-sessions').createSessionRoutes(hub).handleSessionRoutes;
-  const f=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async(u,req,res)=>{
-    if(u.pathname==='/api/events'){bus.connect(req,res);return true}
-    const send=(_,code,data)=>{res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(data));return true};
-    if(u.pathname==='/api/overview')return send(res,200,{terms:[term],features:{manualUnread:true},attention:list.map(store.identify).filter(item=>!seen.has(item.ackId))});
-    if(['/api/attention/seen','/api/term/seen','/api/term/unread'].includes(u.pathname)){
-      let s='';for await(const c of req)s+=c;
-      const data=JSON.parse(s);
-      return route(u.pathname,u,req,res,async()=>data,send,()=>true);
-    }
-  });
-  const b=await chromium.launch({args:['--disable-gpu']});
-  try {
-    const open=async width=>{
-      const p=await b.newPage({viewport:{width,height:800}});
+  const pty=async(route,body)=>{
+    const r=await fetch('http://127.0.0.1:'+server.id.ptyPort+'/'+route,{
+      method:'POST',headers:{'x-token':key},body:JSON.stringify({id:'1',...body})});
+    assert.equal(r.status,200);
+    return r.json();
+  };
+  const {startedAt}=await pty('spawn',{cmd:process.execPath,cwd,
+    env:{Path:process.env.Path,SystemRoot:process.env.SystemRoot},
+    args:['-e',"process.stdin.once('data',()=>process.exit(0));setTimeout(()=>process.exit(0),30000)"],
+    meta:{agent:'codex'}});
+  const done=startedAt+2;
+  const update=turnEndedAt=>pty('meta',{meta:{status:'idle',lastInputAt:startedAt+1,turnEndedAt}});
+  try{
+    await update(done);
+    await pc.setViewportSize({width:1280,height:800});
+    for(const p of [mobile,pc]){
       p.setDefaultTimeout(6000);
-      p.on('pageerror',err=>console.error(err.message));
-      await p.goto(f.url);
+      await p.route('**/api/overview*',async route=>{
+        const data=await (await server.api('overview')).json();
+        const seen=existsSync(file)?JSON.parse(readFileSync(file)):[];
+        data.attention=alerts.filter(item=>!seen.includes(item.ackId));
+        await route.fulfill({json:data});
+      });
+      await p.goto(origin);
       await p.waitForFunction(()=>booted && state.terms.length);
-      return p;
-    };
-    const mobile=await open(360),pc=await open(1200);
+    }
     await mobile.click('#mobileAttentionJump');
     await pc.evaluate(()=>HUB_OPS.openEventInbox());
     await pc.locator('[data-ib-ack]').first().click();
@@ -52,7 +50,7 @@ const {chromium}=require('playwright');
     await mobile.waitForFunction(()=>booted&&state.attention.length===1);
     assert.equal(await mobile.evaluate(()=>state.attention[0].kind),'structured');
     await mobile.evaluate(()=>termPendingDone.set('1',setTimeout(()=>{},5000)));
-    await pc.evaluate(()=>api('/api/term/seen',{method:'POST',body:{id:'1',at:4}}));
+    await pc.evaluate(at=>api('/api/term/seen',{method:'POST',body:{id:'1',at}}),done);
     await mobile.waitForFunction(()=>!termPendingDone.has('1')&&!state.unreadTerms.has('1'));
     await mobile.evaluate(()=>refreshOverview());
     assert.equal(await mobile.evaluate(()=>state.unreadTerms.has('1')),false);
@@ -60,14 +58,14 @@ const {chromium}=require('playwright');
     await mobile.waitForFunction(()=>state.unreadTerms.has('1')&&state.terms[0].manualUnread);
     await mobile.evaluate(()=>completionReadAction(state.terms[0]).onClick());
     await pc.waitForFunction(()=>!state.unreadTerms.has('1')&&!state.terms[0].manualUnread);
-    term.turnEndedAt=5;
-    const stale=await mobile.evaluate(()=>api('/api/term/unread',{method:'POST',body:{id:'1',startedAt:1,doneAt:3}}));
+    await update(done+2);
+    const stale=await mobile.evaluate(([startedAt,doneAt])=>api('/api/term/unread',{method:'POST',body:{id:'1',startedAt,doneAt}}),[startedAt,done]);
     assert.ok(stale.error);
     await mobile.evaluate(()=>refreshOverview());
     assert.equal(await mobile.evaluate(()=>state.unreadTerms.has('1')),true);
     const muted=await pc.evaluate(()=>{
       state.sessionGroups={groups:[{id:'a',muteCompletion:true}],assignments:{'term:1':'a'}};
-      const t={...state.terms[0],turnEndedAt:100000,seenAt:1};
+      const t={...state.terms[0],turnEndedAt:Date.now()+1,seenAt:1};
       let popups=0;
       const show=toast;
       toast=()=>popups++;
@@ -76,5 +74,8 @@ const {chromium}=require('playwright');
     });
     assert.deepEqual(muted,[0,true]);
     console.log('PASS sync, legacy migration, reload, live question and completion');
-  }finally{await b.close();await f.close()}
-})();
+  }finally{
+    await pty('write',{data:'end\r'});
+    await mobile.close();
+  }
+}).catch(e=>{console.error(e);process.exitCode=1});

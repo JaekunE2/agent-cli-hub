@@ -9,6 +9,7 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
     '/wiki-purify.js': path.join(root, 'node_modules/dompurify/dist/purify.es.mjs'),
     '/xterm.js': require.resolve('@xterm/xterm'),
     '/addon-fit.js': require.resolve('@xterm/addon-fit'),
+    '/addon-unicode11.js': require.resolve('@xterm/addon-unicode11'),
     '/xterm.css': require.resolve('@xterm/xterm/css/xterm.css'),
   };
   const terms = [{ id: '1', title: 'AGY test', agent: 'agy', agy: true, pid: 999999, cwd: 'D:\\demo', exited: null, cols: 80, rows: 24 }, { id: '2', title: 'Codex test', agent: 'codex', cwd: 'D:\\demo', exited: null, cols: 80, rows: 24 }];

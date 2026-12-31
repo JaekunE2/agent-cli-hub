@@ -34,7 +34,9 @@ pub fn relaunch(window: &WebviewWindow) -> Result<bool, String> {
     // A final dot also avoids a trailing backslash escaping the closing quote.
     let mut args = format!("{HANDOFF} {} {port} \"", process::id()).encode_utf16().collect::<Vec<_>>();
     args.extend(dir.join(".").as_os_str().encode_wide());
-    args.extend(['"' as u16, 0]);
+    args.push('"' as u16);
+    if crate::hub::side() { args.extend(" --side".encode_utf16()); }
+    args.push(0);
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC,

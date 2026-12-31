@@ -2,6 +2,7 @@ use super::*;
 use crate::library::files;
 mod executable;
 pub(crate) use executable::resolve;
+#[cfg(windows)]pub(crate) use executable::extend_shell_path;
 
 fn spec(item:V,port:u16)->Result<V,Fail>{
     let pinned=text(&item["session"]["pinnedSessionId"]);

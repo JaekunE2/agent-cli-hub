@@ -447,7 +447,10 @@
       const button = $('[data-w-refresh]', rootEl);
       if (refreshSnaps) button.setAttribute('aria-busy','true');
       try {
-        const r = await api(windowsUrl(), {requireOk:true, signal:AbortSignal.any([read.signal,AbortSignal.timeout(15000)])});
+        const idleSession = sessionId && !termId && !consolePid && !state.terms.some(t =>
+          t.exited === null && !t.hibernation && (t.sessionId === sessionId || t.windowParent?.sessionId === sessionId));
+        const r = idleSession ? {ok:true, windows:[], terminals:[]} :
+          await api(windowsUrl(), {requireOk:true, signal:AbortSignal.any([read.signal,AbortSignal.timeout(15000)])});
         if (!active() || read.signal.aborted) return;
         if (!r || (r.ok === false && !r.terminals?.length)) throw new Error(r?.error || '창 목록을 불러오지 못했습니다.');
         error.hidden = r.ok !== false;
@@ -537,9 +540,12 @@
       }
     }, {signal:life.signal});
 
-    $('[data-w-new]', rootEl).onclick = () => {
+    $('[data-w-new]', rootEl).onclick = async () => {
       const owner = termId || sessionId ? { termId: termId ? String(termId) : '', sessionId } : null;
-      openNewTermDrawer(cwd, owner ? () => refreshWindows(false) : null, null, '', owner);
+      try {
+        const primary = !termId && sessionId && await ensureAgyWorkspace(recentSession(sessionId));
+        if (gen === viewGen && rootEl.isConnected) openNewTermDrawer(primary || cwd, owner ? () => refreshWindows(false) : null, null, '', owner);
+      } catch (error) { toast(error.message, 6000, 'danger'); }
     };
     $('[data-w-refresh]', rootEl).onclick = () => refreshWindows(true);
     $('[data-w-auto]', rootEl).onchange = e => {

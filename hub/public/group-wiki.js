@@ -17,6 +17,7 @@ export function showWiki(group,parent,project=false) {
   window.addEventListener('pagehide',persist);
   const q=s=>$(s,d);
   const layout=q('.wiki-layout'), menu=q('details'), search=q('input'), path=q('.wiki-path');
+  q('.wiki-heading').after(path);
   const title=q('[data-title]'), owner=q('label select'), body=q('textarea'), article=q('article');
   const format=q('[data-format]'), add=q('[data-add]'), use=q('[data-note-use]'), mode=q('[data-note-mode]');
   if(project)use.textContent='메인 요청에 넣기';
@@ -99,7 +100,7 @@ export function showWiki(group,parent,project=false) {
     layout.hidden=mode.hidden=bin.hidden=false;
     q('[data-bin-list]').hidden=versions.hidden=undo.hidden=true;
     versions.replaceChildren();
-    menu.open=!matchMedia('(max-width: 680px)').matches || (firstView && pages.length>1 && !edit);
+    if(firstView)menu.open=!matchMedia('(max-width: 680px)').matches || (pages.length>1 && !edit);
     q('summary').textContent='문서 목록 · '+pages.length;
     const libBtn=q('[data-library]');if(libBtn)libBtn.hidden=edit;
     const meta=q('[data-wiki-meta]');
@@ -112,10 +113,11 @@ export function showWiki(group,parent,project=false) {
     paintStar();
     toc.replaceChildren();
     lineage(page,pages).slice(0,-1).forEach(p=>prefs.folded.delete(p.id));
-    search.value='';
-    tree();
+    if(firstView||edit)search.value='';
+    search.oninput();
     path.innerHTML=lineage(page,pages).slice(0,-1).map(p=>pageLink(p)).join(' / ');
-    q('.wiki-heading h2').textContent=page.title;
+    const heading=q('.wiki-heading h2');
+    heading.title=heading.textContent=page.title;
     q('.wiki-heading').hidden=edit && !home;
     q('[data-history]').hidden=edit || !history.includes(page.id);
     q('[data-fields]').hidden=!edit;
@@ -201,7 +203,8 @@ export function showWiki(group,parent,project=false) {
   }
   function showBin() {
     const list=q('[data-bin-list]');
-    q('.wiki-heading h2').textContent='휴지통';
+    const heading=q('.wiki-heading h2');
+    heading.title=heading.textContent='휴지통';
     path.innerHTML=pageLink(page);
     list.hidden=false;
     toc.replaceChildren();
@@ -263,7 +266,7 @@ export function showWiki(group,parent,project=false) {
       const id=fold.dataset.fold;
       if(!prefs.folded.delete(id))prefs.folded.add(id);
       tree();
-      Array.from(layout.querySelectorAll('[data-fold]')).find(b=>b.dataset.fold===id)?.focus();
+      Array.from(layout.querySelectorAll('[data-fold]')).find(b=>b.dataset.fold===id)?.focus({preventScroll:true});
       return;
     }
     const btn=e.target.closest('[data-page],[data-create],[data-draft]');

@@ -262,7 +262,7 @@ function viewMotionEnabled() {
 window.hubMotion.enterView = function (host, dir = 1, switching = false, slide = null, sessionChange = false) {
   stopViewMotion();
   const level = window.hubVfx?.level();
-  if (!host?.isConnected || !viewMotionEnabled()) return;
+  if (!host?.isConnected || !viewMotionEnabled() || host.closest('.drw-panel,.settings-groups') || host.querySelector('.hub-system-top,.settings-groups')) return;
   if (slide) {
     dir = slide.dir;
     if (host.id === 'view') host = host.querySelector('.sys-body, #termsBody, #appTabContent') || host;
@@ -359,7 +359,7 @@ document.addEventListener('click', event => {
     [data-gr-lt-filter], [data-dc-scope], [data-pvm], [data-lp-vp], [data-screen-device], .hud-control [data-target], .side-status-chip[data-sfilt],
     .ast-chip[aria-pressed], .app-mode [aria-pressed], .review-mode [aria-pressed]`);
   const selected = '.on, [aria-selected=true], [aria-pressed=true], [data-apptab].primary';
-  if (!tab || tab.disabled || tab.matches(selected) || tab.closest('.session-views')) return;
+  if (!tab || tab.disabled || tab.matches(selected) || tab.closest('.session-views,.drw-panel,.settings-groups,.hub-system-top')) return;
   const gen = viewGen;
   const siblings = [...tab.parentElement.children];
   const dir = siblings.indexOf(tab) < siblings.findIndex(b => b.matches(selected)) ? -1 : 1;
@@ -1498,6 +1498,21 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         ${state.features?.agy === false ? '' : agTile('agy', 'agy', 'Antigravity', agyCnt ? `Google CLI · 계정 ${agyCnt}` : 'Google 에이전트 CLI (agy)', '', enabledAgent.agy)}
         ${agTile('cursor', 'cursor', 'Cursor', cursorCnt ? `cursor-agent · 계정 ${cursorCnt}` : 'cursor-agent 터미널', 'Cursor 터미널 에이전트', enabledAgent.cursor)}
       </div>
+    </div>
+    ${showGemini || showLocalLlm ? `<div class="nt-sec">
+      <div class="drw-lbl">터미널 없이 채팅</div>
+      <div class="nt-grid nt-grid-chat">
+        ${showGemini ? agTile('gemini', 'agy', 'Gemini API', 'Google 클라우드 · API 키 사용', '', enabledAgent.gemini) : ''}
+        ${showLocalLlm ? agTile('local', 'local', '로컬 LLM', '선택한 서버로 대화·첨부·도구 결과 전송') : ''}
+      </div>
+    </div>` : ''}
+    ${groupName ? '' : `<div class="nt-sec">
+      <div class="drw-lbl">직접 명령 실행${state.researchEnabled ? ' · 자율 연구' : ''}</div>
+      <div class="nt-grid shells">
+        ${terminalShellChoices.map(([kind, name]) => shTile(kind, name)).join('')}
+        ${state.researchEnabled && !groupName ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
+      </div>
+    </div>`}
       ${showStructured ? `<div id="nStructuredRow" hidden>
         <input type="checkbox" id="nStructured" hidden>
         <sakuga-segmented hub role="group" aria-label="실행 화면" aria-describedby="nStructuredHint">
@@ -1506,13 +1521,6 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         </sakuga-segmented>
         <span class="ums" id="nStructuredHint"></span>
       </div>` : ''}
-    </div>
-    ${showGemini || showLocalLlm ? `<div class="nt-sec">
-      <div class="drw-lbl">터미널 없이 채팅</div>
-      <div class="nt-grid nt-grid-chat">
-        ${showGemini ? agTile('gemini', 'agy', 'Gemini API', 'Google 클라우드 · API 키 사용', '', enabledAgent.gemini) : ''}
-        ${showLocalLlm ? agTile('local', 'local', '로컬 LLM', '선택한 서버로 대화·첨부·도구 결과 전송') : ''}
-      </div>
       ${showLocalLlm ? `<details id="nLocalOptions" hidden>
         <summary><b>로컬 LLM</b> · 변경</summary>
         <label>서버<select data-local-server></select></label>
@@ -1522,14 +1530,6 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         <button type="button" class="btn-sm" data-local-register hidden>서버 등록</button>
         <button type="button" class="ghost btn-sm" data-local-reload>서버 목록 다시 확인</button>
       </details>` : ''}
-    </div>` : ''}
-    ${groupName ? '' : `<div class="nt-sec">
-      <div class="drw-lbl">직접 명령 실행${state.researchEnabled ? ' · 자율 연구' : ''}</div>
-      <div class="nt-grid shells">
-        ${terminalShellChoices.map(([kind, name]) => shTile(kind, name)).join('')}
-        ${state.researchEnabled && !groupName ? agTile('research', 'operator', '연구 디렉터', '무인 자율 연구') : ''}
-      </div>
-    </div>`}
     </div>
     <div id="nTerm" style="display:flex;flex-direction:column;gap:10px">
       <div id="nRemoteRow" style="display:flex;flex-direction:column;gap:5px">
@@ -2191,9 +2191,6 @@ function bindPreferenceGroups(view, focus) {
       preferenceViewState.category = block.id;
       input.value = '';
       input.oninput();
-      sections.closest('.sys-body').scrollTop = 0;
-      const dir = old && old.compareDocumentPosition(tab) & Node.DOCUMENT_POSITION_PRECEDING ? -1 : 1;
-      window.hubMotion.enterView(content, dir, true, tabGlide.current);
     };
   }
   const expanded = preferenceViewState.expanded;
@@ -2223,11 +2220,6 @@ function bindPreferenceGroups(view, focus) {
           body.animate([{opacity:.6,translate:'0 -5px'},{opacity:1,translate:'0 0'}],
             {duration:180,easing:'ease-out',id:'settings-expand'});
         }
-        if (!body.hidden) requestAnimationFrame(() => {
-          if (body.hidden || !body.isConnected) return;
-          const first = ({sgEverything:'.fp-input-row', sgLocalLlm:'.local-hosts li', sgDelegation:'#delModeSeg', sgOperator:'.op-policy-grid', sgCHBook:'#chbPing'})[id];
-          if (first) $(first,body)?.scrollIntoView({block:'nearest'});
-        });
       };
       toggle(expanded.has(id));
     }
@@ -2257,6 +2249,7 @@ function bindPreferenceGroups(view, focus) {
   advanced.ontoggle = () => { if (!input.value.trim()) preferenceViewState.advanced = advanced.open; };
   input.value = preferenceViewState.search;
   input.oninput = () => {
+    content.scrollTop = 0;
     preferenceViewState.search = input.value;
     const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     let count = 0;
@@ -2471,8 +2464,8 @@ function mountProjectMemory(view) {
   if(typeof memoryLocation==='function')memoryLocation(view,undefined,()=>refresh.onclick());
   const browse=$('[data-memory-browse]',view);
   const shared=document.createElement('button');
-  shared.textContent='공용 LLM 위키';shared.dataset.openShared='';
-  shared.onclick=()=>openSharedLibrary();
+  shared.textContent='공용 LLM 위키 · 연결 및 자동 학습 설정';shared.dataset.openShared='';
+  shared.onclick=()=>openSharedLibrary({settings:true});
   browse.closest('sakuga-button').after(shared);
   browse.onclick=()=>openFolderPickerDialog('',cwd=>openProjectMemory(cwd));
   refresh.onclick();
@@ -2739,7 +2732,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         <div class="settings-group-body">
           <p class="muted" data-memory-path style="overflow-wrap:anywhere" role="status"></p>
           <p>공용 LLM 위키는 여러 프로젝트와 세션에서 함께 사용합니다. Obsidian 보관함을 연결하면 Hub Wiki 폴더의 문서만 공유합니다. 프로젝트 기록은 따로 보관하며 자동 저장은 기본 꺼짐입니다.</p>
-          <div class="row" style="flex-wrap:wrap"><sakuga-button hub variant="secondary"><button data-memory-refresh>용량 새로고침</button></sakuga-button><sakuga-button hub><button data-memory-browse>프로젝트 기록 열기</button></sakuga-button></div>
+          <div class="row" style="flex-wrap:wrap"><sakuga-button hub variant="secondary"><button data-memory-refresh>용량 새로고침</button></sakuga-button><sakuga-button hub><button data-memory-browse>프로젝트 선택 · 기록과 자동 저장 설정</button></sakuga-button></div>
           <div data-vault></div>
         </div>
       </section>
@@ -3561,6 +3554,7 @@ const hubVfx = (() => {
   }
 
   function animateControl(target, kind, subtle) {
+    if (target.closest('.settings-groups,.hub-system-top,.drw-panel,dialog')) return;
     let direction;
     const hit = (el, frames, duration, delay = 0) => {
       el.getAnimations().find(a => a.id === 'sakuga-hit')?.cancel();
@@ -4561,7 +4555,7 @@ function wobbleButton(event) {
   const button = event.target.closest?.('button, [role=tab]');
   if (!button || button.matches(':disabled, [aria-disabled=true], [role=switch], .smart-switch') ||
       button.querySelector('svg[data-hub-icon]') || button.id === 'btnMenu' ||
-      button.closest('.chat-comp-host, .chat-reply-in, .tdock-comp, .chat-send-btn, #tsend, #btnSend, #send, #pkSend')) return;
+      button.closest('.settings-groups,.hub-system-top,.drw-panel,dialog,.chat-comp-host, .chat-reply-in, .tdock-comp, .chat-send-btn, #tsend, #btnSend, #send, #pkSend')) return;
   const doc = button.ownerDocument;
   const row = button.matches('.srow-open') && button.closest('.srow');
   const pressed = row || button;
@@ -4601,7 +4595,7 @@ function bindVisualControls(doc) {
     if (isMatrix()) return window.hubAscii?.signal(target.closest('.chat-reply-in') || target);
     if (isNeural()) return window.hubNeuralFx?.signal(target.closest('.chat-reply-in') || target);
     if (document.documentElement.dataset.style !== 'sakuga' || hubVfx.level() === 'off' || window.hubMotion.reduced()) return;
-    if (target.closest('.chat-reply-in')) return;
+    if (target.closest('.chat-reply-in,.settings-groups,.drw-panel,dialog')) return;
     target.animate([{ translate: '0 1px' }, { translate: '0 0' }], { duration: 140, easing: 'ease-out' });
   });
   const lastInput = new WeakMap(), lastErase = new WeakMap();

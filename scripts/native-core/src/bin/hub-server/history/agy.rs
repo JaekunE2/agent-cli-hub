@@ -1,10 +1,9 @@
 use super::{Source,files,parse::Info,V,json};
 use crate::library::files as local;
-use std::{collections::HashMap,sync::{LazyLock,Mutex},time::{Duration,Instant,SystemTime}};
+use std::{collections::HashMap,sync::{LazyLock,Mutex},time::{Duration,Instant}};
 const CACHE_TTL:Duration=Duration::from_secs(10);
 const CACHE_MAX:usize=2048;
 static CLI_CACHE:LazyLock<Mutex<HashMap<String,(Instant,bool)>>>=LazyLock::new(Default::default);
-static ENRICH_CACHE:LazyLock<Mutex<HashMap<String,(Instant,SystemTime,bool,String,Vec<String>)>>>=LazyLock::new(Default::default);
 mod summary;
 pub(in crate::history) use summary::children;
 mod folders;
@@ -56,27 +55,17 @@ pub(crate) fn cli(sid:&str)->Option<()>{
 
 pub(super) fn enrich(src:&Source,info:&mut Info){
     if src.agent!="agy"{return}
-    if let Ok(cache)=ENRICH_CACHE.lock(){
-        if let Some((at,mtime,ide_only,title,dirs))=cache.get(&src.id){
-            if at.elapsed()<CACHE_TTL&&*mtime==src.mtime{
-                info.ide_only=*ide_only;
-                if info.title.is_empty()&&!title.is_empty(){info.title=title.clone()}
-                if dirs.len()==1{info.cwd=dirs[0].clone()}
-                else if !dirs.is_empty(){info.observed_dirs=dirs.clone()}
-                return
-            }
-        }
-    }
     let ide_only=cli(&src.id).is_none();
+    // The summary DB can change without a transcript write. Its own cache tracks the DB and WAL.
+    let (title,dirs)=summary::get(src).map(|r|(r.title,r.dirs)).unwrap_or_default();
     info.ide_only=ide_only;
-    let row=summary::get(src);
-    let (title,dirs)=row.map_or_else(||(String::new(),Vec::new()),|r|(r.title,r.dirs));
-    if info.title.is_empty()&&!title.is_empty(){info.title=title.clone()}
+    if info.title.is_empty(){info.title=title}
     if dirs.len()==1{info.cwd=dirs[0].clone()}
-    else if !dirs.is_empty(){info.observed_dirs=dirs.clone()}
-    if let Ok(mut cache)=ENRICH_CACHE.lock(){
-        if cache.len()>=CACHE_MAX{cache.clear()}
-        cache.insert(src.id.clone(),(Instant::now(),src.mtime,ide_only,title,dirs));
+    else if !dirs.is_empty(){
+        if !ide_only&&!info.auto&&info.cwd.is_empty(){
+            info.cwd=crate::workspace::remember::agy_primary(&src.id,&dirs).unwrap_or_default();
+        }
+        info.observed_dirs=dirs;
     }
 }
 

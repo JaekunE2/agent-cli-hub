@@ -138,6 +138,7 @@ $updateZipShaPath = "$updateZip.sha256"
 [IO.File]::WriteAllText($updateZipShaPath, "$updateZipHash  $updateZipName`n", [Text.UTF8Encoding]::new($false))
 Run-Checked node scripts/release-manifest.cjs $base.FullName --only-update-manifest --update-manifest $updateZip
 Run-Checked node scripts/check-distribution.cjs $base.FullName
+Run-Checked node scripts/check-installer-local.cjs $base.FullName
 function Move-AtomicFile([string]$src, [string]$dst) {
     if ([IO.File]::Exists($dst)) {
         if ((Get-Item -LiteralPath $dst).Attributes -band [IO.FileAttributes]::ReparsePoint) {

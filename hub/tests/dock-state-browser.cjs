@@ -39,8 +39,10 @@ const fixture=require('./browser-fixture');
     assert.equal(await width(),after);
     assert.equal(await input.inputValue(),'한글 초안');
     await page.evaluate(()=>{
+      const session='aaaaaaaa-bbbb-cccc-dddd-000000000001';
       state.consoles=[{id:44,title:'external',pids:[44]}];
-      select({kind:'console',id:'44',session:'aaaaaaaa-bbbb-cccc-dddd-000000000001'},'split');
+      state.live=[{pid:44,sessionId:session,startedAt:1000,agent:'codex'}];
+      select({kind:'console',id:'44',session},'split');
     });
     await page.getByText('previous frame').waitFor();
     closed=true;
