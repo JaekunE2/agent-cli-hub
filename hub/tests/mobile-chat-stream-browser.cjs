@@ -8,13 +8,17 @@ const fixture=require('./chat-session-fixture');
   const browser=await chromium.launch({args:['--disable-gpu']});
   try {
     for(const width of [320,390]){
-      const page=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true});
+      const page=await browser.newPage({viewport:{width,height:830},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+      const errors=[];
+      page.on('pageerror',e=>errors.push(e.name));
+      page.on('console',m=>{if(m.type()==='error')errors.push(m.type())});
+      await page.route('**/*',r=>new URL(r.request().url()).origin===app.url?r.continue():r.abort());
       page.setDefaultTimeout(6000);
       let busy=true, line='Working';
-      await page.route('**/api/term/read?*',r=>r.fulfill({json:{
+      await page.route(app.url+'/api/term/read?*',r=>r.fulfill({json:{
         ok:true,turnActive:busy,status:busy?'busy':'idle',lines:[line],
       }}));
-      await page.goto(app.url+'/?t=fixture&open=t:2&tab=chat');
+      await page.goto(app.url+'/?t=fixture&open=t:2&tab=chat',{waitUntil:'domcontentloaded',timeout:15000});
       const feed=page.locator('.chat-scroll');
       await page.locator('.chat-live-pre').waitFor();
       await page.waitForTimeout(500);
@@ -49,6 +53,7 @@ const fixture=require('./chat-session-fixture');
       if(width===320) assert.deepEqual(end,reading);
       else assert.ok(await feed.evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight<=2));
       data.messages.pop();
+      assert.deepEqual(errors,[]);
       await page.close();
       console.log('PASS mobile streaming',width);
     }

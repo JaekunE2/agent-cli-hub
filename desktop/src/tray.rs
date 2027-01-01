@@ -284,11 +284,12 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let status_item = MenuItem::with_id(app, "status", initial.menu_label(), false, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open", "허브 열기", true, None::<&str>)?;
+    let mini = MenuItem::with_id(app, "mini", "미니 허브 · 메모", true, None::<&str>)?;
     let terminal = MenuItem::with_id(app, "terminal", "새 터미널", true, None::<&str>)?;
     let restart = MenuItem::with_id(app, "restart", "허브 서버 재시작", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "런처만 종료 (세션 유지)", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "전체 종료…", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&status_item, &sep, &open, &terminal, &restart])?;
+    let menu = Menu::with_items(app, &[&status_item, &sep, &open, &mini, &terminal, &restart])?;
     #[cfg(windows)]
     menu.append(&MenuItem::with_id(
         app, "elevate", "관리자 권한으로 다시 열기", !crate::elevation::is_admin(), None::<&str>,
@@ -312,6 +313,17 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => restore(app),
+            "mini" => {
+                let app=app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error)=crate::mini::open(&app,"home"){
+                        restore(&app);
+                        if let Some(w)=app.get_webview_window("main"){
+                            dialog::error(&w,&format!("미니 허브 창을 열 수 없습니다. {error}"));
+                        }
+                    }
+                });
+            },
             "terminal" => new_terminal(app),
             "restart" => change(app, true),
             #[cfg(windows)]

@@ -1,0 +1,40 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+const fixture=require('./converted-media-fixture.cjs');
+fixture(async({browser,origin,key,server})=>{
+  const asset=await server.api('converter-kit?op=jelly');
+  a.equal(asset.status,200);
+  const jelly=(await asset.json()).origin;
+  a.match(jelly,/^http:\/\/127\.0\.0\.1:\d+$/);
+  for(const width of [1280,390]){
+    const p=await browser.newPage({viewport:{width,height:850},serviceWorkers:'block'});
+    p.setDefaultTimeout(16000);
+    const errors=[];
+    p.on('pageerror',err=>errors.push(err.name));
+    p.on('console',m=>{if(m.type()==='error')errors.push(m.text().split('?')[0].slice(0,100))});
+    await p.route('**/*',r=>[origin,jelly].includes(new URL(r.request().url()).origin)?r.continue():r.abort());
+    await p.goto(origin+'/?t='+key,{waitUntil:'domcontentloaded'});
+    await p.waitForFunction(()=>booted);
+    await p.evaluate(()=>select({kind:'convert'}));
+    const view=p.locator('#view');
+    await view.locator('[data-task=jelly]').click();
+    await require('./shelf-check.cjs').categories(p.frameLocator('#view iframe[title="Open Jellykit"]'));
+    const image=await p.screenshot({clip:{x:0,y:0,width:240,height:120}});
+    await p.getByLabel('원본 파일').setInputFiles({name:'example.png',mimeType:'image/png',buffer:image});
+    await view.locator('[data-task=filee]').click();
+    await view.getByLabel('저장 형식',{exact:true}).selectOption('bmp');
+    await view.getByText('변환하기',{exact:true}).click();
+    await view.getByText('변환 완료 · BMP').waitFor();
+    const dl=p.waitForEvent('download');
+    await view.locator('a[download]').click();
+    a.equal(fs.readFileSync(await (await dl).path()).toString('ascii',0,2),'BM');
+    await view.locator('[data-task=jelly]').click();
+    await p.frameLocator('iframe[title="크기 조절"]').locator('main section[data-tool="image/image-resizer"]').filter({hasText:'example.png'}).waitFor();
+    await view.getByText('전체 도구',{exact:true}).click();
+    await require('./shelf-check.cjs')(p,p.frameLocator('#view iframe[title="Open Jellykit"]'));
+    a.ok(await p.evaluate(()=>document.body.scrollWidth<=innerWidth));
+    a.deepEqual(errors,[]);
+    await p.close();
+    console.log('PASS',width,'Filee PNG to BMP, Jellykit categories, filters, recent and favorites');
+  }
+},dir=>require('./phase-office-assets.cjs')(dir,'convert')).catch(e=>{console.error(e);process.exitCode=1});

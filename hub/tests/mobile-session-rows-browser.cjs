@@ -7,17 +7,19 @@ try{
 const p=await browser.newPage({viewport:{width:390,height:820},hasTouch:true,isMobile:true});
 p.setDefaultTimeout(5500);
 await require('./ui-catalog/mock.cjs')(p,app.url,'light');
-await p.evaluate(()=>{
-  select({kind:'terms'},null,true);
-  const at=Date.now()-2*864e5;
-  state.features={...state.features,hibernation:true};
-  state.recentFilter='';
-  state.terms=[1,2,3,4].map(i=>({id:'m'+i,agent:'codex',sessionId:'s'+i,pid:8888+i,
+// Let background refreshes see the same four sessions as the filter under test.
+const at=Date.now()-2*864e5;
+const terms=[1,2,3,4].map(i=>({id:'m'+i,agent:'codex',sessionId:'s'+i,pid:8888+i,
     label:'기능 개선 · 모바일 대화 목록 '+i,
     cwd:'D:/demo',startedAt:at,lastInputAt:at,lastOutputAt:at,exited:i===3?0:null,
     status:i===4?'busy':'idle',hibernation:i===3,subagents:i===4?{running:3}:null,
     branch:i===2?null:{isBranch:true,childCount:1}}));
-  state.sessionGroups={groups:[{id:'a',name:'Agent Cli Hub'}],assignments:{'sid:s1':'a','sid:s2':'a','sid:s3':'a','sid:s4':'a'}};
+const sessionGroups={groups:[{id:'a',name:'Agent Cli Hub'}],assignments:{'sid:s1':'a','sid:s2':'a','sid:s3':'a','sid:s4':'a'}};
+await p.route('**/api/overview*',r=>r.fulfill({json:{terms,sessionGroups,features:{hibernation:true},live:[],consoles:[]}}));
+await p.evaluate(async()=>{
+  await refreshOverview();
+  select({kind:'terms'},null,true);
+  state.recentFilter='';
   renderSide();setSidebarOpen(true);
 });
 await p.waitForTimeout(650);

@@ -34,10 +34,10 @@ const {chromium}=require('playwright');
       await p.goto(app.url+'/?open=t:2&tab=chat');
       if(['stuck','slow'].includes(mode)){
         await p.waitForFunction(()=>attempts.length===2);
-        assert.equal(await p.evaluate(()=>attempts[0].signal.aborted),false);
+        assert.deepEqual(await p.evaluate(()=>attempts.map(p=>p.signal.aborted)),[mobile,false]);
         const win=Number(mode==='stuck');
         await p.evaluate(i=>attempts[i].finish('chosen'),win);
-        await p.locator('#chatMsgsHost .toolgrp').first().waitFor();
+        await p.locator('#chatMsgsHost .turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")').first().waitFor();
         assert.equal(await p.evaluate(i=>attempts[i].signal.aborted,1-win),true);
         await p.evaluate(i=>attempts[i].finish('stale'),1-win);
         assert.deepEqual(await p.evaluate(()=>[state.terms[0].title,rowSnapshots.get('/api/overview')?.rowRevision,historyReads]),

@@ -20,7 +20,9 @@ test('goal estimate is scoped to past completed CLI work and the last observed a
   assert.equal(read().label,'시간 추정 50%');
   assert.equal(read({tools:900}).number,50);
   assert.equal(read({activityAt:start+360000}).number,75);
-  assert.equal(read({activityAt:start+1e9}).number,99);
+  // A time estimate stops at 95. Explicit progress can still supersede it.
+  assert.equal(read({activityAt:start+1e9}).number,95);
+  assert.equal(read({activityAt:start+1e9,percent:99}).number,99);
   assert.equal(read({endedAt:start+1}).number,null);
   for(const status of ['stopped','failed','reconnecting','answered','waiting'])
     assert.equal(read({},status).number,null);

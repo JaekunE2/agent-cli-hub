@@ -214,7 +214,7 @@
     if(failed.length) toast(`저장 완료 · ${namesFor(failed)} 적용 실패 · CLI 상태를 확인하세요.`,6000,'warn');
     else vaultFeedback(text);
   }
-  function openDocument(kind,existing){
+  function openDocument(kind,existing,proposal){
     const skill=kind==='skill';
     const title=(skill?'공통 스킬':'하네스 규칙')+(existing?` 수정 · ${existing.name}`:' 추가');
     const d=document.createElement('dialog');
@@ -222,6 +222,7 @@
     d.setAttribute('aria-label',title);
     const key=JSON.stringify([vaultState.vaultDir,kind,existing?.name]);
     const draft=drafts.get(key);
+    if(proposal&&draft)return toast('보관된 초안을 먼저 저장하거나 정리하세요.',4000,'warn');
     const registered=(vaultState.mcps||[]).map(m=>m.name);
     const needed=existing?.requiredMcps||[];
     const mcps=[...new Set([...needed,...registered,...(draft?.requiredMcps||[])])];
@@ -327,8 +328,9 @@
       form.querySelectorAll('input,textarea').forEach(c=>c.disabled=true);
       busy=save.disabled=true;
       try{
-        const r=await api(skill?'/api/vault/skill':'/api/vault/harness',{method:'POST',requireOk:true,body:{
-          action:skill?'save':'save-rule',...data,createOnly:!existing,enabled:existing?.enabled!==false,sync:vaultState.autoLoad!==false}});
+        const body={action:skill?'save':'save-rule',...data,createOnly:!existing,enabled:existing?.enabled!==false,sync:vaultState.autoLoad!==false};
+        if(skill&&existing&&!await reviewVaultChange('skill',body))return;
+        const r=await api(skill?'/api/vault/skill':'/api/vault/harness',{method:'POST',requireOk:true,body});
         if(!r.state)throw Error('저장하지 못했습니다.');
         drafts.delete(key);
         vaultState=r.state;
@@ -346,7 +348,11 @@
       api('/api/vault/skill?name='+encodeURIComponent(existing.name),{requireOk:true}).then(result=>{
         if(typeof result?.content!=='string')throw Error();
         baseContent=result.content;
-        content.value=draft?.content??baseContent;
+        if(proposal&&proposal.baseContent!==baseContent){
+          busy=false;error.textContent='원본이 변경되어 수정안을 적용할 수 없습니다. 다시 검사하세요.';return;
+        }
+        content.value=proposal?.answer??draft?.content??baseContent;
+        dirty=!!proposal;
         content.disabled=busy=loading=false;
         check();
       }).catch(()=>{busy=false;save.disabled=true;error.textContent='원본을 읽지 못했습니다. 다시 열어주세요.';});
@@ -442,6 +448,7 @@
           data.autoEnable=mode==='auto';
         }
         save.disabled=true;
+        if(existing&&!await reviewVaultChange('mcp',data))return;
         const r=await api('/api/vault/mcp',{method:'POST',requireOk:true,body:data});
         if(!r.state)throw Error('저장하지 못했습니다.');
         vaultState=r.state;
@@ -593,17 +600,37 @@
 
   }
   let savingTargets=false;
+  async function reviewVaultChange(kind,data){
+    const url='/api/vault/'+kind;
+    const view=await api(url,{method:'POST',requireOk:true,body:{...data,preview:true}});
+    if(!view.before||!view.after||!view.updateProof)throw Error('변경 전후 정보를 읽을 수 없습니다.');
+    const describe=row=>{
+      const details=[`버전 ${row.version}`,`출처 ${row.source}`,row.enabled?'사용':'중지',
+        '적용 대상 '+(row.targets.join(', ')||'없음')];
+      if(kind==='skill')details.push('필수 MCP '+(row.requiredMcps.join(', ')||'없음'));
+      else details.push(row.transport,row.isolation,`환경 변수 ${row.env}개`,`헤더 ${row.headers}개`,
+        row.auth?'인증 사용':'별도 인증 없음',row.autoEnable?'자동 활성화':row.lazy?'필요 시 시작':'일반 시작');
+      return details.join(' · ');
+    };
+    const ok=await window.confirmHubAction({title:`${data.name} 변경 확인`,action:'변경 저장',
+      detail:`현재 설정\n${describe(view.before)}\n\n변경 후\n${describe(view.after)}`});
+    if(ok)data.updateProof=view.updateProof;
+    return ok;
+  }
+
   async function saveItemTargets(kind,id,enabled,targets){
     if(savingTargets)return;
     const item=(kind==='skill'?vaultState.skills:kind==='mcp'?vaultState.mcps:vaultState.rules).find(v=>v.name===id);
     if(!item)return;
     const sync=vaultState.autoLoad!==false;
     const conflicts=kind==='skill' && enabled && sync && targets.filter(c=>item.slots?.[c]?.some(s=>['otherLink','conflict'].includes(s)));
-    if(conflicts?.length && !await confirmHubMessage(`${id} · ${namesFor(conflicts)} · 같은 이름의 원본은 백업하고 기존 링크는 교체합니다. 적용할까요?`))return;
+    if(conflicts?.length)return toast(`${id} · ${namesFor(conflicts)} · 같은 이름의 원본이 있습니다. 현재 설정을 유지합니다.`,4000,'danger');
     const action=kind==='skill'?'save':kind==='mcp'?'targets':'save-rule';
     savingTargets=true;
     try{
-      const r=await api('/api/vault/'+(kind==='rule'?'harness':kind),{method:'POST',requireOk:true,body:{action,name:id,enabled,targets,sync}});
+      const body={action,name:id,enabled,targets,sync};
+      if(kind!=='rule'&&!await reviewVaultChange(kind,body))return;
+      const r=await api('/api/vault/'+(kind==='rule'?'harness':kind),{method:'POST',requireOk:true,body});
       if(!r.state)throw Error();
       vaultState=r.state;
       paintVault();
@@ -820,6 +847,60 @@
     }
   }
 
+  function bindSkillRunner(body) {
+    const runnerSel = $('#vCheckRunner', body);
+    if(!runnerSel)return;
+    const form=$('#vCheckForm',body);
+    const target=form.elements.cli,model=form.elements.model;
+    const models=(replace=false)=>{
+      const api=skillCheckEnv?.apis?.find(v=>target.value==='api:'+v.id);
+      $('#vApiModels',form).innerHTML=(api?.models||[]).map(v=>`<option value="${esc(v)}"></option>`).join('');
+      model.required=!!api;
+      if(replace)model.value=api?.models?.[0]||'';
+    };
+    models();
+    target.onchange=()=>{
+      models(true);
+      if(['api','cli'].includes(runnerSel.value))runnerSel.value=target.value.startsWith('api:')?'api':target.value?'cli':'local';
+    };
+    const saveEnvCfg = async (event) => {
+      event.preventDefault();
+      if(!form.reportValidity()){runnerSel.value=skillCheckEnv?.runner||'auto';return}
+      const config=Object.fromEntries(new FormData(form));
+      if(config.cli.startsWith('api:')){config.serverId=config.cli.slice(4);config.cli='local'}
+      for(const k of ['lines','files','description','threshold'])config[k]=Number(config[k]);
+      form.querySelector('button').disabled=true;
+      const runner = runnerSel.value;
+      runnerSel.disabled = true;
+      try {
+        const r = await api('/api/vault/skill-check/config', { method: 'POST', requireOk: true, body: { runner,...config } });
+        if (r?.env) skillCheckEnv = r.env;
+        else skillCheckEnv = { ...(skillCheckEnv || {}), runner };
+        paintVault();
+        vaultFeedback('검사 설정을 저장했습니다.');
+      } catch (err) {
+        toast(err.message || '검사기 설정을 저장하지 못했습니다.', 4000, 'danger');
+        form.querySelector('button').disabled=false;
+        runnerSel.disabled=false;
+        runnerSel.value=skillCheckEnv?.runner||'auto';
+      }
+    };
+    form.onsubmit=saveEnvCfg;
+    runnerSel.onchange = event=>{
+      const mode=runnerSel.value;
+      if(mode==='api'||mode==='cli'){
+        $('#vCheckSettings',body).open=true;
+        const correct=mode==='api'?target.value.startsWith('api:'):!!target.value&&!target.value.startsWith('api:');
+        if(!correct){
+          target.value=mode==='api'?'api:'+skillCheckEnv.apis[0].id:
+            ['codex','claude','agy'].find(id=>skillCheckEnv?.clis?.[id])||'codex';
+          models(true);
+        }
+      }
+      return saveEnvCfg(event);
+    };
+  }
+
   function paintVault() {
     const st = vaultState;
     const body = $('#vaultBody');
@@ -892,7 +973,7 @@
           <div class="v-tgts">${targetPillsHTML('skill',sk)}</div>
           ${switchHTML('skill', sk.name, sk.enabled)}
           ${sk.enabled&&(sk.hasSkillMd||sk.nestedCount>0)?'<button type="button" class="btn-sm" data-v-evaluate>스킬 검사</button>':''}
-          ${sk.enabled&&sk.hasSkillMd&&skillCheckEnv?.cli?'<button type="button" class="btn-sm" data-ai-review>AI 검토</button>':''}
+          ${sk.enabled&&sk.hasSkillMd&&skillCheckEnv?.cli?'<button type="button" class="btn-sm" data-ai-review>AI 검토</button><button type="button" class="btn-sm" data-ai-review="fix">AI 수정안 작성</button><button type="button" class="btn-sm" data-ai-review="auto-fix">자동 수정</button>':''}
           <button type="button" class="btn-sm" data-v-apply="${esc(sk.name)}">CLI에 적용</button>
           <button type="button" class="btn-sm" data-v-edit-skill="${esc(sk.name)}">${UI_ICO.edit} 수정</button>
           <button type="button" class="ghost icon-btn btn-sm" data-v-del="skill" data-v-id="${esc(sk.name)}" aria-label="${esc(`${sk.name} ${'삭제'}`)}" title="공통 자원에서 삭제">${UI_ICO.trash}</button>
@@ -905,10 +986,15 @@
       const env = skillCheckEnv;
       const ready=!!env?.skillevaluatorReady;
       const creator=env?.availableRunners?.includes('creator');
-      const curRunner=env?.runner==='creator'||env?.runner==='local'||(env?.runner==='skillevaluator'&&ready)?env.runner:'auto';
+      const curRunner=['merged','creator','local','cli','api'].includes(env?.runner)||(env?.runner==='skillevaluator'&&ready)?env.runner:'auto';
+      const aiLabel={cli:'CLI 검토 + 로컬',api:'API 검토 + 로컬'}[curRunner];
+      const unavailable=curRunner==='api'&&!env?.apis?.some(v=>v.id===env.serverId)?'등록 API를 다시 선택하세요.':
+        curRunner==='cli'&&!env?.clis?.[env.cli]?'선택한 CLI의 실행 파일을 확인하세요.':'';
       const readyBadge=!env?'<span class="badge">환경 확인 중…</span>':
         !env.ok?'<span class="badge lim">검사 환경 확인 실패</span>':
-        '<span class="badge ok">'+(curRunner==='creator'?(creator?'Claude skill-creator + 로컬':'Claude 준비 필요'):ready&&curRunner!=='local'?'NVIDIA SkillEvaluator':'로컬 정적 규칙')+' 사용</span>';
+        unavailable?`<span class="badge lim">${unavailable}</span>`:
+        aiLabel?`<span class="badge ok">${aiLabel} · 전송 전 확인</span>`:
+        '<span class="badge ok">'+(curRunner==='merged'?'전체 병합 · 최저점':curRunner==='creator'?(creator?'Claude skill-creator + 로컬':'Claude 준비 필요'):ready&&curRunner!=='local'?'NVIDIA SkillEvaluator':'로컬 정적 규칙')+' 사용</span>';
       const rules=env?.rules||{};
       const settings=`<details class="v-row" id="vCheckSettings">
         <summary><b>검사 설정</b> · 정적 규칙 및 AI 검토</summary>
@@ -919,15 +1005,24 @@
               `<label>${label} <input name="${key}" type="number" required min="${min}" max="${max}" value="${Number(rules[key]??value)}" style="width:6em"></label>`).join('')}
           </div>
           <span class="ums">로컬 검사에만 적용합니다. 시크릿·위험 명령·숨은 문자 검사는 항상 유지됩니다.</span>
-          <b>AI 검토 · 개별 실행</b>
+          <span class="ums">전체 병합은 로컬과 skill-creator를 함께 채점하고 NVIDIA 점수와 비교합니다. 낮은 점수를 표시하며 누락된 검사는 별도로 알립니다.</span>
+          <label>낮은 점수 기준 <input name="threshold" type="number" required min="1" max="100" style="width:5em" value="${Number(env?.threshold??80)}">점 미만</label>
+          <b>CLI·API 검토 및 수정안 작성</b>
+          <label>참고 스킬 <select name="guide" style="max-width:100%">
+            <option value="">추가 기준 없음</option>
+            ${skills.filter(x=>x.enabled&&x.hasSkillMd).map(x=>`<option value="${esc(x.name)}" ${env?.guide===x.name?'selected':''}>${esc(x.name)}</option>`).join('')}
+          </select></label>
+          <span class="ums">참고 스킬의 SKILL.md도 전송 미리보기에 포함됩니다. 수정안은 편집기에서 저장해야 적용됩니다.</span>
           <div class="row" style="flex-wrap:wrap;gap:10px">
-            <label>CLI <select name="cli"><option value="">사용 안 함</option>
+            <label>검토 대상 <select name="cli" style="max-width:100%"><option value="">사용 안 함</option>
               ${['codex','claude','agy'].map(k=>`<option value="${k}" ${env?.cli===k?'selected':''}>${esc(CLI_LABELS[k])}${env?.clis?.[k]?'':' · 실행 파일 미확인'}</option>`).join('')}
+              ${(env?.apis||[]).map(v=>`<option value="api:${esc(v.id)}" ${env.cli==='local'&&v.id===env.serverId?'selected':''}>API · ${esc(v.label||v.id)}</option>`).join('')}
             </select></label>
-            <label>모델 <input name="model" maxlength="120" value="${esc(env?.model||'')}" placeholder="CLI 기본 모델" style="max-width:100%"></label>
+            <label>모델 <input name="model" maxlength="120" list="vApiModels" value="${esc(env?.model||'')}" placeholder="CLI 기본 모델" style="max-width:100%"></label>
+            <datalist id="vApiModels"></datalist>
           </div>
           <label>추가 검토 지침<textarea name="instructions" rows="3" maxlength="1500" placeholder="예) 다른 지침과 충돌하는 부분을 찾아주세요." style="display:block;width:100%;box-sizing:border-box">${esc(env?.instructions||'')}</textarea></label>
-          <span class="ums">저장 후 스킬을 열어 AI 검토를 누르세요. 전송 내용을 확인한 뒤 선택한 CLI의 기본 계정으로 요청합니다. 일괄 검사에는 포함되지 않습니다.</span>
+          <span class="ums">일괄 검사는 로컬에서 실행됩니다. 스킬별로 전송 내용을 확인하고 승인하면 선택한 CLI 기본 계정 또는 등록 API로 검토를 요청합니다.</span>
           <div><button type="submit" class="primary btn-sm">검사 설정 저장</button></div>
         </form>
       </details>`;
@@ -935,12 +1030,15 @@
         ${readyBadge}
         <label class="row" style="gap:6px;margin:0"><span class="ums" style="margin:0">검사기</span>
           <select id="vCheckRunner" aria-label="스킬 검사 실행기">
+            <option value="merged"${curRunner==='merged'?' selected':''}>전체 병합 · 최저점</option>
             <option value="auto"${curRunner==='auto'?' selected':''}>자동</option>
             <option value="local"${curRunner==='local'?' selected':''}>로컬 정적 규칙</option>
+            <option value="cli"${curRunner==='cli'?' selected':''}>CLI 검토 + 로컬</option>
+            <option value="api"${curRunner==='api'?' selected':''}${env?.apis?.length?'':' disabled'}>API 검토 + 로컬${env?.apis?.length?'':' · 등록 필요'}</option>
             <option value="creator"${curRunner==='creator'?' selected':''}${creator?'':' disabled'}>Claude skill-creator + 로컬${creator?'':' · 준비 필요'}</option>
             <option value="skillevaluator"${curRunner==='skillevaluator'?' selected':''}${ready?'':' disabled'}>NVIDIA SkillEvaluator${ready?'':' · 준비 필요'}</option>
           </select></label>
-          ${env?.ok&&!ready?`<small class="ums">NVIDIA · ${esc(SKILL_CHECK_REASONS[env.reason]||'준비 필요')} · <code>npm --prefix hub run skill:setup</code></small>`:''}
+          ${env?.ok&&!ready?`<small class="ums">오류 40 예방 · NVIDIA · ${esc(SKILL_CHECK_REASONS[env.reason]||'준비 필요')} · <code>npm --prefix hub run skill:setup</code></small>`:''}
           ${env?.ok&&!creator?'<small class="ums">Claude · 공식 skill-creator 검사 스크립트 버전과 Python·PyYAML을 확인하세요.</small>':''}
       </div>`;
       tabBody = `<div class="v-search">${search}
@@ -955,6 +1053,7 @@
           <label>검사 결과 <select aria-label="검사 결과 필터">
             <option value="all">전체 · 오류 우선</option><option value="errors">오류 또는 미완료</option>
             <option value="warnings">경고 있음</option>
+            <option value="low">낮은 점수 · ${Number(env?.threshold??80)}점 미만</option>
           </select></label>
           <div data-results><p class="ums">활성 스킬 일괄 검사를 실행하면 여기에 결과가 표시됩니다.</p></div>
         </details>
@@ -1151,33 +1250,7 @@
     }
     if ($('#vNewSkill', body)) $('#vNewSkill', body).onclick = () => openSkillModal(null);
     if (vaultTab === 'skills' && !skillCheckEnv) void loadSkillCheckEnv();
-    const runnerSel = $('#vCheckRunner', body);
-    if (runnerSel) {
-      const form=$('#vCheckForm',body);
-      const saveEnvCfg = async (event) => {
-        event.preventDefault();
-        if(!form.reportValidity()){runnerSel.value=skillCheckEnv.runner;return}
-        const config=Object.fromEntries(new FormData(form));
-        for(const k of ['lines','files','description'])config[k]=Number(config[k]);
-        form.querySelector('button').disabled=true;
-        const runner = runnerSel.value;
-        runnerSel.disabled = true;
-        try {
-          const r = await api('/api/vault/skill-check/config', { method: 'POST', requireOk: true, body: { runner,...config } });
-          if (r?.env) skillCheckEnv = r.env;
-          else skillCheckEnv = { ...(skillCheckEnv || {}), runner };
-          paintVault();
-          vaultFeedback('검사 설정을 저장했습니다.');
-        } catch (err) {
-          toast(err.message || '검사기 설정을 저장하지 못했습니다.', 4000, 'danger');
-          form.querySelector('button').disabled=false;
-          runnerSel.disabled=false;
-          runnerSel.value=skillCheckEnv?.runner||'auto';
-        }
-      };
-      form.onsubmit=saveEnvCfg;
-      runnerSel.onchange = saveEnvCfg;
-    }
+    bindSkillRunner(body);
     if ($('[data-batch-start]',body)) bindSkillBatch(body,skills);
     if ($('#vNewMcp', body)) $('#vNewMcp', body).onclick = () => openMcpModal(null);
     if ($('#vNewRule', body)) $('#vNewRule', body).onclick = () => openRuleModal(null);
@@ -1199,31 +1272,7 @@
 
     body.onclick = async (e) => {
       const ai=e.target.closest('[data-ai-review]');
-      if(ai){
-        const row=ai.closest('[data-v-skill]'),box=$('[data-ai-report]',row);
-        const call=fields=>api('/api/vault/skill/review',{method:'POST',requireOk:true,body:{name:row.dataset.vSkill,...fields}});
-        box.hidden=false;
-        ai.disabled=true;
-        box.textContent='전송 내용 확인 중…';
-        try{
-          const p=await call({preview:true});
-          if(!p.proof||!p.preview)throw Error('미리보기를 확인하지 못했습니다.');
-          box.innerHTML=`<b>${esc(p.target.agent)} · ${esc(p.target.model||'기본 모델')}</b>
-            <p>아래 내용이 선택한 CLI의 AI 서비스로 전송되며 사용량이 발생할 수 있습니다.</p>
-            <pre style="max-height:16em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">${esc(p.preview)}</pre>
-            <button class="primary btn-sm" type="button">전송하고 검토</button> <button class="btn-sm" type="button">취소</button>`;
-          const [send,cancel]=box.querySelectorAll('button');
-          cancel.onclick=()=>{box.replaceChildren();box.hidden=true;ai.disabled=false;ai.focus()};
-          send.onclick=async()=>{
-            box.textContent='AI 검토 중…';
-            try{const r=await call({confirm:true,proof:p.proof});box.textContent=r.answer;}
-            catch(err){box.textContent=err.message}
-            finally{ai.disabled=false}
-          };
-          send.focus();
-        }catch(err){box.textContent=err.message;ai.disabled=false}
-        return;
-      }
+      if(ai)return reviewSkill(ai,findItem);
       const evaluate=e.target.closest('[data-v-evaluate]');
       if(evaluate){
         const row=evaluate.closest('[data-v-skill]');
@@ -1234,7 +1283,7 @@
         box.hidden=false;
         box.textContent=security?'보안 검사 중…':'품질과 CLI 호환성 검사 중…';
         try{
-          const {check:c}=await api('/api/vault/skill/check',{method:'POST',requireOk:true,body:{name,security}});
+          const {check:c,reviewRequired}=await api('/api/vault/skill/check',{method:'POST',requireOk:true,body:{name,security}});
           box.innerHTML=skillReport(c,security);
           let badge=$('[data-batch-badge]',row);
           if(!badge){
@@ -1244,6 +1293,8 @@
             $('summary',row).append(badge);
           }
           badge.textContent=skillScore([{check:c}]);
+          const review=$('[data-ai-review]',row);
+          if(reviewRequired&&review&&!security)await reviewSkill(review,findItem);
         }catch(error){box.textContent=error.message;}
         finally{start.disabled=false;}
         return;
@@ -1388,13 +1439,67 @@
     }
   }
 
+  async function reviewSkill(ai,findItem){
+    const row=ai.closest('[data-review-name],[data-v-skill]'),box=$('[data-ai-report]',row);
+    const name=row.dataset.reviewName||row.dataset.vSkill,auto=ai.dataset.aiReview==='auto-fix',fix=auto||ai.dataset.aiReview==='fix';
+    if(auto&&drafts.has(JSON.stringify([vaultState.vaultDir,'skill',name])))return toast('보관된 초안을 먼저 확인하세요.',4000,'warn');
+    const lock=busy=>row.querySelectorAll('[data-ai-review]').forEach(b=>b.disabled=busy);
+    const call=fields=>api('/api/vault/skill/review',{method:'POST',requireOk:true,body:{name,action:ai.dataset.aiReview||'review',hash:row.dataset.hash||undefined,...fields}});
+    box.hidden=false;
+    lock(true);
+    box.textContent='전송 내용 확인 중…';
+    try{
+      const p=await call({preview:true});
+      if(!p.proof||!p.preview)throw Error('미리보기를 확인하지 못했습니다.');
+      box.innerHTML=`<b>${esc(p.target.label||p.target.serverId||p.target.agent)} · ${esc(p.target.model||'기본 모델')}</b>
+        <p>아래 내용이 선택한 검토 서비스로 전송되며 사용량이 발생할 수 있습니다.</p>
+        <pre style="max-height:16em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">${esc(p.preview)}</pre>
+        ${auto?'<p>이 스킬의 원본과 수정안을 보안 포함 전체 병합으로 검사합니다. 점수가 오르고 경고가 늘지 않으며 검사를 통과하면 원본을 백업하고 공용 SKILL.md에 즉시 저장합니다. 연결된 CLI에도 반영됩니다.</p>':''}
+        <button class="primary btn-sm" type="button">전송하고 ${auto?'자동 수정':fix?'수정안 작성':'검토'}</button> <button class="btn-sm" type="button">취소</button>`;
+      const [send,cancel]=box.querySelectorAll('button');
+      cancel.onclick=()=>{box.replaceChildren();box.hidden=true;lock(false);ai.focus()};
+      send.onclick=async()=>{
+        box.textContent=auto?'CLI 수정 및 재검사 중…':'AI 검토 중…';
+        try{
+          const r=await call({confirm:true,proof:p.proof,save:auto});
+          if(auto){
+            if(!r.check)throw Error('자동 수정 결과를 확인할 수 없습니다. 원본을 다시 확인하세요.');
+            const result=r.saved?'자동 저장 완료':'저장 보류 · 검사 통과, 점수 상승, 경고 수 유지 또는 감소가 필요합니다.';
+            box.textContent=`${result} · ${r.before??'—'} → ${r.check.score??'—'}점`;
+            if(r.saved){
+              descFixCache.delete(name);
+              box.append(`\n원본 백업 · ${r.backup}\n기존 검사 목록은 일괄 검사로 갱신하세요.`);
+              const parent=row.closest('[data-result],[data-v-skill]');
+              const mark=document.createElement('span');
+              mark.textContent=` · 자동 수정 후 ${r.check.score}점`;
+              $('summary',parent)?.append(mark);
+              return;
+            }
+            box.insertAdjacentHTML('beforeend',skillReport(r.check,true));
+            box.append(r.answer||'');
+          }else box.textContent=r.answer;
+          if(fix&&typeof r.baseContent==='string'&&findItem('skill',name)){
+            const edit=document.createElement('button');
+            edit.type='button';edit.className='btn-sm';edit.textContent='수정안을 편집기에서 검토';
+            edit.onclick=()=>openDocument('skill',findItem('skill',name),r);
+            box.prepend(edit,document.createElement('br'));
+          }
+        }
+        catch(err){box.textContent=err.message}
+        finally{lock(false)}
+      };
+      send.focus();
+    }catch(err){box.textContent=err.message;lock(false)}
+  }
+
   function qualityPanel(body){
     const panel=$('[data-quality]',body),filter=$('select',panel),list=$('[data-results]',panel);
     let rows=[];
+    const low=r=>Number.isFinite(r.check?.score)&&r.check.score<(skillCheckEnv?.threshold??80);
     const needsFix=r=>r.error||r.check?.status!=='passed'||r.check?.errors||r.check?.missing?.length;
     function draw(){
       const open=new Set([...list.querySelectorAll('details[open][data-result]')].map(e=>e.dataset.result));
-      const selected=rows.filter(r=>filter.value==='errors'?needsFix(r):
+      const selected=rows.filter(r=>filter.value==='low'?low(r):filter.value==='errors'?needsFix(r):
         filter.value==='warnings'?r.check?.warnings>0:true);
       selected.sort((a,b)=>Number(!!needsFix(b))-Number(!!needsFix(a))||
         (a.check?.score??101)-(b.check?.score??101)||a.name.localeCompare(b.name));
@@ -1403,14 +1508,21 @@
         return `<details data-result="${esc(title)}" ${open.has(title)?'open':''}>
           <summary><b>${esc(title)}</b> <span class="ums">${esc(skillScore([r]))}</span></summary>
           ${r.error?'<p class="v-retry">'+esc(r.error)+'</p>':skillReport(r.check,true)}
+          ${(low(r)||(['cli','api'].includes(skillCheckEnv?.runner)&&r.check))&&panel.dataset.running!=='true'?skillCheckEnv?.cli?`<div data-review-name="${esc(r.path||r.name)}" data-hash="${esc(r.hash||'')}">
+            <button type="button" class="btn-sm" data-ai-review>AI 검토</button>
+            <button type="button" class="btn-sm" data-ai-review="fix">AI 수정안 작성</button>
+            <button type="button" class="btn-sm" data-ai-review="auto-fix">자동 수정</button>
+            <div data-ai-report role="status" hidden style="white-space:pre-wrap;overflow-wrap:anywhere"></div></div>`:
+            '<p class="ums">검사 설정에서 검토 CLI를 선택하고 저장하세요.</p>':''}
         </details>`;
       }).join('')||'<p class="ums">해당하는 검사 결과가 없습니다.</p>';
     }
     filter.onchange=draw;
-    return next=>{
+    return (next,running)=>{
       rows=next;
+      panel.dataset.running=String(!!running);
       const count=rows.filter(needsFix).length;
-      $('[data-quality-count]',panel).textContent=rows.length+'개 검사 · 오류 또는 미완료 '+count;
+      $('[data-quality-count]',panel).textContent=rows.length+'개 검사 · 낮은 점수 '+rows.filter(low).length+'개 · 오류 또는 미완료 '+count;
       draw();
     };
   }
@@ -1430,10 +1542,10 @@
         if(!enabled.size){status.textContent='활성 스킬이 없습니다.';return;}
         if(!job)return;
         const rows=job.rows.filter(r=>enabled.has(r.group));
-        display(rows);
+        display(rows,job.running);
         const reused=rows.filter(r=>r.skipped).length,failed=rows.filter(r=>r.error).length;
         const issues=rows.filter(r=>r.check && r.check.status!=='passed').length;
-        const engLabel=job.runner==='creator'?'Claude skill-creator + 로컬':job.runner==='local'?'로컬 정적 규칙':job.runner==='skillevaluator'?'SkillEvaluator':'';
+        const engLabel=job.runner==='merged'?'전체 병합':job.runner==='creator'?'Claude skill-creator + 로컬':job.runner==='local'?'로컬 정적 규칙':job.runner==='skillevaluator'?'SkillEvaluator':'';
         const fbNote=job.fallbackReason?' · 자동 선택':'';
         const phase=job.running?'검사 중 '+rows.length+'/'+(job.total||'…')+' '+(job.current||''):
           '마지막 검사 '+new Date(job.finished).toLocaleString();
@@ -1509,7 +1621,7 @@
 
   function skillReport(c,hideSecurity){
     const status=({passed:'통과',failed:'실패',incomplete:'미완료'})[c.status]||c.status;
-    const engine=c.engine==='creator'?'Claude skill-creator + 로컬':c.engine==='local'?'로컬 정적 규칙':'NVIDIA SkillEvaluator';
+    const engine=c.engine==='merged'?'전체 병합':c.engine==='creator'?'Claude skill-creator + 로컬':c.engine==='local'?'로컬 정적 규칙':'NVIDIA SkillEvaluator';
     const fb=c.fallbackReason?` (${SKILL_CHECK_REASONS[c.fallbackReason]||c.fallbackReason} → 자동 전환)`:'';
     return `<p><b>${esc(engine)}${esc(fb)} · ${esc(status)}</b> · 품질 ${Number.isFinite(c.score)?c.score:'—'} / 100 ${Number.isFinite(c.score)?`<sakuga-rating hub inert aria-hidden="true" value="${Math.round(c.score/20)}"></sakuga-rating>`:''} · 오류 ${Number(c.errors)} · 경고 ${Number(c.warnings)}</p>
       <p class="ums">${esc(c.profiles.map(p=>p.name+' · '+(p.notes.join(', ')||'특이사항 없음')).join(' / '))}</p>

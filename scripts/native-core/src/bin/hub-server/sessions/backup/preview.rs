@@ -4,6 +4,22 @@ use cache::{Key,Window};
 use paths::Name;
 mod local;
 
+// Fingerprint the compressed bytes on the same read that verifies the transcript.
+// A cache hit can then skip decompression and parsing, even for older pages.
+struct Archive<'a>{
+    file:&'a fs::File,hash:Sha256,cancel:&'a api::Cancel,start:Instant
+}
+impl Read for Archive<'_>{
+    fn read(&mut self,buf:&mut [u8])->std::io::Result<usize>{
+        if self.start.elapsed().as_secs()>=60||self.cancel.stopped(){
+            return Err(std::io::ErrorKind::TimedOut.into())
+        }
+        let n=self.file.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
 fn line(out:&mut Window,raw:&[u8],info:&Name,before:usize)->Result<()>{
     if raw.iter().all(u8::is_ascii_whitespace){return Ok(())}
     let Ok(e)=serde_json::from_slice::<V>(raw)else{out.skipped+=1;return Ok(())};
@@ -28,15 +44,24 @@ pub(super) fn read(dir:&Path,b:&V,cancel:&api::Cancel)->Result<V>{
     let path=dir.join(name);
     let file=paths::open(&path)?;
     let key=Key::of(&path,&file)?;
-    if let Some(body)=cache::get(&key,info.id,before){return Ok(body)}
-    let mut zip=flate2::read::MultiGzDecoder::new(&file);
+    let at=Instant::now();
+    let mut buf=[0u8;65536];
+    let mut archive=Archive{file:&file,hash:Sha256::new(),cancel,start:at};
+    if let Some((body,expected))=cache::get(&key,info.id,before){
+        while archive.read(&mut buf).map_err(|_|ERROR)?!=0{}
+        let actual:[u8;32]=std::mem::take(&mut archive.hash).finalize().into();
+        if Key::of(&path,&file)?!=key{return Err(ERROR)}
+        if actual==expected{return Ok(body)}
+        // Recompression can change the archive while preserving its verified text.
+        cache::clear();
+        archive.file.rewind().map_err(|_|ERROR)?;
+    }
+    let mut zip=flate2::read::MultiGzDecoder::new(&mut archive);
     let mut out=Window::default();
     let mut bytes=0;
     let mut hash=Sha256::new();
-    let mut buf=[0u8;65536];
     let mut pending=vec![];
     let mut skip=false;
-    let at=Instant::now();
     loop{
         if at.elapsed().as_secs()>=60||cancel.stopped(){return Err(ERROR)}
         let n=zip.read(&mut buf).map_err(|_|ERROR)?;
@@ -65,6 +90,7 @@ pub(super) fn read(dir:&Path,b:&V,cancel:&api::Cancel)->Result<V>{
     if info.agent=="local"{local::read(&mut out,&pending,info.id,before,cancel)?}
     else if !skip{line(&mut out,&pending,&info,before)?}
     let body=out.page(info.id,before).ok_or(ERROR)?;
+    out.compressed_sha256=archive.hash.finalize().into();
     cache::put(key,out);
     Ok(body)
 }

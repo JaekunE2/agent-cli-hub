@@ -5,10 +5,10 @@ pub(super) fn prior(task:&mut V,old:&V,changed:bool)->Result<()>{
     if task["writePaths"]!=old["writePaths"]&&old["stage"]!="planned"&&old["reviewPaused"]!=true{return Err(FROZEN)}
     let mut prior=old.clone();
     let map=prior.as_object_mut().ok_or(IO)?;
-    for k in ["checks","writePaths","apiExecution","prerequisites"]{
+    for k in ["checks","writePaths","apiExecution","prerequisites","serviceTier"]{
         if task.get(k).is_none(){map.remove(k);}
     }
-    let dirty=changed||["title","detail","checks","writePaths","after","agent","account","role","model","effort","parentId","apiExecution"]
+    let dirty=changed||["title","detail","checks","writePaths","after","agent","account","role","model","effort","serviceTier","parentId","apiExecution"]
         .iter().any(|k|task[*k]!=old[*k]);
     if dirty{
         let mut times=rows(&old["earlyTimes"]).to_vec();
@@ -29,7 +29,7 @@ pub(super) fn prior(task:&mut V,old:&V,changed:bool)->Result<()>{
     if task["autoExclude"]==true||task["writePaths"]!=old["writePaths"]{map.remove("dispatchWait");}
     for (k,v) in task.as_object().ok_or(INVALID)?{
         match k.as_str(){
-            "cardReplyChanges"|"timeline"|"earlyTimes"|"lastSessionId"|"worktreePath"|"lastOutput"|"mergeCommit"|"retryCount"|"mergeApprovalNote"=>{},
+            "handoff"|"cardReplyChanges"|"timeline"|"earlyTimes"|"lastSessionId"|"worktreePath"|"lastOutput"|"mergeCommit"|"retryCount"|"mergeApprovalNote"=>{},
             "reviewStatus"|"reviewPaused"|"reviewNote" if stage==old["stage"]=>{},
             _=>{map.insert(k.clone(),v.clone());}
         }

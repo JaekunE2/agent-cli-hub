@@ -1,0 +1,22 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({results,sent,lookup,inputs,runs,server,projectId,worker,before,active,prompt})=>{
+  a.equal(sent.length,4);
+  a.equal(new Set(sent.map(([key])=>key)).size,4);
+  a.deepEqual(new Set(lookup),new Set(sent.map(([key])=>key)));
+  for(const [,status]of sent)a.equal(status,202);
+  const [start,plan,err,split]=results;
+  a.match(start.apiChatId||'',/^chat-/,start.error);
+  a.equal(plan.tasks?.[0].title,'Proposed design',plan.error);
+  a.equal(split.tasks?.[0].parentId,'one',split.error);
+  a.equal(err.status,409);
+  a.match(err.error,/변경/);
+  const result=async url=>(await server.api('projects'+url)).json();
+  const turn=await result('/leader?projectId='+projectId);
+  a.deepEqual(turn.turns.map(t=>t.prompt),[prompt]);
+  const {projects}=await result('?board='+worker);
+  a.deepEqual(projects.find(p=>p.id===worker).sessionIds,[start.apiChatId]);
+  a.equal(inputs().length,before+2);
+  a.equal(runs.length,active+1);
+  a.equal(err.delivery,'not-sent');
+};

@@ -1,5 +1,6 @@
 use super::{Config,Duration,Value,json};
 use reqwest::{Client,Method};
+pub(super) mod replies;
 pub fn client()->Option<&'static Client>{
     static HTTP:std::sync::OnceLock<Client>=std::sync::OnceLock::new();
     if HTTP.get().is_none(){

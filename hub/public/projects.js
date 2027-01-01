@@ -140,7 +140,7 @@ function projectOverviewHTML(project) {
     waits.length?'확인 대기':estimate?'예상 완료 '+new Date(estimate).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):
     remaining.some(t=>t.stage!=='planned')?'예상 시각 계산 중':'';
   const scope=projectTokenTotals(project);
-  const hints=[scope?.total?.total && '토큰 '+tokFmt(scope.total.total),
+  const hints=[scope?.total?.total && '누적 토큰 '+reportedTokens(scope),
     scope?.unmeasured && '미집계 '+scope.unmeasured+'건',
     Number.isFinite(scope?.estimateUsd) && '추정 비용 $'+scope.estimateUsd.toFixed(3),
     eta,delay].filter(Boolean);
@@ -148,7 +148,7 @@ function projectOverviewHTML(project) {
   const lines=[waits.length && '확인 필요 '+waits.length, linked.length && '연결 프로젝트 '+linked.length+'개',
     project.decisions && '결정 사항',criteria && '검증 결과',hints.length && '작업 통계'].filter(Boolean);
   return `<details class="pj-review-target pj-overview"${linked.length||waits.length?' data-priority':''}><summary>${lines.join(' · ')}</summary>
-    ${hints.length?`<p class="ums">현재 버전 · ${esc(hints.join(' · '))}</p>`:''}
+    ${hints.length?`<p class="ums" style="font-variant-numeric:tabular-nums">현재 버전 · ${esc(hints.join(' · '))}</p>`:''}
     ${project.decisions?`<p>${esc(project.decisions)}</p>`:''}
     ${criteria?`<p>검증 통과 ${evidence.filter(r=>r.verdict==='APPROVE').length}/${criteria}건</p>`:''}
     ${waits.map(t=>`<button class="ghost btn-sm" type="button" data-attention-task="${esc(t.id)}">${esc(t.title)} · ${esc(projectAttentionReason(t).slice(0,100))} ↗</button>`).join('')}
@@ -187,24 +187,31 @@ function taskTokenRollupOf(p, taskId) {
     dst.total += Number(src.total) || 0;
     return dst;
   };
-  const total = empty(), ownTotal = empty(), subTotal = empty();
+  const total = empty(), today = empty(), ownTotal = empty(), subTotal = empty();
   const byAgent = {};
-  let sessions = 0, subSessions = 0;
+  let sessions = 0, subSessions = 0, todayUnmeasured = 0;
   for (const id of desc) {
     const entry = byTask[id];
     if (!entry) continue;
     add(total, entry.total);
+    add(today, entry.today);
+    todayUnmeasured += entry.todayUnmeasured || 0;
     if (id === taskId) add(ownTotal, entry.total);
     else { add(subTotal, entry.total); subSessions += entry.sessions || 0; }
     sessions += entry.sessions || 0;
     for (const [ag, v] of Object.entries(entry.byAgent || {})) add(byAgent[ag] ||= empty(), v);
   }
-  return { total, ownTotal, subTotal, byAgent, sessions, subSessions, subtaskCount: Math.max(0, desc.size - 1) };
+  return { total, today:today.total ? today : undefined, todayUnmeasured, ownTotal, subTotal, byAgent, sessions, subSessions, subtaskCount: Math.max(0, desc.size - 1) };
 }
 window.taskTokenRollupOf = taskTokenRollupOf;
 
 function reportedTokens(roll) {
-  return roll.sessions || roll.total?.total ? tokFmt(roll.total?.total) : '미집계';
+  const sum = roll.sessions || roll.total?.total ? tokFmt(roll.total?.total) : '미집계';
+  const n = roll.today?.total;
+  const partial = roll.todayUnmeasured ? '일부 미확인' : '';
+  const today = Number.isFinite(n) ? ['오늘', tokFmt(n), partial].filter(Boolean).join(' ')
+    : partial ? '오늘 미확인' : '';
+  return [sum, today].filter(Boolean).join(' · ');
 }
 
 function taskTokenBadgeHTML(p, task, compact = false) {
@@ -219,10 +226,9 @@ function taskTokenBadgeHTML(p, task, compact = false) {
     hasSubs ? `최상위 태스크 합산 — 본 작업 ${own.toLocaleString()} + 하위 서브태스크(${roll.subtaskCount}개) ${sub.toLocaleString()}` : '',
     roll.sessions ? `집계 세션 ${roll.sessions}개` : '아직 실행된 CLI 토큰 기록 없음',
   ].filter(Boolean);
-  const label = compact
-    ? `${tokFmt(tot)} tok`
-    : `토큰 ${tokFmt(tot)}${hasSubs && sub > 0 ? ` (서브 +${tokFmt(sub)})` : ''}`;
-  return `<span class="badge tok-badge${tot > 0 ? ' active' : ''}" title="${esc(tipParts.join(' · '))}">${esc(label)}</span>`;
+  const label = '누적 토큰 ' + reportedTokens(roll) +
+    (!compact && hasSubs && sub > 0 ? ` (서브 +${tokFmt(sub)})` : '');
+  return `<span class="badge tok-badge${tot > 0 ? ' active' : ''}" style="white-space:normal;max-inline-size:100%" title="${esc(tipParts.join(' · '))}">${esc(label)}</span>`;
 }
 window.taskTokenBadgeHTML = taskTokenBadgeHTML;
 
@@ -269,12 +275,12 @@ function openProjectTokensDrawer(p) {
           <div>본 작업: <b class="mono">${roll.sessions > roll.subSessions ? tokFmt(roll.ownTotal.total) : '미집계'}</b> · 하위 서브 합산(${subs.length}개): <b class="mono">${roll.subSessions ? tokFmt(roll.subTotal.total) : '미집계'}</b></div>
           ${subs.map((st) => {
             const stRoll = taskTokenRollupOf(p, st.id);
-            return `<div class="row" style="justify-content:space-between"><span>↳ ${esc(st.title)}</span><span class="mono">${stRoll.sessions ? tokFmt(stRoll.total.total) : '미집계'}</span></div>`;
+            return `<div class="row" style="justify-content:space-between"><span>↳ ${esc(st.title)}</span><span class="mono">${reportedTokens(stRoll)}</span></div>`;
           }).join('')}
         </div>`
       : '';
     return `<div style="padding:9px 0;border-top:1px solid var(--line)">
-      <div class="row" style="justify-content:space-between"><span class="row" style="gap:6px">${kindBadgeHTML(task)}<b>${esc(task.title)}</b>${subs.length ? `<span class="badge">서브 ${subs.length}</span>` : ''}</span><b class="mono">${tokFmt(roll.total.total)} · ${projectCostLabel(roll)}</b></div>
+      <div class="row" style="justify-content:space-between"><span class="row" style="gap:6px">${kindBadgeHTML(task)}<b>${esc(task.title)}</b>${subs.length ? `<span class="badge">서브 ${subs.length}</span>` : ''}</span><b class="mono">${reportedTokens(roll)} · ${projectCostLabel(roll)}</b></div>
       ${chips ? `<div class="pj-tok-sub">${chips}</div>` : ''}
       ${subBreakdown}
     </div>`;
@@ -283,7 +289,7 @@ function openProjectTokensDrawer(p) {
   const body = `
     <div class="drw-sec">
       <div class="drw-lbl">누적 토큰 합계 (CLI 변경·서브 개발·하위 태스크 전체 합산)</div>
-      <div class="drw-kv"><span>총 토큰</span><b class="mono" style="font-size:15px">${tokFmt(t.total)}</b></div>
+      <div class="drw-kv"><span>총 토큰</span><b class="mono" style="font-size:15px;font-variant-numeric:tabular-nums">${reportedTokens(tk)}</b></div>
       <div class="drw-kv"><span>입력 / 출력</span><b class="mono">${tokFmt(t.input)} / ${tokFmt(t.output)}</b></div>
       <div class="drw-kv"><span>캐시 읽기 / 쓰기</span><b class="mono">${tokFmt(t.cacheRead)} / ${tokFmt(t.cacheWrite)}</b></div>
     </div>
@@ -355,15 +361,20 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
   const stageSeg = projectStages.map(([st, lbl]) =>
     `<button type="button" data-drw-stage="${st}" aria-pressed="${task.stage === st}" class="${task.stage === st ? 'on' : ''}">${lbl}</button>`
   ).join('');
+  const summaries = new Map((task.childResults?.items || []).map(item => [item.taskId, item]));
+  const childLabels = { done:'완료 보고', failed:'실패', cancelled:'취소', delayed:'대기', running:'실행', review:'검토', planned:'예정' };
+  const counts = Object.entries(task.childResults?.counts || {}).map(([state, n]) => `${childLabels[state] || state} ${n}건`);
   const subRowsHTML = subs.map((st) => {
+    const result = summaries.get(st.id);
     const sTerm = projectTaskTerm(p, st);
     const sCfg = st.apiExecution || effectiveTaskConfig(p, st);
     const sRoll = taskTokenRollupOf(p, st.id);
     return `<div class="pj-drw-sub-item">
-      <div class="pj-drw-sub-main" data-drw-open-sub="${esc(st.id)}">
-        <div class="pj-drw-sub-title">${kindBadgeHTML(st)} ${esc(st.title)}</div>
-        <div class="pj-drw-sub-meta">${stageBadgeHTML(st.stage)}<span>${esc([projectApiName(sCfg.agent), sCfg.model, sCfg.effort].filter(Boolean).join(' · '))}</span>${projectLastRunHTML(st)}<span class="badge tok-badge${sRoll.total.total > 0 ? ' active' : ''}">토큰 ${reportedTokens(sRoll)}</span></div>
-      </div>
+      <button type="button" class="pj-drw-sub-main ghost" data-drw-open-sub="${esc(st.id)}">
+        <span class="pj-drw-sub-title">${kindBadgeHTML(st)} ${esc(st.title)}</span>
+        <span class="pj-drw-sub-meta">${stageBadgeHTML(st.stage)}<span>${esc([projectApiName(sCfg.agent), sCfg.model, sCfg.effort].filter(Boolean).join(' · '))}</span>${projectLastRunHTML(st)}<span class="badge tok-badge${sRoll.total.total > 0 ? ' active' : ''}">토큰 ${reportedTokens(sRoll)}</span></span>
+        ${result ? `<span class="pj-drw-sub-meta" data-child-status="${esc(result.status)}">${esc(result.reason)}${result.startedAt ? ' · 실행 ' + esc(result.attempt.slice(0,8)) : ''}</span>` : ''}
+      </button>
       <button type="button" class="btn-sm" data-drw-start-sub="${esc(st.id)}">${sTerm ? '열기 ↗' : '시작'}</button>
     </div>`;
   }).join('');
@@ -455,12 +466,13 @@ function openProjectTaskDrawer(p, task, focusSubChat = false, preferredChat, onC
           <button type="button" class="btn-sm" data-drw-add-sub>${ico.plus || ''} 서브 추가</button>
         </div>
       </div>
+      ${counts.length ? `<div class="ums" role="status" data-child-results>${esc(counts.join(' · '))}</div>` : ''}
       <div data-sub-progress></div>
       <div style="display:flex;flex-direction:column;gap:6px">${subRowsHTML || '<div class="empty" style="padding:4px 0">필요하면 큰 작업을 하위 서브태스크로 쪼개서 관리할 수도 있습니다.</div>'}</div>
     </div>` : ''}
     <div class="drw-sec">
       <div class="drw-lbl">태스크 누적 토큰 (본 작업 + 하위 서브태스크·서브 개발 최상위 합산)</div>
-      <div class="drw-kv"><span>최상위 합산 총 토큰</span><b class="mono">${taskRoll.sessions ? `${tokFmt(taskRoll.total.total)} 토큰 <span style="font-weight:400;color:var(--muted);font-size:11.5px">(입력 ${tokFmt(taskRoll.total.input)} · 출력 ${tokFmt(taskRoll.total.output)} · 세션 ${taskRoll.sessions}개)</span>` : '미집계'}</b></div>
+      <div class="drw-kv"><span>최상위 합산 총 토큰</span><b class="mono">${taskRoll.sessions ? `${reportedTokens(taskRoll)} 토큰 <span style="font-weight:400;color:var(--muted);font-size:11.5px">(입력 ${tokFmt(taskRoll.total.input)} · 출력 ${tokFmt(taskRoll.total.output)} · 세션 ${taskRoll.sessions}개)</span>` : '미집계'}</b></div>
       ${subs.length ? `<div class="drw-kv"><span>본 작업 / 하위 서브태스크(${subs.length}개)</span><b class="mono">${taskRoll.sessions > taskRoll.subSessions ? tokFmt(taskRoll.ownTotal.total) : '미집계'} / ${taskRoll.subSessions ? tokFmt(taskRoll.subTotal.total) : '미집계'}</b></div>` : ''}
       ${taskTokChips ? `<div class="pj-tok-sub">${taskTokChips}</div>` : ''}
     </div>
@@ -1169,7 +1181,7 @@ function mountTaskSubChat(d, p, task, cfg, focusSubChat, preferredChat) {
     document.removeEventListener('visibilitychange', resumeChat);
     window.removeEventListener('online', resumeChat);
   }, { once: true });
-  if (focusSubChat) setTimeout(() => inEl.focus(), 60);
+  if (focusSubChat) inEl.focus();
 }
 
 function projectResourcesView(p) {

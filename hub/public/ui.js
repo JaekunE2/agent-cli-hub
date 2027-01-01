@@ -107,17 +107,13 @@
     branch: svg('<circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="8" r="2.6"/><circle cx="6" cy="18" r="2.6"/><path d="M6 8.6v6.8"/><path d="M18 10.6a7.4 7.4 0 0 1-7.4 7.4H8.6"/>', 13),
   };
   // Animate the existing glyph, keeping the control's size and hit area fixed.
-  for (const name of ['send','trash','bell','search','download','upload','play','mail','refresh',
-    'copy','branch','clip','mic','clock','pin','unpin','layers']) {
-    UI_ICO[name] = UI_ICO[name].replace('<svg ', '<svg data-hub-icon="' + name + '" ');
-  }
   function iconMotion(button, action) {
     if (document.documentElement.dataset.theme === 'matrix') return;
     if (!button?.isConnected || document.hidden || reduced() || window.hubVfx?.level() === 'off') return;
     const svg = button.querySelector('svg[data-hub-icon]');
     if (!svg?.animate) return;
     const kind = action || svg.dataset.hubIcon;
-    if (!action && ['send','copy','mic','pin','unpin'].includes(kind)) return;
+    if (!action && ['send','copy','mic'].includes(kind)) return;
     if (!action && ['trash','mail'].includes(kind) && button.matches(':hover') && matchMedia('(hover:hover)').matches) return;
     const soft = window.hubVfx?.level() === 'subtle';
     const play = (el, frames, duration, origin = 'center') => {
@@ -137,25 +133,24 @@
           {transform:'translate(-8px,8px) scale(.8)',opacity:0,offset:.56},
           {transform:'none'}
         ], 285);
-      case 'queued':
-        return play(svg,{translate:['0 0','0 2px','0 0'],opacity:[1,.48,1]},185);
+      case 'queued': return play(svg,{translate:['0 0','0 2px','0 0'],opacity:[1,.48,1]},185);
       case 'bell':
         play(second,{rotate:['0deg','18deg','-12deg','5deg','0deg']},345,'50% 45%');
         return play(svg,{rotate:['0deg','-15deg','11deg','-6deg','0deg']},320,'50% 16%');
-      case 'trash':
-        return play(first,{rotate:['0deg','-32deg','-22deg','0deg']},345,'15% 25%');
-      case 'upload': case 'download': {
+      case 'trash': return play(first,{rotate:['0deg','-32deg','-22deg','0deg']},345,'15% 25%');
+      case 'upload': case 'download':
         const y = kind==='upload' ? -4 : 4;
         for (const part of [second,third]) play(part, {translate:['0 0','0 '+y+'px','0 '+(-y)+'px','0 0'],
           opacity:[1,0,0,1],offset:[0,.4,.41,1]},330);
         break;
-      }
+      case 'plus': return play(svg,{rotate:['0deg','195deg','180deg'],scale:[.85,1.14,1],offset:[0,.65,1]},320);
+      case 'star': case 'starFill': return play(svg,{scale:[.74,1.24,1],rotate:['0deg','11deg','0deg']},240);
+      case 'pin': case 'unpin': case 'unpinAll': return play(svg,{scale:[1,.8,1.08,1]},220);
       case 'refresh': return play(svg,{rotate:['0deg','360deg']},390);
       case 'branch':
         play(svg.lastElementChild,{opacity:[.2,1]},200);
         return play(second,{scale:[.45,1.2,1],opacity:[0,1,1]},260,'75% 33%');
-      case 'copy':
-        return play(first,{translate:['-2px -2px','1px 1px','0 0']},230);
+      case 'copy': return play(first,{translate:['-2px -2px','1px 1px','0 0']},230);
       case 'play': return play(first,{translate:['0 0','2px 0','0 0']},180);
       case 'search': return play(svg,{translate:['0 0','-2px 1px','1px -1px','0 0']},260);
       case 'mail': return play(second,{scale:['1 1','1 -.8','1 -.8','1 1']},340,'50% 25%');
@@ -163,12 +158,16 @@
       case 'clip': return play(svg,{rotate:['0deg','-10deg','5deg','0deg']},240);
       case 'clock': return play(second,{rotate:['0deg','360deg']},440);
       case 'layers': return play(first,{translate:['0 0','0 -2px','0 0']},200);
+      default: return play(svg,{scale:[1,.86,1]},170);
     }
   }
   window.hubMotion.icon = iconMotion;
   document.addEventListener('click', e => {
-    const button = e.target.closest?.('button,a[download],label.filebtn,[role=menuitem]');
-    if (button && !button.matches(':disabled,[aria-disabled=true],.chat-send-btn') && !e.target.matches?.('input[type=file]')) iconMotion(button);
+    const button = e.target.closest?.('button,a[download],label.filebtn,[role=menuitem],[role=button],[role=tab]');
+    if (!button || button.matches(':disabled,[aria-disabled=true],.chat-send-btn') || e.target.matches?.('input[type=file]')) return;
+    const redraw = button.querySelector('[data-hub-icon^=star],[data-hub-icon=pin],[data-hub-icon=unpin]');
+    if (redraw) requestAnimationFrame(()=>iconMotion(button));
+    else iconMotion(button);
   },true);
   // Numeric glyphs share a 9 by 5 grid. Keep the original SVG for other themes and forced colors.
   const digitIcons = {
@@ -235,16 +234,17 @@
     spark:'    0/   818/880   088/   818/    0',
     branch:'80    80/10    81/1000008/1/80',
   };
-  for (const [name, pattern] of Object.entries(digitIcons)) {
-    const glyph = pattern.split('/').map(row=>row.padEnd(9)).join('&#10;');
-    UI_ICO[name] = UI_ICO[name].replace('<span class="ico"', '<span class="ico" data-ascii="'+glyph+'"');
+  for (const [name, icon] of Object.entries(UI_ICO)) {
+    const glyph = digitIcons[name]?.split('/').map(row=>row.padEnd(9)).join('&#10;') || '';
+    UI_ICO[name] = icon.replace('<svg ', '<svg data-hub-icon="' + name + '" ').replace('<span class="ico"', '<span class="ico" data-ascii="'+glyph+'"');
   }
   window.hubDigitIcon = name => digitIcons[name]?.replaceAll('/', '\n');
   const toolbarIcons = { btnMenu:'list', mBtnNew:'plus', btnSideNew:'plus', btnSideCollapse:'split',
-    btnPhone:'phone', btnEventInbox:'bell', btnSideMore:'more' };
+    btnPhone:'phone', btnEventInbox:'bell', btnSideMore:'more', btnLang:'globe', btnShortcuts:'help', btnSideReopen:'split' };
   for (const [id, name] of Object.entries(toolbarIcons)) {
     const el = document.getElementById(id);
     if (el) el.dataset.ascii = window.hubDigitIcon(name);
+    el?.querySelector('svg')?.setAttribute('data-hub-icon', name);
   }
   window.UI_ICO = UI_ICO;
 
@@ -429,7 +429,7 @@
     };
     const onScroll = (e) => {
       const t = e?.target;
-      if (!t || menu.contains(t)) return;
+      if (!t || (t instanceof Node && menu.contains(t))) return;
       if (t instanceof Element && t.closest('.chat-scroll, .xterm-viewport, .tsplit-body, .sidechat-msgs, .pj-subchat-msgs')) return;
       const restoreFocus = menu.contains(document.activeElement);
       closeMoreMenu();
@@ -694,11 +694,10 @@
   // ---------- Korean/CJK IME-safe single-Enter submit ----------
   function bindEnterSubmit(el, onSubmit) {
     if (!el || typeof onSubmit !== 'function') return;
-    let pendingEnter = false;
-    let compTimer = null;
-    let composedEnterAt = 0;
+    let composing = false, pendingEnter = false;
+    let compTimer = null, composedEnterAt = 0;
     const fire = () => {
-      if (!el.isConnected || el.disabled || el.readOnly) return;
+      if (composing || !el.isConnected || el.disabled || el.readOnly) return;
       onSubmit();
     };
     const flush = () => {
@@ -706,11 +705,11 @@
       composedEnterAt = Date.now();
       pendingEnter = false;
       clearTimeout(compTimer);
-      compTimer = null;
-      setTimeout(fire, 15);
+      compTimer = setTimeout(fire, 15);
     };
-    el.addEventListener('compositionend', flush);
-    el.addEventListener('compositionstart', () => { composedEnterAt = 0; });
+    el.addEventListener('compositionstart', () => { composing = true; pendingEnter = false; composedEnterAt = 0; clearTimeout(compTimer); });
+    el.addEventListener('compositionend', () => { composing = false; flush(); });
+    el.addEventListener('blur', () => { composing = pendingEnter = false; clearTimeout(compTimer); });
     el.addEventListener('keydown', (e) => {
       if (e.defaultPrevented) return;
       const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
@@ -724,10 +723,10 @@
       e.preventDefault();
       // Some IMEs emit a second composing or plain Enter after compositionend.
       if (e.repeat || Date.now() - composedEnterAt < 180) return;
-      if (e.isComposing || e.keyCode === 229 || e.key === 'Process') {
+      if (composing || e.isComposing || e.keyCode === 229 || e.key === 'Process') {
         pendingEnter = true;
         clearTimeout(compTimer);
-        compTimer = setTimeout(flush, 80);
+        if (!composing) compTimer = setTimeout(flush, 80);
         return;
       }
       pendingEnter = false;

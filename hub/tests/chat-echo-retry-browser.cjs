@@ -9,7 +9,7 @@ async function verify(browser,offline,rejected){
   const term={id:'2',sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000002',agent:'codex',status:'idle',exited:null,startedAt:123};
   try{
     p.setDefaultTimeout(8500);
-    data.messages.splice(0,Infinity,{role:'assistant',text:'ready'});
+    data.messages.splice(0,Infinity,{role:'assistant',text:'ready'+(!rejected&&offline?'\n\n이전 기록'.repeat(20):'')});
     await p.route('**/api/overview*',r=>r.fulfill({json:{terms:[term],features:{deliveryReceipts:true,deliveryLookup:true}}}));
     await p.route('**/api/term/send',async r=>{
       writes.push(r.request().postDataJSON());
@@ -44,7 +44,13 @@ async function verify(browser,offline,rejected){
     assert.ok(writes[0].deliveryId);
     assert.equal(new Set(writes.map(r=>r.deliveryId)).size,1);
     if(!rejected){
-      await p.locator('.chat-bottom-float button').click();
+      const feed=p.locator('.chat-scroll'),chip=p.locator('.chat-bottom-float button');
+      if(offline){
+        await feed.evaluate(e=>e.scrollTop=0);
+        await chip.tap();
+      }
+      await p.waitForFunction(()=>ChatFeed.atEnd(document.querySelector('.chat-scroll')));
+      await chip.waitFor({state:'hidden'});
       await p.locator('.msg.user[data-gi="1"]').waitFor();
       assert.deepEqual(await rows.allTextContents(),['테스트']);
     }
@@ -58,5 +64,6 @@ async function verify(browser,offline,rejected){
     await verify(b,false,true);
     await verify(b,true,true);
     await verify(b,true,false);
+    await verify(b,false,false);
   }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

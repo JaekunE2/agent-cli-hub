@@ -28,6 +28,24 @@ fn target(folder:&str)->Result<PathBuf>{
     dirs::ensure(&dest).map_err(|_|ERROR)?;
     Ok(dest)
 }
+fn read_dir(b:&V)->Result<PathBuf>{
+    let folder=text(&b["folder"]).trim();
+    if folder.is_empty(){return target(text(&config()?["folder"]))}
+    let dir=dirs::absolute(folder).map_err(|_|ERROR)?.join("Hub Session Backups");
+    if !dirs::directory(&dir).unwrap_or(false){
+        return Err((Code::NOT_FOUND,"지정한 폴더에서 Hub Session Backups를 찾을 수 없습니다."))
+    }
+    Ok(dir)
+}
+
+pub(crate) fn drive_file(b:&V)->Result<PathBuf>{
+    let name=text(&b["name"]);
+    if paths::parse(name).is_none(){return Err(INVALID)}
+    let path=read_dir(b)?.join(name);
+    paths::open(&path)?;
+    Ok(path)
+}
+
 fn save(b:&V)->Result<V>{
     let folder=b["folder"].as_str().ok_or(INVALID)?.trim();
     let on=b["onDelete"].as_bool().ok_or(INVALID)?;

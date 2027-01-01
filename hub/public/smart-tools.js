@@ -182,7 +182,7 @@ function smartUsageReport(row,recent,terms){
     agents.set(agent,sum);
   }
   const format=u=>Number.isSafeInteger(u?.tokens)&&u.tokens>0?u.tokens.toLocaleString()+' 토큰 · '+
-    (Number.isFinite(u.usd)?'$'+u.usd.toFixed(4):'비용 미확인'):'사용량 미수신';
+    (Number.isFinite(u.usd)?'추정 $'+u.usd.toFixed(4):'비용 미확인'):'사용량 미수신';
   const requests=[row,...recent.filter(t=>t.requestId!==row.requestId)].slice(0,20);
   const tasks=requests.map(t=>{
     const label=[t===row?'선택':'',t.startedAt?new Date(t.startedAt).toLocaleString():'',t.agent,

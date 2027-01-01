@@ -2,6 +2,7 @@ use super::*;
 use crate::history::{files::{self,Source},catalog,policy,reader::Reader,parse::Info};
 use std::{collections::{HashSet,VecDeque},time::{Instant,SystemTime}};
 mod query;
+pub(crate) mod project;
 mod index;
 mod select;
 mod sources;

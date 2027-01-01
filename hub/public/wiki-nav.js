@@ -1,4 +1,4 @@
-import {safeHTML} from './wiki-tools.js';
+import {render} from './wiki-render.js';
 
 export function lineage(page, pages) {
   const path = [];
@@ -34,9 +34,8 @@ export function indexHTML(pages, current, query, matches, {folded,stars,list}) {
   return rows.join('') || '<p class="ums">검색 결과가 없습니다.</p>';
 }
 
-export function renderArticle(article, body, pages, current) {
-  if (current.format === 'html') article.replaceChildren(safeHTML(body));
-  else article.innerHTML = md(body);
+export function renderArticle(article, body, pages, current, toggle) {
+  render(article,body,current.format==='html',toggle);
   const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) {

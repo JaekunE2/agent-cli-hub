@@ -1,13 +1,10 @@
 import {reviewFor,reviewRule,assess,reviewLimit} from './improve.mjs'
 import {randomBytes} from 'node:crypto'
-import {createRequire} from 'node:module'
-import {resolve} from 'node:path'
-import {hubDir} from './config.mjs'
-const {redactSecrets}=createRequire(import.meta.url)(resolve(hubDir,'ai-delegation.js'))
+import {hasSecrets} from './workflow-guard.mjs'
 import {resumePeers as peers} from './peers.mjs'
 
 function check(text){
-  if(!text||text.length>50000||redactSecrets(text)!==text||/hub-(dispatch|pickle|read|artifact|schedule)|\[AI Relay /i.test(text))
+  if(!text||text.length>50000||hasSecrets(text)||/hub-(dispatch|pickle|read|artifact|schedule)|\[AI Relay /i.test(text))
     throw Error('빈 내용, 길이 초과, 민감 정보 또는 자동 실행 명령을 확인하세요.')
 }
 const other=name=>name==='Dots'?'Muse':'Dots'

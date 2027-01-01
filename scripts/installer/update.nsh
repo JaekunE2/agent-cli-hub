@@ -24,6 +24,16 @@ Function CheckOutput
   done:
 FunctionEnd
 
+Function CheckTarget
+  HubUI::Preflight /NOUNLOAD "$INSTDIR" "$Updating"
+  Pop $0
+  StrCmp $0 "" done
+  MessageBox MB_OK|MB_ICONSTOP "설치 대상을 확인할 수 없습니다. 사용 중인 파일, 폴더 연결과 쓰기 권한을 확인하세요.$\r$\n$0" /SD IDOK
+  SetErrorLevel 13
+  Abort
+  done:
+FunctionEnd
+
 Function CheckFile
   HubUI::Same /NOUNLOAD "$OUTDIR"
   Pop $0
@@ -38,10 +48,25 @@ FunctionEnd
     System::Call 'kernel32::CreateFileW(w "$INSTDIR\${FILE}",i 0x40000000,i 0,p 0,i 3,i 0,p 0)p.r0'
     ${If} $0 == -1
       MessageBox MB_OK|MB_ICONEXCLAMATION "Hub가 실행 중이거나 쓰기 권한이 없습니다. 작업을 저장하고 Hub를 종료한 후 다시 시도하세요." /SD IDOK
+      SetErrorLevel 13
       Abort
     ${EndIf}
     System::Call 'kernel32::CloseHandle(p r0)'
   ${EndIf}
+!macroend
+
+!macro CheckHubFilesAvailable
+  !insertmacro Available "agent-cli-hub.exe"
+  !insertmacro Available "runtime\node.exe"
+  !insertmacro Available "runtime\ai-usage.exe"
+  !insertmacro Available "runtime\ptyhost.exe"
+  !insertmacro Available "runtime\ccd.exe"
+  !insertmacro Available "runtime\hub-import.exe"
+  !insertmacro Available "runtime\hub-server.exe"
+  !insertmacro Available "runtime\hub-native.node"
+  !insertmacro Available "runtime\research-hook.exe"
+  !insertmacro Available "runtime\verify-bib.exe"
+  !insertmacro Available "runtime\paper-review.exe"
 !macroend
 
 Function RemoveHub

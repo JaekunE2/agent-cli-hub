@@ -1,52 +1,45 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-(async()=>{
-  const app=await require('./side-hub-process.cjs')();
-  const browser=await chromium.launch({args:['--disable-gpu']});
-  let release;
+require('./remote-asset-parity-fixture.cjs')(async({p,width,hits})=>{
+  const blocked=Promise.withResolvers(),images=()=>hits('hub-toggle.webp');
+  assert.equal(images().length,0);
+  await p.route('**/hub-toggle.webp?*',async route=>{
+    await blocked.promise;
+    await route.continue();
+  });
   try{
-    await app.boot();
-    const p=await browser.newPage({viewport:{width:390,height:740}});
-    const blocked=new Promise(r=>release=r);
-    const images=[],errors=[];
-    p.setDefaultTimeout(8000);
-    p.on('pageerror',e=>errors.push(e.message));
-    await p.addInitScript(()=>localStorage.setItem('ach-style','plain'));
-    await p.route('**/hub-toggle.webp?*',async route=>{
-      images.push(route.request().url());
-      await blocked;
-      await route.continue();
-    });
-    await p.goto(app.url+'/#home',{waitUntil:'domcontentloaded'});
-    await p.waitForFunction(()=>booted);
-    const sizes=await p.evaluate(()=>{
-      const js=performance.getEntriesByType('resource').find(e=>e.name.includes('hub-bundle.js'));
-      return [js.encodedBodySize,js.decodedBodySize];
-    });
-    assert.equal(images.length,0);
     await p.evaluate(()=>loadSakuga());
     const assets=await p.evaluate(()=>performance.getEntriesByType('resource')
       .filter(x=>/sakuga-(core|hub|controls)\.js/.test(x.name)).map(x=>x.encodedBodySize));
     assert.equal(assets.length,3);
-    console.log('Sakuga scripts',assets);
-    const image=p.waitForResponse('**/hub-toggle.webp?*').catch(()=>null);
+    assert.ok(assets.every(n=>n>0));
+    const image=p.waitForResponse('**/hub-toggle.webp?*');
     await p.evaluate(()=>{
       window.tog=document.createElement('sakuga-toggle');
+      tog.setAttribute('label','합성 스위치');
+      tog.style.cssText='position:fixed;left:30px;top:80px;z-index:100';
       document.body.append(tog);
       tog.checked=true;
     });
     assert.ok(await p.evaluate(()=>tog.b.getAttribute('aria-checked')==='true' &&
       getComputedStyle(tog.b,'::before').left==='64px'));
-    release();
+    blocked.resolve();
     const res=await image;
     assert.equal(res.status(),200);
     assert.match(res.headers()['cache-control'],/immutable/);
-    await p.waitForFunction(()=>tog.b.classList.contains('painted')&&tog.shown===42);
+    assert.match(res.headers()['content-type'],/image\/webp/);
+    const frame=shown=>p.waitForFunction(i=>tog.b.classList.contains('painted')&&tog.shown===i,shown);
+    await frame(42);
     await p.evaluate(()=>{tog.checked=false;document.body.append(document.createElement('sakuga-toggle'));});
-    await p.waitForFunction(()=>tog.shown===0);
-    assert.equal(images.length,1);
-    assert.deepEqual(errors,[]);
-    console.log('PASS toggle loaded once, JS gzip and decoded bytes',sizes,'WebP',res.headers()['content-length']);
-  }finally{release?.();await browser.close();await app.close();}
-})().catch(e=>{console.error(e);process.exitCode=1});
+    await frame(0);
+    const button=p.getByRole('switch',{name:'합성 스위치'});
+    await button.press('Space');
+    await frame(42);
+    assert.equal(await button.getAttribute('aria-checked'),'true');
+    await button.press('Enter');
+    await frame(0);
+    assert.equal(await button.getAttribute('aria-checked'),'false');
+    assert.equal(images().length,1);
+    console.log('PASS toggle single WebP, keyboard, scripts',width,assets,res.headers()['content-length']);
+  }finally{blocked.resolve()}
+});

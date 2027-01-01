@@ -57,7 +57,10 @@ async function check(browser, width) {
     await chip.click();
     await page.locator('#chatMsgsHost').getByText('답변 3', {exact:true}).waitFor();
     assert.ok(await first.evaluate(el => el === window.firstBody));
+    // A reader's pointer press ends automatic alignment to the first unread reply.
+    await page.locator('.msg.assistant:focus').getByText('답변 1', {exact:true}).click();
     const read = await place(364);
+    assert.ok(Math.abs(await feed.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop)-364)<2);
     await open('1');
     await page.locator('#chatMsgsHost').getByText('other', {exact:true}).waitFor();
     await open('2');

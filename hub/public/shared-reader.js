@@ -24,7 +24,7 @@ async function wikiMerge(ask,page,id,ids,raw,summary,tools={wikiDigest,wikiEvide
   const result=await ask('해당 주제의 최신 지식 본문만 Markdown으로 작성하세요. 사용자 요청은 요구사항으로, 작업 응답은 보고된 결과로 구분하세요. 요청만으로 구현 완료로 간주하지 마세요. 명시적인 정책 변경은 이전 규칙을 대체하고 이전 규칙은 이력으로 구분하세요. 기존의 유효한 주장과 출처를 유지하고 중복은 통합하세요. 충돌은 기존·신규 주장과 각 근거를 대조하고 미확정으로 표시하세요. 연관 항목을 설명하고 확인할 질문을 제안하세요. 제목, 메타데이터, HTML 주석은 제외하세요.',{id,before:previous,raw,summary,related:ids});
   return wikiSection(page,id,result,raw,ids,tools);
 }
-function sharedReader(box,p,byId,show){
+function sharedReader(box,p,byId,show,saveTask,beforeNavigate){
   const labels=new Map();
   const key=s=>s.trim().normalize('NFC').toLowerCase().replace(/\.md$/,'');
   for(const id of p.out||[]){
@@ -35,17 +35,44 @@ function sharedReader(box,p,byId,show){
       labels.set(k,labels.has(k)&&labels.get(k)!==page?null:page);
     }
   }
-  const cleaned=String(p.text||'').replace(/<!--\s*(?:hub-wiki:(?:start|end)|wiki-source:[^>]*)\s*-->/g,'').trim();
+  const original=String(p.text||'');
+  const visible=original.replace(/<!--\s*(?:hub-wiki:(?:start|end)|wiki-source:[^>]*)\s*-->/g,m=>' '.repeat(m.length));
+  const cleaned=visible.trim();
   const article=document.createElement('article');
   article.className='md shared-reading';
-  if(typeof md==='function')article.innerHTML=md(cleaned);
+  article.beforeWikiNavigate=beforeNavigate;
+  const marker='<!-- hub-format:html -->\n';
+  const html=cleaned.startsWith(marker);
+  const enhanced=html||/::|\/api\/wiki-media\?|\[[ xX]\]|```mermaid/.test(cleaned);
+  if(enhanced){
+    const offset=visible.indexOf(cleaned)+(html?marker.length:0);
+    const toggle=saveTask&& (async(index,checked)=>{
+      if(article.inert)return false;
+      const at=offset+index;
+      article.inert=true;
+      try{return await saveTask(original.slice(0,at)+(checked?'x':' ')+original.slice(at+1))}
+      finally{article.inert=false}
+    });
+    article.textContent='문서 불러오는 중…';
+    import('./wiki-render.js').then(({render})=>{
+      render(article,html?cleaned.slice(marker.length):cleaned,html,toggle);connect();
+    }).catch(()=>{article.textContent=cleaned});
+  }else if(typeof md==='function'){
+    article.innerHTML=md(cleaned);
+  }
   else{
     const pre=document.createElement('pre');
     pre.textContent=cleaned;
     article.append(pre);
   }
-  if(labels.size&&typeof document.createTreeWalker==='function'){
-    const re=/\[\[([^\]#|]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]/g;
+  if(!enhanced)connect();
+  box.append(article);
+  function connect(){
+    const first=!html&&box.hasAttribute('data-doc')&&article.querySelector(':scope > .md > h2:first-child');
+    if(first&&!first.id&&!first.childElementCount&&first.textContent===p.title&&!p.title.includes('[['))first.hidden=true;
+    if(!labels.size||typeof document.createTreeWalker!=='function')return;
+    const unresolved=new Set([...(p.broken||[]),...(p.ambiguous||[])]);
+    const re=/\[\[([^\]#|\n]+)(?:#([^\]|\n]*))?(?:\|([^\]\n]*))?\]\]/g;
     const walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT);
     const nodes=[];
     let n;
@@ -59,12 +86,13 @@ function sharedReader(box,p,byId,show){
       let start=0,changed=false;
       const frag=document.createDocumentFragment();
       for(const m of text.matchAll(re)){
-        const target=m[1]&&labels.get(key(m[1]));
-        if(!target)continue;
+        const name=key(m[1]),target=labels.get(name);
+        if(!target||unresolved.has(name))continue;
+        if(m[2]!==undefined&&unresolved.has(name+'#'+m[2].trim().normalize('NFC')))continue;
         changed=true;
         if(m.index>start)frag.append(text.slice(start,m.index));
         const b=document.createElement('button');
-        b.type='button';b.className='ghost';b.textContent=m[2]||m[1];
+        b.type='button';b.className='ghost';b.textContent=m[3]||m[1];
         b.onclick=()=>show(target);
         frag.append(b);
         start=m.index+m[0].length;
@@ -74,5 +102,4 @@ function sharedReader(box,p,byId,show){
       node.replaceWith(frag);
     }
   }
-  box.append(article);
 }

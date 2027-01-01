@@ -319,7 +319,7 @@ function projectForm(p) {
         mcpFallbackAgent: f.get('mcpFallbackAgent') || '',
         account: f.get('account'),
         model: String(f.get('model') || '').trim(),
-        effort: String(f.get('effort') || ''),
+        effort: String(f.get('effort') || ''), serviceTier: projectServiceTier(dialog),
         ...(state.projectCapabilities?.autoCloseDoneTerms!==false && {autoCloseDoneTerms:f.has('autoCloseDoneTerms')}),
         ...(state.features?.projectWikiV2 && {useWiki:f.has('useWiki')}),
         planFirst: f.has('planFirst'),
@@ -520,7 +520,7 @@ function projectForm(p) {
   }
 
   scheduleInspect();
-  bindProjectAccounts(dialog, p?.account, null, p?.model || '', p?.effort || '', { readDefaults: !p });
+  bindProjectAccounts(dialog, p?.account, null, p?.model || '', p?.effort || '', { readDefaults: !p, initServiceTier: p?.serviceTier });
   if (execution) bindProjectExecution(dialog, p);
   bindProjectModelMode(dialog);
   const advanced = dialog.querySelector('.pj-project-options');
@@ -600,7 +600,7 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '', impro
       autoModel: f.has('autoModel'),
       taskSize: f.get('taskSize'),
       account: f.get('account') === 'inherit' ? p.account || '' : f.get('account'),
-      model: String(f.get('model') || ''), effort: String(f.get('effort') || ''), ...(mode === 'existing' ? { projectVersion: existingVersion } : {}),
+      model: String(f.get('model') || ''), effort: String(f.get('effort') || ''), serviceTier: projectServiceTier(dialog), ...(mode === 'existing' ? { projectVersion: existingVersion } : {}),
       ...(improvement ? { reviewChanges: true, ...(mode === 'version' ? { newVersionPlan: true, sourceVersion } : {}) } : {}) };
     if (withApi && projectApiMode(selectedAgent)) {
       draft.execution = { plan: projectApiFormValue(f, selectedAgent) };
@@ -778,7 +778,7 @@ function projectFollowupForm(p, versionMode = false, existingVersion = '', impro
   });
   const initial = planner || reviewDraft || (agent === p.agent && p);
   bindProjectAccounts(dialog, initial?.account || '', p, initial?.model || '', initial?.effort || '',
-    { ignoreAgent: withApi ? projectApiMode : undefined });
+    { ignoreAgent: withApi ? projectApiMode : undefined, initServiceTier: initial?.serviceTier });
   bindProjectModelMode(dialog);
   if (withApi) bindProjectApiFields(dialog, dialog.querySelector('[name=agent]'), dialog.querySelector('[data-plan-cli]'), planner);
   if (improvement) {
@@ -1200,10 +1200,10 @@ function projectDesign(p) {
 
 function projectChangeSummary(dialog, project) {
   const changed = new Set();
-  const settings = ['agent','account','model','effort','autoModel','useWiki','execution','taskSize','mcpFallbackAgent',
+  const settings = ['agent','account','model','effort','serviceTier','autoModel','useWiki','execution','taskSize','mcpFallbackAgent',
     'earlyChecks','nativeChecks','autoCloseDoneTerms'];
   const labels = {name:'이름',cwd:'작업 폴더',goal:'목표·완료 기준',agent:'기본 CLI',account:'계정',model:'모델',
-    effort:'추론',autoModel:'모델 자동 조절',useWiki:'프로젝트 위키 참고',execution:'단계별 실행 설정',taskSize:'작업 크기',mcpFallbackAgent:'MCP 대체',
+    effort:'추론',serviceTier:'Fast',autoModel:'모델 자동 조절',useWiki:'프로젝트 위키 참고',execution:'단계별 실행 설정',taskSize:'작업 크기',mcpFallbackAgent:'MCP 대체',
     earlyChecks:'조기 검증',nativeChecks:'하위 에이전트',autoCloseDoneTerms:'터미널 자동 닫기'};
   const track = e => {
     const field = e.target;
@@ -1211,9 +1211,11 @@ function projectChangeSummary(dialog, project) {
     if (!key) return;
     if (field.closest('[data-project-execution]')) key = 'execution';
     else if (key === 'modelPick') key = 'model';
+    else if (key === 'fastMode') key = 'serviceTier';
     if (!Object.hasOwn(labels,key)) return;
-    if (key === 'agent') for (const dest of ['account','model','effort']) changed.delete(dest);
+    if (key === 'agent') for (const dest of ['account','model','effort','serviceTier']) changed.delete(dest);
     const to = key === 'execution' ? readProjectExecution(dialog)
+      : key === 'serviceTier' ? projectServiceTier(dialog)
       : field.type === 'checkbox' ? field.checked : dialog.querySelector(`[name="${key}"]`)?.value;
     const before = project[key] ?? (field.type === 'checkbox' ? false : key==='execution' ? {} : key==='taskSize' ? 'detailed':'');
     if (JSON.stringify(before)===JSON.stringify(to)) changed.delete(key);
@@ -1226,7 +1228,8 @@ function projectChangeSummary(dialog, project) {
   dialog.addEventListener('change', track);
   return draft => {
     for (const key of settings) {
-      if (changed.has(key) || (changed.has('agent') && ['account','model','effort','autoModel'].includes(key))) continue;
+      if (key==='serviceTier' && (changed.has('model') || changed.has('autoModel'))) continue;
+      if (changed.has(key) || (changed.has('agent') && ['account','model','effort','autoModel','serviceTier'].includes(key))) continue;
       if (key in project) draft[key]=project[key];
       else delete draft[key];
     }

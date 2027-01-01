@@ -1,7 +1,8 @@
 use super::*;
 mod plan;
+pub(super) const EXPIRED:Fail=(Code::CONFLICT,"승인 기한이 지나 실행하지 않았습니다. 변경 내용을 다시 확인하세요.");
 const STALE:Fail=(Code::CONFLICT,"승인 뒤 파일이나 대화가 바뀌었거나 원본을 보관할 수 없어 변경을 중단했습니다.");
-const DECLINED:Fail=(Code::FORBIDDEN,"파일 변경을 승인하지 않아 원본을 유지했습니다.");
+pub(super) const DECLINED:Fail=(Code::FORBIDDEN,"파일 변경을 승인하지 않아 원본을 유지했습니다.");
 pub(super) const UNSAFE:Fail=(Code::BAD_REQUEST,"작업 폴더의 경로와 변경 내용을 확인하세요. 텍스트 파일은 짧은 변경 단위로 요청하세요.");
 
 fn valid(job:&Arc<Job>,doc:&V,server:&V,key:&str)->bool{
@@ -18,10 +19,13 @@ pub(super) fn eligible(job:&Arc<Job>,doc:&V,server:&V,key:&str)->bool{
 pub(super) fn run(job:&Arc<Job>,shutdown:watch::Receiver<bool>,token:String,name:String,args:V)->Result<V>{
     let doc=job.context()?;
     let plan=plan::prepare(&doc,&token,&name,args)?;
+    let mut first_expiry=None;
     for title in plan.titles{
-        if !job.approve_action(&title,"이 변경만 승인",&token,&shutdown)?{return Err(DECLINED)}
+        let end=job.approve_action(&title,"이 변경만 승인",&token,&shutdown)?.ok_or(DECLINED)?;
+        first_expiry.get_or_insert(end);
     }
     let _guard=verify(job,&doc,&shutdown,"editScope")?;
+    if first_expiry.is_none_or(|end|std::time::Instant::now()>=end){return Err(EXPIRED)}
     let results=crate::code::review::apply(&plan.changes);
     let count=match results{
         Ok(mut rows)=>{

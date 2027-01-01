@@ -4,7 +4,7 @@ pub(super) mod timeline;
 pub(super) fn merge(p:&V,b:&V,old:&V,mut list:V)->Result<V>{
     let tasks=list.as_array_mut().ok_or(INVALID)?;
     let prior=rows(&old["tasks"]).iter().map(|t|(text(&t["id"]),t)).collect::<HashMap<_,_>>();
-    let changed=["agent","account","autoModel","goal","decisions"].iter().any(|k|p[*k]!=old[*k]);
+    let changed=["agent","account","serviceTier","autoModel","goal","decisions"].iter().any(|k|p[*k]!=old[*k]);
     for (task,input) in tasks.iter_mut().zip(rows(&b["tasks"])){
         let prev=prior.get(text(&task["id"])).copied().unwrap_or(&V::Null);
         if !(settings::choice(task,input,true).is_some()&&input["after"].is_array()&&
@@ -25,9 +25,15 @@ pub(super) fn merge(p:&V,b:&V,old:&V,mut list:V)->Result<V>{
             let target=&p["execution"]["card"];
             if target.is_object(){
                 if matches!(text(&target["agent"]),"local"|"claude-api"){task["apiExecution"]=target.clone()}
-                else{for k in ["agent","account","model","effort"]{task[k]=target[k].clone()}}
+                else{
+                    for k in ["agent","account","model","effort","serviceTier"]{
+                        if let Some(v)=target.get(k){task[k]=v.clone()}
+                    }
+                }
             }
         }
+        if (task["serviceTier"]!=prev["serviceTier"]||task["model"]!=prev["model"])&&
+            !settings::tier::supported(task){return Err(INVALID)}
         if prev.is_object(){merge::prior(task,prev,changed)?;}
         super::super::plan::choices::attach(p,task);
     }

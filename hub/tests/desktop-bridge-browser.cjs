@@ -7,13 +7,14 @@ const run = require('./desktop-bridge-checks');
     for (const channel of ['chrome', 'msedge']) {
       const browser = await chromium.launch({
         channel,
-        args: ['--no-proxy-server', '--host-resolver-rules=MAP ach-fixture.test 127.0.0.1'],
+        args: ['--disable-gpu', '--no-proxy-server', '--host-resolver-rules=MAP ach-fixture.test 127.0.0.1'],
       });
+      const open = options => browser.newPage({ serviceWorkers: 'block', ...options });
       try {
-        await run(await browser.newPage(), fixture.url, false);
+        await run(await open(), fixture.url, false);
         if (channel === 'chrome') {
-          await run(await browser.newPage({ deviceScaleFactor: 2 }), fixture.url, true);
-          const mobile = await browser.newPage(devices['Pixel 7']);
+          await run(await open({ deviceScaleFactor: 2 }), fixture.url, true);
+          const mobile = await open(devices['Pixel 7']);
           await run(mobile, fixture.url.replace('127.0.0.1', 'ach-fixture.test'), false);
         }
       } finally { await browser.close(); }

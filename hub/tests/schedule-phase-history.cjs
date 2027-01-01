@@ -1,0 +1,25 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({p,action,field,fit,server})=>{
+  await action('edit').click();
+  await p.locator('[data-sch-pause-now]').click();
+  await p.locator('[data-sch-active-hint].is-paused').waitFor();
+  await field('name').fill('변경한 이름');
+  await p.locator('[data-schedule-save]').click();
+  await p.locator('.schedule-card h3').filter({hasText:'변경한 이름'}).waitFor();
+  await action('resume').waitFor();
+  await action('history').click();
+  const history=p.locator('[data-sch-changes]');
+  await history.waitFor({state:'visible'});
+  await history.locator('summary').press('Enter');
+  await history.locator('li').first().waitFor({state:'visible'});
+  const actions=await history.locator('li').allTextContents();
+  a.deepEqual(actions.map(s=>s.split(' · ').at(-1)),['일시정지','예약 재개','일시정지','보류 해제','일시 보류']);
+  a.ok(await history.evaluate(fit));
+  await p.keyboard.press('Escape');
+  await p.locator('.sch-manage summary').press('Enter');
+  await action('delete').click();
+  await p.locator('dialog.hub-confirm button[value="ok"]').click();
+  await p.locator('.schedule-card').waitFor({state:'detached'});
+  a.equal((await(await server.api('schedules')).json()).items.length,0);
+};

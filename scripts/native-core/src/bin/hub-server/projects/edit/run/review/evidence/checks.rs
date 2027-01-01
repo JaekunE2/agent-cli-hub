@@ -10,12 +10,11 @@ pub(in crate::projects::edit::run::review) fn gate(p:&V,t:&V)->Option<V>{
     let mut seen=HashSet::new();
     let mut tests=vec![];
     let mut pass=true;
-    let mut head=None;
     let mut timing=V::Null;
     for r in rows(&report["runs"]){
         if r["kind"]!="behavior"||r["older"]==true||!seen.insert(text(&r["group"])){continue}
         let source=all.iter().find(|s|s["id"]==r["id"]&&s["project"]==p["id"]&&s["task"]==t["id"])?;
-        let current=source["status"]=="pass"&&verification::current(p,t,source,&mut head);
+        let current=source["status"]=="pass"&&r["workspaceChanged"]!=true&&source["workspace"].is_string();
         if timing.is_null(){
             if let Some(start)=all.iter().find(|s|s["group"]==source["group"]&&s["id"]==source["previousId"]&&
                 s["project"]==p["id"]&&s["task"]==t["id"]&&s["status"]=="running"){

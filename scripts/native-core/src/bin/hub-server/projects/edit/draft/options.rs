@@ -1,6 +1,11 @@
 use super::*;
 pub(super) fn clean(out:&mut V,b:&V,old:&V)->Result<()>{
     if settings::choice(out,b,false).is_none()||settings::apply(out,b).is_none(){return Err(INVALID)}
+    for slot in ["plan","card","merge"]{
+        let target=&out["execution"][slot];
+        if target!=&old["execution"][slot]&&!settings::tier::supported(target){return Err(INVALID)}
+    }
+    if !settings::tier::supported(out)&&(out["serviceTier"]!=old["serviceTier"]||out["model"]!=old["model"]){return Err(INVALID)}
     for key in ["planFirst","worktreeIsolation","autoModel","useWiki","earlyChecks","nativeChecks","autopilot","autoCloseDoneTerms"]{
         if let Some(v)=b.get(key){
             if !v.is_boolean(){return Err(INVALID)}

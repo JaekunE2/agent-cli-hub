@@ -1,6 +1,6 @@
 'use strict';
 const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-module.exports=async({post,route,dir,api})=>{
+module.exports=async({post,route,dir,api,root})=>{
   const write=(name,data)=>{
     const file=path.join(dir,name);
     fs.mkdirSync(path.dirname(file),{recursive:true});
@@ -33,7 +33,8 @@ module.exports=async({post,route,dir,api})=>{
     a.ok(!commands.some(c=>c.command.includes('unlisted')||c.command.includes('draft')));
   }
   await api(null,400,{agent:'codex',termId:'invalid'},{},'slash-commands');
-  await post('skill',{name:'draft',action:'save',targets:['codex'],enabled:true,sync:true});
+  await require('./native-vault-update.cjs')({post,root});
+  await post('skill',{name:'draft',action:'save',targets:['codex'],enabled:true,sync:false});
   const {report}=await post('sync',{clis:['codex'],onlySkills:['draft'],partial:true});
   a.ok(report.clis.codex.failed);
   a.equal(fs.readFileSync(config,'utf8'),toml);

@@ -10,10 +10,11 @@ pub(super) fn config(p:&V,t:&V,again:bool,port:u16,token:&str)->Output{
         else if !text(&t["worktreePath"]).is_empty(){text(&t["worktreePath"])}else{text(&p["cwd"])};
     if cwd.trim().is_empty(){return Err(conflict("버전 작업 폴더를 먼저 연결하세요."))}
     let mut cfg=json!({"kind":agent,"title":t["title"],"cwd":cwd});
+    let manual=p["autoModel"]!=true;
     for key in ["model","effort","account"]{
         let from_parent=t["agent"]==agent&&(parent["agent"]==agent||
             text(&parent["agent"]).is_empty()&&p["agent"]==agent);
-        let value=[Some(t),from_parent.then_some(parent),(p["agent"]==agent).then_some(p)]
+        let value=[Some(t),from_parent.then_some(parent),(p["agent"]==agent&&(manual||key=="account")).then_some(p)]
             .into_iter().flatten().filter_map(|r|r[key].as_str()).find(|s|key=="account"||!s.is_empty()).unwrap_or("");
         cfg[key]=json!(value);
     }
@@ -24,6 +25,8 @@ pub(super) fn config(p:&V,t:&V,again:bool,port:u16,token:&str)->Output{
     if text(&cfg["account"]).starts_with("agyswap:")&&!crate::projects::options::login::matches(agent,text(&cfg["account"])){
         return Err(conflict("허브 PC의 AGY 계정 목록을 새로고침하고 사용 중인 로그인을 확인하세요."))
     }
+    let inherited=if t["agent"]==agent{parent}else{&V::Null};
+    settings::tier::inherit(&mut cfg,&[t,inherited,if manual{p}else{&V::Null}]);
     if auto{
         let choice=selection::select(p,t,&cfg,again,port,token)?;
         for k in ["model","effort","reason"]{cfg[k]=choice[k].clone()}

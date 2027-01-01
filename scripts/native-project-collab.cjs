@@ -2,7 +2,7 @@
 const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 module.exports=async({h,cwd,key,file})=>{
   const task=id=>({id,title:'card '+id,stage:'planned',after:[],writePaths:['src/'+id]});
-  const p={id:'sample',name:'보드',cwd,termIds:[],agent:'codex',revision:3,tasks:[task('a'),task('b')]};
+  const p={id:'sample',name:'보드',cwd,termIds:[],agent:'codex',revision:3,tasks:[task('a'),task('b'),{...task('c'),writePaths:['src/a']},{...task('d'),writePaths:['src/a/test.js']}]};
   const [alice,bob,eve]=['a','b','c'].map(()=>require('node:crypto').randomUUID());
   const links={sample:{ids:[alice,bob],tasks:{[alice]:'a',[bob]:'b'},agents:{[alice]:'codex',[bob]:'claude'}},
     other:{ids:[eve],tasks:{[eve]:'a'}}};
@@ -28,5 +28,20 @@ module.exports=async({h,cwd,key,file})=>{
   await api('/questions/'+q.id+'/ack',from,403);
   await api('/questions/'+q.id+'/ack',to);
   await require('./native-project-collab-flow.cjs')({api,from,to,q,send});
+  await require('./native-project-cas.cjs')({api,cwd,from,to});
+  if(process.argv.includes('--ccd')){
+    const cli=path.resolve('dist/native-target/'+(process.env.HUB_NATIVE_DEV==='1'?'debug':'release')+'/ccd.exe');
+    const env={...process.env,CCD_TOKEN:key,CCD_BASE:'http://127.0.0.1:'+h.port,HOME:cwd,USERPROFILE:cwd};
+    const call=(op,...args)=>require('node:child_process').spawnSync(cli,
+      ['collab',op,'c','--session',alice,'--project','sample','--json',...args],
+      {cwd,env,encoding:'utf8',windowsHide:true,timeout:8000});
+    a.equal(call('release','--rev','1').status,1);
+    a.equal((await api()).taskBoard.tasks.c.owner,alice);
+    a.equal(call('release').status,0);
+    a.equal((await api()).taskBoard.tasks.c.owner,null);
+    a.equal(call('claim').status,0);
+    a.equal((await api()).taskBoard.tasks.c.owner,alice);
+    console.log('PASS ccd.exe CAS snapshot, stale override and release');
+  }
   console.log('PASS project isolation, inbox, actor, claim, acknowledgement, subscription, dialogue and graph');
 };

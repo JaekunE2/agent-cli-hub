@@ -31,7 +31,7 @@ async function openSlashSchedule(args, ctx, isCurrent, proposal) {
     throw new Error('이 세션의 CLI는 스케줄을 지원하지 않습니다.');
   }
   openScheduleForm({
-    projects, capabilities, activateOnSave: schedules.capabilities.activateOnSave, defaults: {
+    projects, capabilities, support:schedules.capabilities, activateOnSave: schedules.capabilities.activateOnSave, defaults: {
       name: (proposal?.name || args.trim().split('\n')[0]).slice(0, 120), prompt: args, trigger: proposal?.trigger, target: {
         cwd: ctx.cwd, cli: capabilities.some(cli => cli.id === ctx.agent) ? ctx.agent : undefined,
         accountId: ctx.accountId || undefined,

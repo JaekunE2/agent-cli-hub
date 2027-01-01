@@ -1,117 +1,23 @@
 'use strict';
 
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
-const { encryptPayload, decryptPayload, fromBase64Url } = require('../hub/session-relay');
+const { subtle } = crypto.webcrypto;
+const startMockRelay = require('./native-share-relay.cjs');
 
 const RAW_SECRET = 'ghp_1234567890123456789012345';
 const SUG_SECRET = 'ghp_9876543210987654321098765';
 const SESSION_ID = '11111111-2222-3333-4444-555555555555';
 const RELAY_SECRET = 'local-test-relay-secret';
 
-function startMockRelay() {
-  const rooms = new Map();
-  let deletedRoomId = '';
-  let deletedSuggestionId = '';
-
-  const readJson = (req) =>
-    new Promise((resolve, reject) => {
-      let raw = '';
-      req.setEncoding('utf8');
-      req.on('data', (chunk) => {
-        raw += chunk;
-      });
-      req.on('end', () => {
-        if (!raw) return resolve({});
-        try {
-          resolve(JSON.parse(raw));
-        } catch (err) {
-          reject(err);
-        }
-      });
-      req.on('error', reject);
-    });
-
-  const sendJson = (res, status, payload) => {
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(payload));
-  };
-
-  const server = http.createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url, 'http://127.0.0.1');
-      const parts = url.pathname.split('/').filter(Boolean);
-
-      if (req.method === 'POST' && url.pathname === '/api/rooms') {
-        if (req.headers['x-relay-secret'] !== RELAY_SECRET) {
-          return sendJson(res, 403, { error: 'bad secret' });
-        }
-        const body = await readJson(req);
-        const roomId = `room-${crypto.randomBytes(4).toString('hex')}`;
-        const writeToken = `wt-${crypto.randomBytes(8).toString('hex')}`;
-        const expiresAt = Date.now() + Number(body.ttlMs || 3600_000);
-        rooms.set(roomId, { writeToken, expiresAt, pushes: [], suggestions: [] });
-        return sendJson(res, 200, { roomId, writeToken, expiresAt });
-      }
-
-      if (parts[0] === 'api' && parts[1] === 'rooms' && parts[2]) {
-        const roomId = decodeURIComponent(parts[2]);
-        const room = rooms.get(roomId);
-        if (!room) return sendJson(res, 404, { error: 'room not found' });
-        if (req.headers.authorization !== `Bearer ${room.writeToken}`) {
-          return sendJson(res, 401, { error: 'unauthorized' });
-        }
-
-        if (req.method === 'POST' && parts[3] === 'push' && parts.length === 4) {
-          const body = await readJson(req);
-          room.pushes.push(body);
-          return sendJson(res, 200, { ok: true, seq: body.seq });
-        }
-
-        if (req.method === 'GET' && parts[3] === 'suggestions' && parts.length === 4) {
-          return sendJson(res, 200, { suggestions: room.suggestions });
-        }
-
-        if (req.method === 'DELETE' && parts[3] === 'suggestions' && parts[4]) {
-          const sugId = decodeURIComponent(parts[4]);
-          room.suggestions = room.suggestions.filter((s) => s.id !== sugId);
-          deletedSuggestionId = sugId;
-          return sendJson(res, 200, { ok: true, id: sugId });
-        }
-
-        if (req.method === 'DELETE' && parts.length === 3) {
-          rooms.delete(roomId);
-          deletedRoomId = roomId;
-          return sendJson(res, 200, { ok: true });
-        }
-      }
-
-      sendJson(res, 404, { error: 'not found' });
-    } catch (err) {
-      sendJson(res, 500, { error: err.message });
-    }
-  });
-
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      resolve({
-        url: `http://127.0.0.1:${port}`,
-        rooms,
-        getDeletedRoomId: () => deletedRoomId,
-        getDeletedSuggestionId: () => deletedSuggestionId,
-        close: () => new Promise((done) => server.close(done)),
-      });
-    });
-  });
-}
-
 async function run() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-share-'));
+  process.env.CCD_NATIVE_RELAY = '0';
+  process.env.CLAUDE_CONFIG_DIR = path.join(dir, '.claude');
+  process.env.NO_PROXY = '127.0.0.1,localhost';
   const key = crypto.randomUUID();
   fs.writeFileSync(path.join(dir, '.token'), key, { flag: 'wx' });
 
@@ -137,17 +43,18 @@ async function run() {
     'utf8',
   );
 
-  const mockRelay = await startMockRelay();
-  const { api, stop } = await require('./native-server-fixture.cjs')(dir, key, undefined, undefined, true);
-
-  const post = (route, body) =>
-    api(route, {
-      method: 'POST',
-      headers: { 'x-token': key, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-
+  let mockRelay, server;
   try {
+    mockRelay = await startMockRelay(RELAY_SECRET);
+    server = await require('./native-server-fixture.cjs')(dir, key, undefined, undefined, 'side');
+    const { api } = server;
+    const post = (route, body) =>
+      api(route, {
+        method: 'POST',
+        headers: { 'x-token': key, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
     // 1. GET/POST /api/share/config
     const initCfgRes = await api('share/config');
     assert.equal(initCfgRes.status, 200);
@@ -156,7 +63,7 @@ async function run() {
     assert.equal(initCfg.relayUrl, '');
     assert.equal(initCfg.hasSecret, false);
 
-    const badCfgRes = await post('share/config', { relayUrl: 'http://example.com' });
+    const badCfgRes = await post('share/config', { relayUrl: 'http://relay.invalid' });
     assert.equal(badCfgRes.status, 400);
 
     const saveCfgRes = await post('share/config', {
@@ -178,6 +85,8 @@ async function run() {
     assert.ok(html.includes('[REDACTED_GH_TOKEN]'), 'snapshot HTML should redact GH token');
     assert.ok(!html.includes(RAW_SECRET), 'snapshot HTML must not expose raw GH token');
 
+    assert.equal((await fetch(mockRelay.url + '/api/rooms', { method: 'POST' })).status, 403);
+
     // 3. POST /api/share/relay/start
     const startRes = await post('share/relay/start', {
       session: SESSION_ID,
@@ -194,12 +103,18 @@ async function run() {
 
     // 4. Cross-language E2EE check: Node decrypts Rust's pushed payload
     const room = mockRelay.rooms.get(share.roomId);
-    assert.ok(room && room.pushes.length >= 1, 'mock relay must receive initial E2EE push');
+    const roomUrl = `${mockRelay.url}/api/rooms/${share.roomId}`;
+    assert.equal((await fetch(roomUrl + '/suggestions')).status, 401);
+    assert.equal((await fetch(roomUrl, { method: 'DELETE' })).status, 401);
+    const frame = room?.state.storage.get('latest');
+    assert.ok(frame, 'mock relay must receive initial E2EE push');
     const keyB64 = share.viewUrl.split('#k=')[1];
-    const keyBuf = fromBase64Url(keyB64);
+    const keyBuf = Buffer.from(keyB64, 'base64url');
     assert.equal(keyBuf.length, 32);
-
-    const decrypted = decryptPayload(room.pushes[0], keyBuf);
+    const sessionKey = await subtle.importKey('raw', keyBuf, 'AES-GCM', false, ['decrypt', 'encrypt']);
+    const plain = await subtle.decrypt({ name: 'AES-GCM', iv: Buffer.from(frame.iv, 'base64') },
+      sessionKey, Buffer.from(frame.ciphertext, 'base64'));
+    const decrypted = JSON.parse(Buffer.from(plain).toString('utf8'));
     assert.equal(decrypted.sanitized, true);
     assert.ok(Array.isArray(decrypted.messages) && decrypted.messages.length >= 2);
     const joined = decrypted.messages.map((m) => m.text).join('\n');
@@ -207,35 +122,52 @@ async function run() {
     assert.ok(!joined.includes(RAW_SECRET), 'decrypted push must not contain raw GH token');
 
     // 5. Reverse E2EE check: Node encrypts suggestion, Rust decrypts & redacts
-    const sugId = 'sug_test_01';
-    const encSug = encryptPayload(
-      { author: '리뷰어', text: `제안 토큰: ${SUG_SECRET}`, at: Date.now() },
-      keyBuf,
-    );
-    room.suggestions.push({ id: sugId, iv: encSug.iv, ciphertext: encSug.ciphertext, createdAt: Date.now() });
-
-    const sugRes = await api(`share/relay/suggestions?id=${encodeURIComponent(share.id)}`);
-    assert.equal(sugRes.status, 200);
-    const sugData = await sugRes.json();
-    assert.equal(sugData.ok, true);
-    assert.equal(sugData.suggestions.length, 1);
-    assert.equal(sugData.suggestions[0].id, sugId);
-    assert.equal(sugData.suggestions[0].author, '리뷰어');
-    assert.ok(sugData.suggestions[0].text.includes('[REDACTED_GH_TOKEN]'), 'suggestion text should be redacted');
-    assert.ok(!sugData.suggestions[0].text.includes(SUG_SECRET), 'suggestion text must not leak raw GH token');
-
-    // 6. POST /api/share/relay/suggestions/resolve (dismiss)
-    const resolveRes = await post('share/relay/suggestions/resolve', {
-      id: share.id,
-      suggestionId: sugId,
-      action: 'dismiss',
+    const text = `제안 토큰: ${SUG_SECRET}`;
+    const iv = crypto.randomBytes(12);
+    const cipher = await subtle.encrypt({ name: 'AES-GCM', iv }, sessionKey,
+      Buffer.from(JSON.stringify({ author: '리뷰어', text, at: Date.now() })));
+    const sent = await fetch(roomUrl + '/suggest', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ iv: iv.toString('base64'), ciphertext: Buffer.from(cipher).toString('base64') }),
     });
-    assert.equal(resolveRes.status, 200);
-    const resolved = await resolveRes.json();
-    assert.equal(resolved.ok, true);
-    assert.equal(resolved.action, 'dismiss');
-    assert.equal(mockRelay.getDeletedSuggestionId(), sugId);
-    assert.equal(room.suggestions.length, 0);
+    assert.equal(sent.status, 201);
+
+    async function checkSuggestion(sugId) {
+      const queue = room.state.storage.get('suggestions');
+      assert.equal(queue.length, 1);
+      assert.equal(queue[0].id, sugId);
+      const sugRes = await api(`share/relay/suggestions?id=${encodeURIComponent(share.id)}`);
+      assert.equal(sugRes.status, 200);
+      const sugData = await sugRes.json();
+      assert.equal(sugData.ok, true);
+      assert.equal(sugData.suggestions.length, 1);
+      assert.equal(sugData.suggestions[0].id, sugId);
+      assert.equal(sugData.suggestions[0].author, '리뷰어');
+      assert.equal(sugData.suggestions[0].text, '제안 토큰: [REDACTED_GH_TOKEN]');
+      assert.ok(!sugData.suggestions[0].text.includes(SUG_SECRET), 'suggestion text must not leak raw GH token');
+
+      // 6. POST /api/share/relay/suggestions/resolve (dismiss)
+      const resolveRes = await post('share/relay/suggestions/resolve', {
+        id: share.id,
+        suggestionId: sugId,
+        action: 'dismiss',
+      });
+      assert.equal(resolveRes.status, 200);
+      const resolved = await resolveRes.json();
+      assert.equal(resolved.ok, true);
+      assert.equal(resolved.action, 'dismiss');
+      assert.equal(mockRelay.getDeletedSuggestionId(), sugId);
+      assert.equal(room.state.storage.get('suggestions').length, 0);
+    }
+    const { id: suggestionId } = await sent.json();
+    assert.equal((await fetch(roomUrl + '/suggestions/' + suggestionId, { method: 'DELETE' })).status, 401);
+    await checkSuggestion(suggestionId);
+    console.log('PASS share snapshot and bidirectional Rust/Node WebCrypto');
+    await require('./native-share-viewer.cjs')({
+      url: share.viewUrl, origin: mockRelay.url, text,
+      checkSuggestion: () => checkSuggestion(room.state.storage.get('suggestions')[0]?.id),
+    });
 
     // 7. POST /api/share/relay/stop
     const stopRes = await post('share/relay/stop', { id: share.id });
@@ -244,6 +176,8 @@ async function run() {
     assert.equal(stopped.ok, true);
     assert.equal(stopped.revoked, true);
     assert.equal(mockRelay.getDeletedRoomId(), share.roomId);
+    assert.equal((await fetch(roomUrl + '/latest')).status, 410);
+    assert.equal((await fetch(roomUrl + '/suggest', { method: 'POST', body: '{"iv":"","ciphertext":""}' })).status, 410);
 
     const listRes = await api('share/list');
     assert.equal(listRes.status, 200);
@@ -253,13 +187,17 @@ async function run() {
 
     console.log('Native share config, snapshot, cross-language E2EE relay, suggestions and stop checks passed');
   } finally {
-    await stop(true);
-    await mockRelay.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      await server?.stop(true);
+    } finally {
+      await mockRelay?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 }
 
-run().catch((err) => {
-  console.error(err);
+run().catch(err => {
+  // Playwright error details may include the shared URL fragment.
+  console.error(err.name, err.stack?.match(/[\w-]*share[\w-]*\.cjs:\d+:\d+/g));
   process.exitCode = 1;
 });

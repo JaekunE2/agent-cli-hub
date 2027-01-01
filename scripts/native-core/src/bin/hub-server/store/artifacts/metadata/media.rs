@@ -13,6 +13,7 @@ pub(in crate::store::artifacts) fn kind(ext:&str)->(&'static str,&'static str){
         "mkv"=>("video","video/x-matroska"),"mov"=>("video","video/quicktime"),
         "avi"=>("video","video/x-msvideo"),"mp3"=>("audio","audio/mpeg"),
         "m4a"=>("audio","audio/mp4"),"wav"=>("audio","audio/wav"),
+        "ogg"=>("audio","audio/ogg"),"flac"=>("audio","audio/flac"),
         "pdf"=>("pdf","application/pdf"),"htm"|"html"=>("html","text/html; charset=utf-8"),
         "md"=>("markdown","text/plain; charset=utf-8"),"json"=>("text","application/json"),
         "txt"|"log"|"csv"|"tsv"|"jsonl"|"yaml"|"yml"|"tex"|"bib"|"py"|"rs"|"js"|"cjs"|"mjs"|

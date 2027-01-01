@@ -6,13 +6,15 @@ window.HUB_GOAL_UI = (() => {
     paused: { label: '일시정지', icon: '⏸' },
     confirm: { label: '확인 필요', icon: '!' },
     done: { label: '완료', icon: '✓' },
+    failed: { label: '실패', icon: '!' },
   };
 
   function normalizeStatus(goal) {
     if (!goal || typeof goal !== 'object') return 'active';
     const raw = String(goal.status || '').toLowerCase().trim();
     if (raw === 'paused' || goal.paused === true) return 'paused';
-    if (raw === 'done' || raw === 'completed' || raw === 'cleared' || raw === 'achieved') return 'done';
+    if (raw === 'failed' || raw === 'error') return 'failed';
+    if (raw === 'done' || raw === 'complete' || raw === 'completed' || raw === 'cleared' || raw === 'achieved') return 'done';
     if (raw === 'confirm' || raw === 'needs_confirm' || raw === 'attention' || raw === 'blocked' || raw === 'pending') return 'confirm';
     if (goal.active === false && !raw) return 'paused';
     return 'active';
@@ -31,7 +33,87 @@ window.HUB_GOAL_UI = (() => {
     return b;
   }
 
-  function createGoalBar(onSendCommand) {
+  function confirmGoal(anchor, onKeep, onConfirm, local = false) {
+    const panel = document.createElement('div');
+    panel.className = 'chat-quote-bar';
+    panel.dataset.goalConfirm = '';
+    panel.setAttribute('role','group');
+    panel.setAttribute('aria-label',local ? '이 기기에만 달성으로 기록할까요?' : '현재 목표를 삭제할까요?');
+    panel.innerHTML = local ? `<div><strong>이 기기에만 달성으로 기록할까요?</strong>
+      <span>Codex 목표와 실행 상태는 바뀌지 않습니다.</span></div>
+      <button type="button" class="ghost btn-sm goal-btn">취소</button>
+      <button type="button" class="ghost btn-sm goal-btn">달성 기록</button>` : `<strong>현재 목표를 삭제할까요?</strong>
+      <button type="button" class="ghost btn-sm">목표 유지</button>
+      <button type="button" class="danger btn-sm">목표 삭제</button>`;
+    const [keep, confirm] = panel.querySelectorAll('button');
+    keep.onclick = () => { panel.remove(); onKeep(); };
+    panel.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); keep.click(); }
+    };
+    confirm.onclick = () => {
+      if (!panel.isConnected) return;
+      panel.remove();
+      onConfirm();
+    };
+    anchor.before(panel);
+    keep.focus({preventScroll:true});
+    return panel;
+  }
+
+  // This device's acknowledgement is independent of native Goal and SMART status.
+  function localAchievement(bar, actions, form, currentSession) {
+    const mark = makeBtn('달성', 'complete');
+    const undo = makeBtn('달성 해제', 'uncomplete');
+    const badge = document.createElement('span');
+    badge.dataset.goalLocal = '';
+    badge.setAttribute('role','status');
+    badge.textContent = '사용자 달성 확인 · 이 기기';
+    actions.before(badge);
+    actions.prepend(mark, undo);
+    let session, version, panel;
+    const key = () => 'ach.goal.confirmed.' + session;
+    const allowed = () => version && bar.isConnected && !isReadOnly() &&
+      !bar.hasAttribute('aria-busy') && currentSession?.() === session;
+    function refresh() {
+      let saved = false;
+      try { saved = !!version && localStorage.getItem(key()) === version; } catch {}
+      badge.hidden = undo.hidden = !saved;
+      mark.hidden = !version || saved;
+    }
+    function dismiss() {
+      if (!panel) return;
+      panel.remove();
+      panel = null;
+      actions.inert = form.inert = false;
+    }
+    function change(done) {
+      dismiss();
+      if (!allowed()) return;
+      try {
+        if (done) localStorage.setItem(key(), version);
+        else if (localStorage.getItem(key()) === version) localStorage.removeItem(key());
+      } catch { toast('이 기기에 달성 기록을 저장할 수 없습니다.', 4000, 'danger'); }
+      refresh();
+      (undo.hidden ? mark : undo).focus({preventScroll:true});
+    }
+    mark.onclick = () => {
+      if (panel || !allowed()) return;
+      actions.inert = form.inert = true;
+      panel = confirmGoal(form, () => { dismiss(); mark.focus({preventScroll:true}); }, () => change(true), true);
+    };
+    undo.onclick = () => change(false);
+    bar.syncAchievement = (goal, writable) => {
+      const sid = writable && !isReadOnly() && currentSession?.();
+      const next = sid && normalizeStatus(goal) !== 'done' && Number.isSafeInteger(goal?.goalVersion)
+        ? String(goal.goalVersion) : '';
+      if (session !== sid || version !== next) dismiss();
+      session = sid;
+      version = next;
+      refresh();
+    };
+  }
+
+  function createGoalBar(onSendCommand, currentSession) {
     const bar = document.createElement('section');
     bar.className = 'goal-bar';
     bar.setAttribute('data-session-goal', '');
@@ -51,19 +133,26 @@ window.HUB_GOAL_UI = (() => {
     badgeTxt.className = 'goal-badge-txt';
     badge.append(badgeIco, badgeTxt);
 
-    const obj = document.createElement('span');
-    obj.className = 'goal-objective';
+    const detail = document.createElement('details');
+    detail.className = 'goal-objective';
+    const obj = document.createElement('summary');
     obj.setAttribute('data-goal-objective', '');
+    detail.append(obj, document.createElement('div'));
+    const meter = document.createElement('progress');
+    meter.max = 100;
+    meter.setAttribute('aria-label', '목표 진행률');
+    meter.hidden = true;
 
     const actions = document.createElement('div');
     actions.className = 'goal-actions';
-    const btnDone = makeBtn('달성', 'clear');
+    const btnClear = makeBtn('종료', 'clear');
+    btnClear.title = '확인 후 현재 목표를 삭제합니다 (/goal clear)';
     const btnPause = makeBtn('중단', 'pause');
     const btnResume = makeBtn('재개', 'resume');
     const btnEdit = makeBtn('변경', 'edit');
-    actions.append(btnDone, btnPause, btnResume, btnEdit);
+    actions.append(btnPause, btnResume, btnEdit, btnClear);
 
-    main.append(badge, obj, actions);
+    main.append(badge, detail, actions);
 
     const form = document.createElement('form');
     form.className = 'goal-edit-form';
@@ -74,7 +163,7 @@ window.HUB_GOAL_UI = (() => {
     input.name = 'objective';
     input.setAttribute('aria-label', '새 세션 목표');
     input.placeholder = '새 목표를 입력하세요';
-    input.maxLength = 500;
+    input.maxLength = 12000;
     const btnSave = document.createElement('button');
     btnSave.type = 'submit';
     btnSave.className = 'primary btn-sm goal-btn';
@@ -82,11 +171,21 @@ window.HUB_GOAL_UI = (() => {
     const btnCancel = makeBtn('취소', 'cancel');
     form.append(input, btnSave, btnCancel);
 
-    bar.append(main, form);
+    badge.setAttribute('role', 'status');
+    bar.append(main, meter, form);
+    localAchievement(bar, actions, form, currentSession);
 
-    const send = (cmd) => {
-      if (isReadOnly()) return;
-      onSendCommand?.(cmd);
+    const send = async (cmd) => {
+      if (isReadOnly() || bar.hasAttribute('aria-busy')) return;
+      bar.setAttribute('aria-busy','true');
+      actions.inert = true;
+      try {
+        const result = await onSendCommand?.(cmd);
+        // PTY Screen::idle reserves 1s after input for the CLI to draw a new prompt.
+        if (result?.ok) await new Promise(resolve => setTimeout(resolve,1000));
+      }
+      catch (e) { toast(e.message || '목표 명령을 전송할 수 없습니다.', 4000, 'danger'); }
+      finally { actions.inert = false; bar.removeAttribute('aria-busy'); }
     };
 
     const closeEdit = (restoreFocus = false) => {
@@ -107,7 +206,7 @@ window.HUB_GOAL_UI = (() => {
     };
 
     btnEdit.setAttribute('aria-expanded', 'false');
-    btnDone.addEventListener('click', () => send('/goal clear'));
+    btnClear.addEventListener('click', () => send('/goal clear'));
     btnPause.addEventListener('click', () => send('/goal pause'));
     btnResume.addEventListener('click', () => send('/goal resume'));
     btnEdit.addEventListener('click', () => (form.hidden ? openEdit() : closeEdit(true)));
@@ -118,7 +217,7 @@ window.HUB_GOAL_UI = (() => {
         e.preventDefault();
         e.stopPropagation();
         closeEdit(true);
-      } else if (e.key === 'Enter' && e.isComposing) {
+      } else if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) {
         e.preventDefault();
       }
     });
@@ -128,6 +227,10 @@ window.HUB_GOAL_UI = (() => {
       e.stopPropagation();
       if (isReadOnly()) return closeEdit(true);
       const next = input.value.trim();
+      if (/^(clear|pause|resume|status)$/i.test(next)) {
+        toast('명령어와 구별할 수 있도록 목표 내용을 구체적으로 입력하세요.');
+        return input.focus();
+      }
       if (!next) {
         input.focus();
         return;
@@ -139,11 +242,16 @@ window.HUB_GOAL_UI = (() => {
     return bar;
   }
 
-  function paintGoal(goalBar, goal) {
+  function paintGoal(goalBar, goal, writable = true) {
     if (!goalBar || !(goalBar instanceof Element)) return;
+    goalBar.syncAchievement?.(goal, writable);
     if (!goal || typeof goal !== 'object') {
       goalBar.hidden = true;
       goalBar.removeAttribute('data-goal-status');
+      goalBar.querySelector('.goal-edit-form').hidden = true;
+      goalBar.querySelector('.goal-edit-input').value = '';
+      goalBar.querySelector('[data-goal-action="edit"]').setAttribute('aria-expanded','false');
+      goalBar.querySelector('.goal-objective').open = false;
       return;
     }
     const text = String(goal.objective ?? goal.text ?? goal.goal ?? goal.title ?? '').trim();
@@ -167,10 +275,16 @@ window.HUB_GOAL_UI = (() => {
     if (obj) {
       obj.textContent = text || '목표 내용이 비어 있습니다.';
       obj.title = text;
+      obj.nextElementSibling.textContent = text;
     }
 
-    const ro = isReadOnly();
-    const btnDone = goalBar.querySelector('[data-goal-action="clear"]');
+    const meter = goalBar.querySelector('progress');
+    const percent = status === 'done' ? 100 : goal.percent;
+    meter.hidden = !Number.isFinite(percent);
+    if (!meter.hidden) meter.value = Math.max(0, Math.min(100, percent));
+    const ro = isReadOnly() || !writable;
+    goalBar.querySelector('.goal-actions').hidden = ro;
+    const btnClear = goalBar.querySelector('[data-goal-action="clear"]');
     const btnPause = goalBar.querySelector('[data-goal-action="pause"]');
     const btnResume = goalBar.querySelector('[data-goal-action="resume"]');
     const btnEdit = goalBar.querySelector('[data-goal-action="edit"]');
@@ -179,7 +293,7 @@ window.HUB_GOAL_UI = (() => {
 
     if (btnPause) btnPause.hidden = status !== 'active' && status !== 'confirm';
     if (btnResume) btnResume.hidden = status !== 'paused';
-    if (btnDone) btnDone.disabled = ro;
+    if (btnClear) btnClear.disabled = ro;
     if (btnPause) btnPause.disabled = ro;
     if (btnResume) btnResume.disabled = ro;
     if (btnEdit) btnEdit.disabled = ro;
@@ -354,5 +468,5 @@ window.HUB_GOAL_UI = (() => {
     };
   }
 
-  return { createGoalBar, paintGoal, parseNonBottomPrompt };
+  return { createGoalBar, paintGoal, parseNonBottomPrompt, confirmClear: confirmGoal };
 })();

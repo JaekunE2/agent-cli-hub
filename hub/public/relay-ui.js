@@ -12,11 +12,11 @@
     const life = new AbortController();
     const local = !window.HUB_RELAY && !window.HUB_RELAY_BASE && !location.pathname.startsWith('/h/')
       && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-    let retryStatus, revision = 0, saving = false;
+    let retryStatus, pairTimer, pairExpiry = 0, revision = 0, saving = false;
     const d = openDrawer({
       title: '릴레이 · 외부 기기',
       width: 520,
-      onClose: () => { clearTimeout(retryStatus); life.abort(); },
+      onClose: () => { clearTimeout(retryStatus); clearTimeout(pairTimer); life.abort(); },
       focus: true,
       bodyHTML: `<div data-rl-root style="display:flex;flex-direction:column;gap:var(--sp-3);overflow-wrap:anywhere">
         <div class="ums" data-rl-note>릴레이 설정과 기기 등록·해제는 허브 PC에서 할 수 있습니다.</div>
@@ -52,20 +52,21 @@
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <input class="btn-sm" data-rl-label aria-label="기기 별칭" placeholder="기기 별칭" style="flex:1;min-width:140px">
             <select class="btn-sm" data-rl-role aria-label="권한">
-              <option value="full">전체 권한</option>
               <option value="readonly">읽기 전용</option>
+              <option value="full">전체 권한</option>
             </select>
             <button type="button" class="primary btn-sm" data-rl-pair-new disabled>코드·QR 발급</button>
           </div>
+          <small class="ums">읽기 전용 기기는 세션을 열람할 수 있습니다. 제어는 전체 권한이 필요하며 알림 답장은 기기에서 별도로 허용합니다.</small>
           <div data-rl-pair-box hidden style="display:flex;flex-direction:column;gap:8px;align-items:center;padding-top:6px;border-top:1px solid var(--line)">
             <img data-rl-qr alt="기기 페어링 QR" style="width:180px;height:180px;border-radius:8px;background:#fff;padding:6px">
             <div style="font-family:var(--mono);font-size:20px;font-weight:700;letter-spacing:2px" data-rl-code></div>
             <div class="row" style="gap:6px;width:100%">
-              <input class="btn-sm" readonly data-rl-pair-url style="min-width:0;flex:1;font-size:11.5px">
+              <input class="btn-sm" aria-label="기기 페어링 링크" readonly data-rl-pair-url style="min-width:0;flex:1;font-size:11.5px">
               <button type="button" class="btn-sm" data-rl-copy-pair>링크 복사</button>
             </div>
-            <div class="ums" data-rl-pair-exp></div>
           </div>
+          <div class="ums" role="status" data-rl-pair-exp hidden></div>
         </section>
       </div>`,
     });
@@ -80,6 +81,17 @@
     const devList = $('[data-rl-dev-list]', root);
     const pairBtn = $('[data-rl-pair-new]', root);
     const pairBox = $('[data-rl-pair-box]', root);
+    const pairInfo = $('[data-rl-pair-exp]', root);
+    const clearPair = (expired=false) => {
+      clearTimeout(pairTimer);
+      pairExpiry=0;
+      pairBox.hidden=true;
+      $('[data-rl-pair-url]', root).value='';
+      $('[data-rl-code]', root).textContent='';
+      $('[data-rl-qr]', root).removeAttribute('src');
+      pairInfo.textContent=expired?'페어링 코드가 만료됐습니다. 새 코드를 발급하세요.':'';
+      pairInfo.hidden=!expired;
+    };
     const showControls = allowed => {
       $('[data-rl-note]', root).hidden = allowed;
       for (const el of root.querySelectorAll('[data-rl-manage]')) el.hidden = !allowed;
@@ -110,6 +122,7 @@
     };
     const paint = (st) => {
       clearTimeout(retryStatus);
+      if (!st.enabled || st.relayUrl!==curStatus?.relayUrl || st.canManage===false) clearPair();
       curStatus = st;
       if (!d.isConnected) return;
       const canManage = st.canManage ?? local;
@@ -139,7 +152,7 @@
       const devs = st.devices || [];
       const maxDev = st.maxDevices || 3;
       if (unknown || st.devicesVerified === false) {
-        pairBtn.disabled = false;
+        pairBtn.disabled = true;
         return unavailable();
       }
       devTitle.textContent = `등록된 외부 기기 (${devs.length} / ${maxDev})`;
@@ -147,7 +160,7 @@
       pairBtn.title = devs.length >= maxDev ? `최대 ${maxDev}대 제한에 도달했습니다. 기존 기기의 등록을 해제하세요.` : '';
       devList.innerHTML = devs.length ? devs.map((dev) => `<div class="row" style="justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line);flex-wrap:wrap">
         <div style="min-width:0;flex:1">
-          <div><strong>${esc(dev.label || '외부 기기')}</strong> <span class="badge ${dev.role === 'readonly' ? '' : 'c'}">${dev.role === 'readonly' ? '읽기 전용' : '전체'}</span></div>
+          <div><strong>${esc(dev.label || '외부 기기')}</strong> <span class="badge ${dev.role === 'full' ? 'c' : ''}">${dev.expiresAt && dev.expiresAt<=Date.now() ? '만료됨' : dev.role === 'readonly' ? '읽기 전용' : dev.role === 'full' ? '전체' : '권한 확인 불가'}</span></div>
           <div class="ums">${[dev.lastSeenAt && `최근 접속 ${esc(fmtTime(dev.lastSeenAt))}`, dev.expiresAt && `만료 ${esc(fmtTime(dev.expiresAt))}`].filter(Boolean).join(' · ')}</div>
         </div>
         ${canManage ? `<button type="button" class="btn-sm danger ghost" data-rl-revoke="${esc(dev.id)}">등록 해제</button>` : ''}
@@ -210,6 +223,7 @@
           return copyText(curStatus?.fixedUrl || '', '고정 URL을 복사했습니다.');
         }
         if (btn.hasAttribute('data-rl-copy-pair')) {
+          if (pairExpiry<=Date.now()) return clearPair(true);
           return copyText($('[data-rl-pair-url]', root).value || '', '페어링 링크를 복사했습니다.');
         }
         if (btn.hasAttribute('data-rl-toggle')) {
@@ -233,16 +247,23 @@
         }
         if (btn.hasAttribute('data-rl-pair-new')) {
           btn.disabled = true;
+          clearPair();
+          const relay=curStatus.relayUrl, role=$('[data-rl-role]', root).value;
           const res = await api('/api/relay/pair-code', {
             method: 'POST', requireOk: true,
-            body: { label: $('[data-rl-label]', root).value.trim(), role: $('[data-rl-role]', root).value },
+            body: { label: $('[data-rl-label]', root).value.trim(), role },
           });
+          if (!d.isConnected || relay!==curStatus.relayUrl || !curStatus.enabled) return;
+          if (!Number.isSafeInteger(res.expiresAt) || res.expiresAt<=Date.now()) return clearPair(true);
+          pairExpiry=res.expiresAt;
+          pairTimer=setTimeout(()=>clearPair(true),pairExpiry-Date.now()+10);
           pairBox.hidden = false;
           $('[data-rl-code]', root).textContent = res.code || '';
           $('[data-rl-pair-url]', root).value = res.pairUrl || '';
           const qrImg = $('[data-rl-qr]', root);
           if (res.qrDataUrl) { qrImg.src = res.qrDataUrl; qrImg.hidden = false; } else { qrImg.hidden = true; }
-          $('[data-rl-pair-exp]', root).textContent = `만료 시각: ${fmtTime(res.expiresAt)} (1회용)`;
+          pairInfo.hidden=false;
+          pairInfo.textContent=`${role==='full'?'전체 권한':'읽기 전용'} · ${fmtTime(pairExpiry)} 만료 (1회용)`;
           toast('5분 1회용 페어링 코드를 발급했습니다.');
           return;
         }

@@ -11,6 +11,24 @@ function memoryLocation(view,cwd,refresh){
     </div><small aria-live="polite"></small></details>`;
   const msg=$('small',host);
   const request=body=>api('/api/project-memory',{method:'POST',requireOk:true,body:{cwd,...body}});
+  if(cwd&&!remoteHubReads&&typeof memorySearch==='function'){
+    if(state.callDigest&&typeof memoryTranscripts==='function')view.transcripts=memoryTranscripts(view,cwd,request);
+    memorySearch(view,body=>request({projectId:view.transcripts?.projectId,...body}));
+    const save=$('[data-save]',view);
+    if(save){
+      const share=document.createElement('button');
+      share.type='button';
+      share.textContent='공용 위키로 복사…';
+      share.dataset.memoryShare='';
+      share.onclick=()=>{
+        const input=$('textarea',view),text=input.value.trim();
+        if(!text){input.focus();return toast('공유할 내용을 먼저 입력하세요.')}
+        openSharedLibrary({draft:{text,title:''},editDraft:true});
+      };
+      save.parentElement.style.flexWrap='wrap';
+      save.after(share);
+    }
+  }
   let current;
   async function load(){
     current=await request({action:'location'});

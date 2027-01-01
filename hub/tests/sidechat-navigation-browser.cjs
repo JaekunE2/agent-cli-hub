@@ -26,7 +26,12 @@ async function run({p,panel,feed,field,open,change,jobs,cancels}){
   assert.equal(await field.inputValue(),'다음 질문');
   jobs[1].finish('다른 세션 답변');
   assert.ok(await feed.evaluate(e=>e._jumpToIndex(12)));
-  await feed.locator('.msg.target[data-gi="12"]').waitFor();
+  const landed=feed.locator('.msg-jump-flash[data-gi="12"]');
+  await landed.waitFor();
+  assert.ok(await landed.evaluate(node=>{
+    const box=node.closest('.chat-scroll').getBoundingClientRect(),r=node.getBoundingClientRect();
+    return Math.abs(box.top-r.top)<2&&r.bottom<=box.bottom+1;
+  }));
   await panel.locator('[data-sc-cancel]').waitFor();
   jobs[0].finish('검토 결과');
   await panel.getByText('검토 결과',{exact:true}).waitFor();

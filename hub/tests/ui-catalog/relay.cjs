@@ -12,9 +12,9 @@ module.exports=async (p,shot)=>{
     return r.fulfill({path:path.join(root,name==='client.js'?'admin.js':name||'index.html')})
   })
   await p.goto(p.base)
-  await p.waitForFunction(()=>booted&&window.hubSakuga?.enabled())
+  await p.readyVisuals()
   await p.evaluate(()=>{
-    window.pickleChat={}
+    window.pickleChat={read:async()=>[],attach(){},subscribe:()=>()=>{}}
     const frame=document.createElement('iframe')
     frame.src='/app-ai-relay/mock/'
     frame.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000'

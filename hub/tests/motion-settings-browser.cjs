@@ -104,41 +104,29 @@ const path = require('node:path');
       assert.deepEqual(motion, [[45, 0], true, 43, 12, true, true, true]);
       assert.equal(await page.evaluate(() => Object.keys(SakugaFX.words).length), 38);
       if (width === 360) {
-        await page.locator('.sk-samples summary').click();
-        const picker = page.locator('.sk-samples select');
-        const search = page.locator('#skSearch');
-        await search.fill('첨부');
-        await search.press('ArrowDown');
-        assert.match(await page.locator('#skMatch').innerText(), /첨부/);
-        const first = await picker.inputValue();
-        await page.locator('.sk-picker [data-step="1"]').click();
-        assert.notEqual(await picker.inputValue(), first);
+        const search = page.locator('.settings-find input');
+        await search.fill('효과 강도');
+        await search.press('Enter');
+        const vfx = page.locator('#hubVfx');
+        assert(await vfx.evaluate(el=>document.activeElement===el));
+        await vfx.click();
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Enter');
+        assert.equal(await vfx.inputValue(),'subtle');
+        await vfx.click();
+        await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('Enter');
+        assert.equal(await vfx.inputValue(),'vivid');
         await search.fill('no-match-xyz');
         await search.press('Enter');
-        assert.ok(await picker.isDisabled());
-        assert.equal(await page.locator('.sk-samples iframe').count(), 0);
+        assert.equal(await page.locator('.settings-find [role=status]').innerText(), '결과 없음');
+        assert(await vfx.isHidden());
         await search.press('Escape');
-        const samples = await picker.evaluate(el => Array.from(el.options, o => o.value));
-        assert.equal(samples.filter(name => name.startsWith('fx-')).length, 51);
-        assert.equal(samples.filter(name => !name.startsWith('fx-')).length, 31);
-        for (const name of samples) {
-          await picker.selectOption(name);
-          assert.match(await page.locator('#skMatch').innerText(), /^(적용 위치|예제 전용) · .+/);
-          if (name.startsWith('fx-')) {
-            await page.locator('.sk-samples iframe').evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
-            const frame = page.frameLocator('.sk-samples iframe');
-            await frame.getByRole('button',{name:'다시 재생'}).click();
-            await frame.locator('canvas.sakuga-fx').waitFor({state:'attached'});
-            continue;
-          }
-          const tag = 'sakuga-' + (name === 'secondary' ? 'button' : name);
-          const preview = page.frameLocator('.sk-samples iframe').locator('main > ' + tag).last();
-          await preview.waitFor({ state: 'attached' });
-          assert.ok(await preview.evaluate(el => el.ready && el.shadowRoot.childElementCount), tag);
-        }
+        assert.equal(await search.inputValue(),'');
+        await require('./sakuga-preview-fixture.cjs')(page);
       }
       await control.selectOption('off');
-      await page.waitForSelector('.sk-samples iframe, .smart-switch sakuga-toggle', {state:'detached'});
+      await page.waitForSelector('iframe[data-preview], .smart-switch sakuga-toggle', {state:'detached'});
       assert.deepEqual(errors, []);
     }
     console.log('PASS motion modes, storage, particle cleanup');

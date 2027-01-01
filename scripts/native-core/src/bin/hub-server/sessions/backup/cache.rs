@@ -11,6 +11,7 @@ impl Key{
 }
 #[derive(Default)]
 pub(super) struct Window{
+    pub compressed_sha256:[u8;32],
     rows:VecDeque<(V,usize)>,bytes:usize,end:usize,pub total:usize,pub skipped:usize
 }
 impl Window{
@@ -41,12 +42,12 @@ impl Window{
     }
 }
 static SLOT:Mutex<Option<(Key,Window,Instant)>>=Mutex::new(None);
-pub(super) fn get(key:&Key,id:&str,before:usize)->Option<V>{
+pub(super) fn get(key:&Key,id:&str,before:usize)->Option<(V,[u8;32])>{
     let mut slot=SLOT.lock().ok()?;
     let (k,w,at)=slot.as_mut()?;
     if k!=key||at.elapsed()>=TTL{return None}
     *at=Instant::now();
-    w.page(id,before)
+    Some((w.page(id,before)?,w.compressed_sha256))
 }
 pub(super) fn clear(){if let Ok(mut slot)=SLOT.lock(){*slot=None}}
 pub(super) fn put(key:Key,w:Window){

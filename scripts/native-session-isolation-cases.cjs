@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),a=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
-module.exports=async({dir,sub,work,git,post,relay})=>{
+module.exports=async({dir,sub,work,git,post,relay,h})=>{
   const list=()=>git('worktree','list','--porcelain');
   const branches=()=>git('for-each-ref','--format=%(refname)','refs/heads');
   const start=list(),head=git('rev-parse','HEAD'),branch=git('branch','--show-current');
@@ -27,6 +27,8 @@ module.exports=async({dir,sub,work,git,post,relay})=>{
   const result=await relay('full',phone,200);
   a.ok(result.isolatedBranch);a.equal(result.cwd,undefined);
   a.equal(result.pid,undefined);a.notEqual(result.id,x.id);
+  const overview=await(await h.api('overview')).json();
+  for(const id of [source.id,x.id,result.id])a.equal(overview.terms.find(t=>t.id===id)?.exited,null);
   const ready=list(),known=branches();
   await post({cwd:x.cwd,isolateWorktree:true},409);
   const file=dir+'/data/workspace-contexts.json';

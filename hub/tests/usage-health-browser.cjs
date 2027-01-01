@@ -8,7 +8,7 @@ const assert=require('node:assert/strict');
     res.end(JSON.stringify({local:{version:'1.2.3'},available:{tag:'v2.0.0'}}));
     return true;
   });
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--disable-gpu']});
   try{
     const page=await browser.newPage();
     const errors=[];

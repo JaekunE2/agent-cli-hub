@@ -66,18 +66,22 @@ const {chromium}=require('playwright')
     assert.deepEqual(await p.evaluate(()=>blasts),[[78,112]])
     const result=await p.evaluate(async()=>{
       const host=document.createElement('div')
-      host.innerHTML='<div class="msg" data-mi="0"><button data-copy-mi hidden></button></div>'
+      host.innerHTML='<div class="msg" data-mi="0"><button data-quote-mi hidden></button><span>Selectable message</span></div>'
       document.body.append(host)
       HUB_UX.bindMessageSwipe(host)
       const msg=host.firstChild
-      let writes=0
-      msg.firstChild.onclick=()=>{ writes++; copyText('test',msg.firstChild) }
+      let quotes=0
+      msg.firstChild.onclick=()=>{ quotes++ }
       function swipe(dx,end){
         for(const type of ['touchstart','touchmove',end]){
           const touch={clientX:180+(type==='touchstart'?0:dx),clientY:107}
           msg.dispatchEvent(Object.assign(new Event(type,{bubbles:true}),{touches:[touch],changedTouches:[touch]}))
         }
       }
+      getSelection().selectAllChildren(msg.lastChild)
+      swipe(-68,'touchend')
+      if(quotes||msg.style.transform) throw Error('Selection triggered swipe')
+      getSelection().removeAllRanges()
       swipe(-50,'touchend')
       swipe(-60,'touchcancel')
       swipe(-68,'touchend')
@@ -85,9 +89,9 @@ const {chromium}=require('playwright')
       navigator.clipboard.writeText=async()=>{throw Error('blocked')}
       document.execCommand=()=>false
       await copyText('test',probe)
-      return {writes,blasts}
+      return {quotes,blasts}
     })
-    assert.deepEqual(result,{writes:1,blasts:[[78,112],[112,107]]})
+    assert.deepEqual(result,{quotes:1,blasts:[[78,112]]})
     const motion=await p.evaluate(async()=>{
       const shell=document.createElement('div')
       shell.className='chat-shell'

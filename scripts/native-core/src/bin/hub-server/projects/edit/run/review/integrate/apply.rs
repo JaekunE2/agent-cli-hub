@@ -1,5 +1,6 @@
 use super::*;
 mod save;
+mod final_review;
 pub(super) fn run(h:&Hub,b:&V,item:&V)->Output{
     let prev=&item["preview"];
     let resolved=item["extra"]["answer"].is_object();
@@ -40,9 +41,12 @@ pub(super) fn run(h:&Hub,b:&V,item:&V)->Output{
             .ok_or_else(||conflict("Git에서 반영되지 않았습니다. 작업 폴더와 브랜치를 확인하세요."))?;
     }
     let current=if v["already"]==true{head}else{tip};
-    if repository::guard(dir,current).as_deref()!=Some(branch){return Err(changed())}
-    let next=save::mark(h,b,p,t,&v,current,timing,result)?;
+    let review=final_review::read(dir,branch,current,!rows(&v["checkIds"]).is_empty(),&result);
+    let next=save::mark(h,b,p,t,&v,&review,timing,result)?;
+    if review["ok"]!=true{
+        return Err(conflict("Git 반영 후 읽기 전용 최종 검토에서 변경이 발견되었습니다. 작업 카드를 확인하세요."))
+    }
     drop(_pin);
     auto::trigger(h.clone(),&next);
-    Ok(json!({"ok":true,"integrated":true,"already":v["already"],"tip":current}))
+    Ok(json!({"ok":true,"integrated":true,"already":v["already"],"tip":current,"finalReview":review}))
 }

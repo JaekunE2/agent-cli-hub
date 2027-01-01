@@ -6,7 +6,7 @@ const site=require('./web-push-site');
   const app=await site();
   const b=await chromium.launch({args:['--disable-gpu']});
   try {
-    const page=await b.newPage({viewport:{width:320,height:650},isMobile:true,hasTouch:true});
+    const page=await app.open(b,{viewport:{width:320,height:650},isMobile:true,hasTouch:true});
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(7500);
@@ -43,7 +43,7 @@ const site=require('./web-push-site');
     assert.equal(await permission.textContent(),'허용됨');
     assert.equal(await registration.textContent(),'등록됨');
     await page.getByText(/푸시 서비스가 요청/).waitFor();
-    assert.deepEqual(app.messages,[{status:'test'}]);
+    await require('./web-push-contract.cjs').verifyTest(app,page);
     assert.equal(await page.evaluate(()=>requests),1);
     assert.ok(await page.evaluate(()=>document.querySelector('.push-device').scrollWidth<=innerWidth));
     await page.evaluate(async()=>{state.notifyEnabled=true;await notifyTerminal('7','private',false);});
@@ -64,6 +64,6 @@ const site=require('./web-push-site');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('.push-device').count(),0);
     assert.deepEqual(errors,[]);
-    console.log('PASS mobile opt-in, encrypted test, no duplicate, unsubscribe');
+    console.log('PASS mobile opt-in, test request and worker notice, no duplicate, unsubscribe');
   } finally {await b.close();await app.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

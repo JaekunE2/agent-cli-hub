@@ -1,4 +1,3 @@
-import {createRequire} from 'node:module'
 import {createHmac,timingSafeEqual} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -7,8 +6,19 @@ import {local,hub,hubDir} from './config.mjs'
 import {direct} from './direct.mjs'
 import {directAgent} from './integrated-plan.mjs'
 import {peers} from './peers.mjs'
+import {nativeGate} from './native-team.mjs'
 
 const token=()=>readFileSync(join(hubDir,'.token'),'utf8').trim()
+export const nativeTeam=nativeGate(hub,(label,raw='')=>{
+  const key=token()
+  if(!key)throw Error()
+  return createHmac('sha256',key).update(label).update(raw).digest()
+})
+// This contract is verified by the native Hub's single-use relay workflow gate.
+export function signWorkflow(key,{workflowId,issuedAt,agent,question}){
+  return createHmac('sha256',key)
+    .update(JSON.stringify(['relay-workflow-v1',workflowId,issuedAt,agent,question])).digest('hex')
+}
 export function authorized(key){
   if(!key)return false
   const secret=token()
@@ -88,8 +98,7 @@ export function connect(config,stopped){
     progress('Hub 승인 또는 답변 대기')
     const data={question:text,agent:name,caller:'ai',stream:false,allowReadTools:false,
       workflowId:config.id,issuedAt:Date.now()}
-    const {sign}=createRequire(import.meta.url)(join(hubDir,'relay-workflow.js'))
-    const {reply}=await request('transcript/sidechat',data,sign(token(),data))
+    const {reply}=await request('transcript/sidechat',data,signWorkflow(token(),data))
     if(reply==='(응답 없음)')throw Error('응답을 확인할 수 없습니다.')
     return reply
   }

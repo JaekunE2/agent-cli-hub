@@ -52,8 +52,9 @@ pub fn merge(old:&V,p:&V,now:i64)->V{
                 if cleaned.len()>=64{break}
                 if k.is_empty()||k.len()>48||matches!(k.as_str(),"__proto__"|"constructor"|"prototype")
                     ||!k.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){continue}
-                let Some(chord)=v.as_str().map(str::trim)else{continue};
-                if chord.is_empty()||chord.chars().count()>40||chord.chars().any(char::is_control){continue}
+                let Some(raw)=v.as_str()else{continue};
+                let chord=raw.trim(); // An explicit empty binding disables this action.
+                if !raw.is_empty()&&chord.is_empty()||chord.chars().count()>40||chord.chars().any(char::is_control){continue}
                 cleaned.insert(k.clone(),json!(chord));
             }
             if cleaned.is_empty(){
@@ -83,17 +84,18 @@ mod tests{
             "prototype":"Ctrl+X",
             "bad space":"Ctrl+B",
             "empty_chord":"   ",
+            "disabled":"",
             "too_long_chord":"x".repeat(41),
             "non_str":123
         });
         patch.as_object_mut().unwrap().insert("a".repeat(49),json!("Ctrl+L"));
         let merged=merge(&old,&json!({"shortcuts":patch}),100);
-        assert_eq!(merged["shortcuts"],json!({"cmd.open":"Ctrl+K","nav_home":"Alt+1"}));
+        assert_eq!(merged["shortcuts"],json!({"cmd.open":"Ctrl+K","nav_home":"Alt+1","disabled":""}));
         assert_eq!(merged["updatedAt"],100);
 
         // Omitting shortcuts preserves existing map
         let kept=merge(&merged,&json!({"theme":"light"}),200);
-        assert_eq!(kept["shortcuts"],json!({"cmd.open":"Ctrl+K","nav_home":"Alt+1"}));
+        assert_eq!(kept["shortcuts"],merged["shortcuts"]);
 
         // Cap at 64 entries
         let mut many=serde_json::Map::new();

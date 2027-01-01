@@ -6,17 +6,34 @@ const MAX_DIRS: usize = 200;
 const LS_TIMEOUT_SECS: u64 = 10;
 
 pub fn diagnose_ssh_error(raw: &str) -> (&'static str, &'static str) {
+    const MESSAGES: &[(&str,&str)] = &[
+        ("sftp_only","SFTP 전용 서버에서는 폴더를 탐색하거나 원격 CLI를 실행할 수 없습니다. SSH 셸을 지원하는 서버를 선택하세요."),
+        ("missing_cli","SSH 클라이언트를 찾을 수 없습니다. OpenSSH 설치 상태를 확인하세요."),
+        ("host_key_failed","호스트 키 검증에 실패했습니다. known_hosts 등록 상태를 확인하세요."),
+        ("timeout","원격 서버 연결 시간이 초과되었습니다. 네트워크와 방화벽을 확인하세요."),
+        ("connection_refused","원격 서버가 연결을 거부했습니다. SSH 포트와 sshd 실행 상태를 확인하세요."),
+        ("unreachable","원격 서버에 도달할 수 없습니다. 호스트 주소(DNS)와 네트워크 연결을 확인하세요."),
+        ("ssh_failed","원격 서버 연결에 실패했습니다. SSH 주소, known_hosts 등록 및 인증 정보를 확인하세요."),
+        ("auth_failed","SSH 인증에 실패했습니다. 사용자명, SSH 키 또는 비밀번호를 확인하세요."),
+        ("connection_closed","원격 서버와의 연결이 예기치 않게 종료되었습니다."),
+    ];
+    let code = ssh_code(raw);
+    MESSAGES.iter().copied().find(|(_,msg)|raw==*msg)
+        .or_else(||MESSAGES.iter().copied().find(|(key,_)|code==*key))
+        .expect("known SSH error code")
+}
+fn ssh_code(raw:&str)->&'static str {
     let lower = raw.to_ascii_lowercase();
+    if lower.contains("this service allows sftp connections only") || lower.contains("sftp-only server") {
+        return "sftp_only";
+    }
     if lower.contains("openssh")
         || lower.contains("ssh.exe")
         || lower.contains("command not found")
         || lower.contains("클라이언트를 확인")
         || (lower.contains("ssh") && lower.contains("no such file"))
     {
-        return (
-            "missing_cli",
-            "SSH 클라이언트를 찾을 수 없습니다. OpenSSH 설치 상태를 확인하세요.",
-        );
+        return "missing_cli";
     }
     if lower.contains("host key verification failed")
         || lower.contains("remote host identification has changed")
@@ -25,28 +42,19 @@ pub fn diagnose_ssh_error(raw: &str) -> (&'static str, &'static str) {
         || lower.contains("rejectpolicy")
         || lower.contains("not found in known_hosts")
     {
-        return (
-            "host_key_failed",
-            "호스트 키 검증에 실패했습니다. known_hosts 등록 상태를 확인하세요.",
-        );
+        return "host_key_failed";
     }
     if lower.contains("timed out")
         || lower.contains("timeout")
         || lower.contains("제시간에 응답하지")
     {
-        return (
-            "timeout",
-            "원격 서버 연결 시간이 초과되었습니다. 네트워크와 방화벽을 확인하세요.",
-        );
+        return "timeout";
     }
     if lower.contains("connection refused")
         || lower.contains("econnrefused")
         || lower.contains("refused")
     {
-        return (
-            "connection_refused",
-            "원격 서버가 연결을 거부했습니다. SSH 포트와 sshd 실행 상태를 확인하세요.",
-        );
+        return "connection_refused";
     }
     if lower.contains("could not resolve hostname")
         || lower.contains("name or service not known")
@@ -59,17 +67,11 @@ pub fn diagnose_ssh_error(raw: &str) -> (&'static str, &'static str) {
         || lower.contains("unreachable")
         || lower.contains("dns")
     {
-        return (
-            "unreachable",
-            "원격 서버에 도달할 수 없습니다. 호스트 주소(DNS)와 네트워크 연결을 확인하세요.",
-        );
+        return "unreachable";
     }
     // Generic ssh::OFFLINE mentions "인증 정보"; classify it as ssh_failed instead of auth_failed.
     if raw.contains("known_hosts 등록 및 인증 정보") {
-        return (
-            "ssh_failed",
-            "원격 서버 연결에 실패했습니다. SSH 주소, known_hosts 등록 및 인증 정보를 확인하세요.",
-        );
+        return "ssh_failed";
     }
     if lower.contains("permission denied")
         || lower.contains("authentication failed")
@@ -83,10 +85,7 @@ pub fn diagnose_ssh_error(raw: &str) -> (&'static str, &'static str) {
         || lower.contains("키 파일")
         || lower.contains("인증")
     {
-        return (
-            "auth_failed",
-            "SSH 인증에 실패했습니다. 사용자명, SSH 키 또는 비밀번호를 확인하세요.",
-        );
+        return "auth_failed";
     }
     if lower.contains("connection reset")
         || lower.contains("broken pipe")
@@ -94,15 +93,9 @@ pub fn diagnose_ssh_error(raw: &str) -> (&'static str, &'static str) {
         || lower.contains("kex_exchange_identification")
         || lower.contains("banner exchange")
     {
-        return (
-            "connection_closed",
-            "원격 서버와의 연결이 예기치 않게 종료되었습니다.",
-        );
+        return "connection_closed";
     }
-    (
-        "ssh_failed",
-        "원격 서버 연결에 실패했습니다. SSH 주소, known_hosts 등록 및 인증 정보를 확인하세요.",
-    )
+    "ssh_failed"
 }
 
 pub(crate) fn validate_path(raw: &str) -> std::result::Result<String, &'static str> {
@@ -362,6 +355,7 @@ mod tests {
                 "ssh: connect to host 10.0.0.2 port 2222: Connection refused".into(),
                 "connection_refused",
             ),
+            ("This service allows sftp connections only.".into(), "sftp_only"),
             ("Host key verification failed.".into(), "host_key_failed"),
             ("REMOTE HOST IDENTIFICATION HAS CHANGED!".into(), "host_key_failed"),
             ("운영 체제의 OpenSSH 클라이언트를 확인하세요.".into(), "missing_cli"),
@@ -371,6 +365,7 @@ mod tests {
             let (code, msg) = diagnose_ssh_error(&raw);
             assert_eq!(code, expected_code, "raw={raw}");
             assert!(!msg.is_empty());
+            assert_eq!(diagnose_ssh_error(msg),(code,msg));
             assert!(!msg.contains(secret));
             assert!(!msg.contains(password));
         }

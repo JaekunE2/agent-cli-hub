@@ -36,63 +36,45 @@ for(const name of names){
 assert.equal(expected.size,0,'Installer omitted staged files');
 for(const f of ['agent-cli-hub.exe','runtime/hub-server.exe','runtime/ptyhost.exe','runtime/hub-import.exe','runtime/ccd.exe'])
   assert(names.includes(f),'Missing native entry '+f);
-const child=cp.spawn(zip,['x','-so','-bd',...setup.map(n=>'-x!'+n.replaceAll('/','\\')),exe],{stdio:['ignore','pipe','inherit'],windowsHide:true});
-let i=0,pos=0,file=Buffer.alloc(0);
-function advance(){
-  while(pos===file.length&&i<names.length){
-    file=fs.readFileSync(path.join(root,names[i++]));
-    pos=0;
-  }
-}
-child.stdout.on('data',chunk=>{
-  for(let offset=0;offset<chunk.length;){
-    advance();
-    const n=Math.min(file.length-pos,chunk.length-offset);
-    assert(n&&file.subarray(pos,pos+n).equals(chunk.subarray(offset,offset+n)),
-      'Installer content mismatch at '+names[i-1]);
-    pos+=n;
-    offset+=n;
-  }
-});
-child.on('close',code=>{
-  assert.equal(code,0,'7-Zip extraction failed');
-  advance();
-  assert(i===names.length&&pos===file.length,'Truncated installer payload');
+const {compare,zipFiles}=require('./check-archive-content.cjs');
+async function verify(){
+  await compare(zip,exe,root,names,setup);
   assert.equal(digest(),before,'Installer changed during verification');
   fs.writeFileSync(exe+'.sha256',before+'  '+path.basename(exe)+'\n');
-  console.log('Verified installer payload files:',i);
+  console.log('Verified installer payload files:',names.length);
   const base=path.resolve(root,'..');
   const manifestPath=path.join(base,'update-manifest.json');
-  if(fs.existsSync(manifestPath)){
-    const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
-    assert(manifest&&typeof manifest==='object','Invalid update-manifest.json');
-    assert(typeof manifest.version==='string'&&manifest.version.trim().length>0,'Missing manifest version');
-    assert(Number.isInteger(manifest.fileCount)&&Array.isArray(manifest.entries),'Invalid manifest entries');
-    assert.equal(manifest.entries.length,manifest.fileCount,'Manifest fileCount mismatch');
-    for(const entry of manifest.entries){
-      assert(entry&&typeof entry==='object','Invalid manifest entry');
-      const rel=entry.path;
-      const hash=entry.sha256;
-      assert(typeof rel==='string'&&rel.length>0&&!path.isAbsolute(rel)&&!rel.split(/[\\/]/).includes('..'),'Invalid manifest entry path: '+rel);
-      assert(typeof hash==='string'&&/^[0-9a-f]{64}$/i.test(hash),'Invalid manifest entry sha256: '+rel);
-      const target=path.join(root,rel);
-      assert(fs.existsSync(target),'Manifest entry missing from payload: '+rel);
-      const actual=require('node:crypto').createHash('sha256').update(fs.readFileSync(target)).digest('hex');
-      assert.equal(actual.toLowerCase(),hash.toLowerCase(),'Manifest entry digest mismatch: '+rel);
-    }
-    if(manifest.archive){
-      assert.equal(path.basename(manifest.archive),manifest.archive,'Invalid manifest archive name');
-      assert(typeof manifest.archiveSha256==='string'&&/^[0-9a-f]{64}$/i.test(manifest.archiveSha256),'Invalid manifest archiveSha256');
-      const archivePath=path.join(base,manifest.archive);
-      assert(fs.existsSync(archivePath),'Update archive missing: '+manifest.archive);
-      const archiveHash=require('node:crypto').createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex');
-      assert.equal(archiveHash.toLowerCase(),manifest.archiveSha256.toLowerCase(),'Update archive SHA-256 mismatch');
-      const sidecar=archivePath+'.sha256';
-      if(fs.existsSync(sidecar)){
-        const recorded=fs.readFileSync(sidecar,'utf8').trim().split(/\s+/)[0];
-        assert.equal(recorded.toLowerCase(),archiveHash.toLowerCase(),'Update archive .sha256 sidecar mismatch');
-      }
-      console.log('Verified update archive:',manifest.archive,'entries:',manifest.fileCount);
-    }
+  const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+  assert(manifest&&typeof manifest==='object','Invalid update-manifest.json');
+  assert(typeof manifest.version==='string'&&manifest.version.trim().length>0,'Missing manifest version');
+  assert(Number.isInteger(manifest.fileCount)&&Array.isArray(manifest.entries),'Invalid manifest entries');
+  assert.equal(manifest.entries.length,manifest.fileCount,'Manifest fileCount mismatch');
+  const remaining=new Set(names);
+  for(const entry of manifest.entries){
+    assert(entry&&typeof entry==='object','Invalid manifest entry');
+    const rel=entry.path;
+    const hash=entry.sha256;
+    assert(typeof rel==='string'&&rel.length>0&&!path.isAbsolute(rel)&&!rel.split(/[\\/]/).includes('..'),'Invalid manifest entry path: '+rel);
+    assert(typeof hash==='string'&&/^[0-9a-f]{64}$/i.test(hash),'Invalid manifest entry sha256: '+rel);
+    assert(remaining.delete(rel),'Unexpected or duplicate update entry: '+rel);
+    const target=path.join(root,rel);
+    assert(fs.existsSync(target),'Manifest entry missing from payload: '+rel);
+    const actual=require('node:crypto').createHash('sha256').update(fs.readFileSync(target)).digest('hex');
+    assert.equal(actual.toLowerCase(),hash.toLowerCase(),'Manifest entry digest mismatch: '+rel);
   }
-});
+  assert.equal(remaining.size,0,'Update manifest omitted installer files');
+  assert.equal(manifest.archive,'Agent-CLI-Hub-Update-'+manifest.version+'.zip','Unexpected update ZIP');
+  assert.equal(path.basename(manifest.archive),manifest.archive,'Invalid manifest archive name');
+  assert(typeof manifest.archiveSha256==='string'&&/^[0-9a-f]{64}$/i.test(manifest.archiveSha256),'Invalid manifest archiveSha256');
+  const archivePath=path.join(base,manifest.archive);
+  assert(fs.existsSync(archivePath),'Update archive missing: '+manifest.archive);
+  cp.execFileSync(zip,['t','-bd',archivePath],{windowsHide:true,stdio:'pipe'});
+  await compare(zip,archivePath,root,zipFiles(zip,archivePath,root,names));
+  const archiveHash=require('node:crypto').createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex');
+  assert.equal(archiveHash.toLowerCase(),manifest.archiveSha256.toLowerCase(),'Update archive SHA-256 mismatch');
+  const sidecar=archivePath+'.sha256';
+  const recorded=fs.readFileSync(sidecar,'utf8').trim().split(/\s+/)[0];
+  assert.equal(recorded.toLowerCase(),archiveHash.toLowerCase(),'Update archive .sha256 sidecar mismatch');
+  console.log('Verified update archive:',manifest.archive,'entries:',manifest.fileCount);
+}
+verify().catch(error=>{console.error(error);process.exitCode=1});

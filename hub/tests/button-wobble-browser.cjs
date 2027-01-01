@@ -16,7 +16,13 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
         const result = await p.evaluate(async style => {
           applyStyle(style);
           hubMotion.setMotion('standard');
-          const btn = document.querySelector('.settings-index button');
+          const settings = document.querySelector('.settings-index button');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'primary';
+          btn.style.position = 'fixed';
+          btn.textContent = 'Test action';
+          document.body.append(btn);
           const sample = async (mode, level, el = btn) => {
             applyNavEffect(mode);
             hubVfx.setLevel(level);
@@ -41,10 +47,12 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
           composer.innerHTML = '<button type="button">Test</button>';
           document.body.append(composer);
           const chat = await sample('full','vivid',composer.firstChild);
+          const quiet = await sample('full','vivid',settings);
           composer.remove();
-          return [normal,light,ink,plain,off,reduced,chat];
+          btn.remove();
+          return [normal,light,ink,plain,off,reduced,chat,quiet];
         }, style);
-        assert.deepEqual(result, [[1,1],[1,.55],[0,0],[0,0],[0,0],[0,0],[0,0]]);
+        assert.deepEqual(result, [[1,1],[1,.55],[0,0],[0,0],[0,0],[0,0],[0,0],[0,0]]);
       }
       assert.deepEqual(errors, []);
     }

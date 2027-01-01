@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {chromium} from './muse/node_modules/playwright-core/index.mjs'
 import {join} from 'node:path'
-import goal from '../../hub/codex-goal.js'
 
 test('기존 세션에 목표를 한 번만 전달하고 상태를 복원한다',async t=>{
   const browser=await chromium.launch({channel:'chrome',args:['--disable-gpu']})
@@ -54,7 +53,8 @@ test('기존 세션에 목표를 한 번만 전달하고 상태를 복원한다'
   await el('Pause').waitFor()
   assert(await el('Start').isDisabled())
   assert.equal(sent.length,1)
-  assert(goal.isCodexGoalCommand(sent[0].text))
+  assert.match(sent[0].text,/^\/goal +\S[^\r\n\t]*$/)
+  assert.doesNotMatch(sent[0].text,/[\r\n\t]/)
   assert.match(sent[0].text,/화면 전환 지연을 줄여 줘 변경 전후 측정.*기존 기능 유지/)
   assert.doesNotMatch(sent[0].text,/판매|매출|주문|입금|정산/)
   assert.equal(sent[0].expectedStartedAt,80)

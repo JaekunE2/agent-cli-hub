@@ -9,6 +9,7 @@ mod elevation;
 mod hub;
 mod integrity;
 mod local_update;
+mod mini;
 mod linked;
 mod notifications;
 mod overview;

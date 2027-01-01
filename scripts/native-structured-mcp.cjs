@@ -27,10 +27,25 @@ module.exports=async({dir,api,wait,create,state})=>{
       a.match(chat.prompt.title,/fixture \/ lookup/);
       a.equal(chat.prompt.suggestions[0].value,'거부');
       const b={id,action:'answer',promptId:chat.prompt.id,value:choice==='deny'?'거부':'이 호출 승인'};
-      await api(b,403,{},{'x-real-ip':'192.0.2.1'});
-      if(choice==='stale')await save();
       const n=count();
-      await api(b);
+      try{
+        a.ok(chat.prompt.localOnly&&chat.prompt.expiresAt>Date.now());
+        a.deepEqual((await api(null,200,{id})).prompt,chat.prompt);
+        const remote=await api(null,200,{id},{'x-real-ip':'192.0.2.1'});
+        a.deepEqual(remote.prompt,{id:'local-review',title:'허브 PC에서 도구 요청을 확인해 주세요.',buttons:[]});
+        await api(b,403,{},{'x-real-ip':'192.0.2.1'});
+        await api({...b,value:'allow-once'},409);
+        await api({...b,arguments:{key:'different'}},409);
+        await api({...b,automatic:true},403);
+        if(choice==='stale')await save();
+        await api(b);
+        await api(b,409);
+      }catch(error){
+        const active=await api(null,200,{id});
+        if(active.prompt?.id===b.promptId)await api({...b,value:'거부'});
+        await wait(id,c=>['done','failed'].includes(c.status));
+        throw error;
+      }
       const end=await wait(id,c=>c.status==='failed'||c.status==='done');
       a.equal(end.status,choice==='approve'?'done':'failed',end.error);
       a.equal(count(),n+Number(choice==='approve'));

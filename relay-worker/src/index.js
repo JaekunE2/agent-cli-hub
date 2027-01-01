@@ -52,7 +52,6 @@ function renderViewerHtml(roomId) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss: ws:; base-uri 'none'; frame-ancestors 'none'">
 <title>Agent CLI Hub · E2EE 실시간 공유</title>
 <style>
 :root{--bg:#0f1117;--card:#171a23;--line:#262b3a;--tx:#e8ecf4;--sub:#9aa4b8;--user:#1e2638;--ok:#34d399;--warn:#f59e0b;--err:#ef4444}
@@ -217,7 +216,7 @@ pre{background:#0b0d13;border:1px solid var(--line);border-radius:8px;padding:10
 
   const connect = async () => {
     try {
-      cryptoKey = await crypto.subtle.importKey('raw', fromB64Url(keyB64), { name: 'AES-GCM' }, false, ['decrypt']);
+      cryptoKey = await crypto.subtle.importKey('raw', fromB64Url(keyB64), { name: 'AES-GCM' }, false, ['decrypt', 'encrypt']);
     } catch {
       titleEl.textContent = '잘못된 복호화 키입니다.';
       setStatus('키 오류', 'err');
@@ -456,6 +455,7 @@ export async function handleWorkerRequest(request, env) {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
+        'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' wss: ws:; base-uri 'none'; frame-ancestors 'none'",
       },
     });
   }

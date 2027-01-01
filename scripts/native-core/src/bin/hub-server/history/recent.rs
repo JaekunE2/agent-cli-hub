@@ -1,6 +1,7 @@
 use super::{V,json,catalog,policy,Params,pack};
 use std::{collections::HashSet,time::Instant};
-pub fn list(q:&Params,remote:bool)->Option<V>{
+pub(super) mod internal;
+pub fn list(q:&Params,remote:bool,apps:&HashSet<String>)->Option<V>{
     let t_start=Instant::now();
     let flag=|name:&str|q.get(name).is_some_and(|v|v=="1");
     let use_branches=flag("branches");
@@ -34,7 +35,9 @@ pub fn list(q:&Params,remote:bool)->Option<V>{
         if info.gemini["cli"]==true{return None}
         let title=policy.title(id,&info);
         if title.is_empty()||info.auto&&!include_auto{return None}
-        if !include_internal&&((remote&&info.cwd.contains(".hub-worktrees"))||info.cwd.contains("store-apps")
+        if !include_internal&&((remote&&info.cwd.contains(".hub-worktrees"))||apps.contains(id)
+            ||info.cwd.split(['/', '\\']).any(|s|s.eq_ignore_ascii_case("store-apps"))
+            ||internal::probe(src.agent,&info.cwd,&info.first,!info.title.is_empty()||title!=info.first)
             ||["Reply exactly HUB-","Create a proposed work plan only.","You are an independent automated reviewer",
                 "Read the entire UTF-8 project task file at","[OpenClaw 비서 시스템 지침]"]
                 .iter().any(|s|info.first.starts_with(s))){return None}

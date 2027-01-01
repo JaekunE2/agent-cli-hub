@@ -62,12 +62,12 @@ async function openSandboxDialog(opener, chatId) {
     </details>
     <details data-omh-optin>
       <summary>고급 안전 · 컨텍스트 옵션 (#60 · OMH, 기본 꺼짐)</summary>
-      <p class="omh-note">모든 옵션은 기본 꺼짐입니다. 스위치를 누르면 즉시 저장하며, 실패하면 이전 값으로 복원합니다.</p>
+      <p class="omh-note">기본값은 모두 꺼짐입니다. 변경하면 즉시 저장합니다. AppContainer는 명령을 승인할 때마다 임시 프로필을 만들고 격리를 확인합니다.</p>
       <div class="omh-switch-list" role="group" aria-label="고급 안전 · 컨텍스트 옵션"></div>
       <output class="omh-status" role="status" aria-live="polite" data-omh-status></output>
       <div class="omh-storage-bar">
         <button type="button" class="ghost btn-sm" data-omh-storage-check>디스크 · 캐시 안전 점검</button>
-        <span class="omh-note">읽기 전용 · 자동 삭제 없음</span>
+        <span class="omh-note">점검은 읽기 전용 · 정리 전 확인</span>
       </div>
       <div class="omh-storage-result" data-omh-storage-result aria-live="polite" hidden></div>
     </details>
@@ -90,7 +90,7 @@ async function openSandboxDialog(opener, chatId) {
     });
     if (!dialog.open) return;
     const rows = info.host ? [
-      ['로컬 LLM 도구 실행 위치', 'Hub PC · Windows Sandbox 격리 미적용'],
+      ['로컬 LLM 도구 실행 위치', 'Hub PC · 명령 격리는 아래 AppContainer 설정에서 확인'],
       ['작업 폴더', info.host.cwd],
       ['파일 도구 접근 범위', info.host.fullFolderAccess ? '로컬 드라이브 전체' : ['세션 작업 폴더', ...info.host.workspaceDirs].join(' · ')],
       ['명령 · 삭제', info.host.readOnly ? '실행 및 삭제 차단' :
@@ -516,12 +516,12 @@ async function openSandboxDesktop(opener) {
 }
 
 const OMH_OPTIN_ITEMS = [
-  { key: 'windowsAclSandbox', action: 'windows-acl-sandbox', label: 'Windows ACL 워크스페이스/임시폴더 격리', code: 'OMH-09/I3' },
-  { key: 'spillPruner', action: 'spill-pruner', label: '초과 도구 출력 파일 스필 · 프루너', code: 'OMH-08/K2' },
-  { key: 'repeatToolReminder', action: 'repeat-tool-reminder', label: '동일 도구 3·5·8회 반복 탈출 권고', code: 'OMH-04/R5' },
+  { key: 'windowsAclSandbox', action: 'windows-acl-sandbox', label: 'Windows AppContainer · 지정한 텍스트 파일만 복사, 미지원 시 실행 차단', code: 'OMH-09/I3' },
+  { key: 'spillPruner', action: 'spill-pruner', label: '도구 결과 24,000자 초과 시 2,000자 미리보기와 임시 저장', code: 'OMH-08/K2' },
+  { key: 'repeatToolReminder', action: 'repeat-tool-reminder', label: '같은 도구를 3·5·8회 반복하면 대안 안내와 실패 유형 집계', code: 'OMH-04/R5' },
   { key: 'casOverlapGuard', action: 'cas-overlap-guard', label: 'CAS 태스크 보드 · 파일 겹침 사전 경고', code: 'OMH-05/O6' },
-  { key: 'streamWatchdog', action: 'stream-watchdog', label: '스트림 유휴 워치독', code: 'OMH-03/R4' },
-  { key: 'promptCacheGuard', action: 'prompt-cache-guard', label: '프롬프트 캐시 prefix 불변 진단', code: 'OMH-07/M1' },
+  { key: 'streamWatchdog', action: 'stream-watchdog', label: '60초간 응답이 끊기면 중단하고 원인 표시', code: 'OMH-03/R4' },
+  { key: 'promptCacheGuard', action: 'prompt-cache-guard', label: '요청 간 시스템 지침·도구 목록 변경 확인', code: 'OMH-07/M1' },
 ];
 
 function ensureOmhOptinStyles() {
@@ -574,7 +574,7 @@ function ensureOmhOptinStyles() {
 [data-local-sandbox] [data-omh-optin] .omh-status[data-tone="danger"] { color: var(--danger); }
 [data-local-sandbox] [data-omh-optin] .omh-storage-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 [data-local-sandbox] [data-omh-optin] .omh-storage-result {
-  display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px 10px; border: 1px solid var(--line);
   border-radius: 8px; background: var(--panel); font-size: 12px; overflow-wrap: anywhere;
 }
 [data-local-sandbox] [data-omh-optin] .omh-storage-result[hidden] { display: none; }
@@ -615,7 +615,7 @@ function extractOmhSettings(res) {
   return res;
 }
 
-function renderOmhStorageReport(box, data) {
+function renderOmhStorageReport(box, data, signal) {
   const items = Array.isArray(data?.items)
     ? data.items
     : (data?.caches && typeof data.caches === 'object'
@@ -627,7 +627,7 @@ function renderOmhStorageReport(box, data) {
     totalFiles += Number(item?.files) || 0;
     totalBytes += Number(item?.bytes) || 0;
   }
-  const rawGuidance = data?.securityGuidance;
+  const rawGuidance = data?.securityGuidance?.warnings ?? data?.securityGuidance;
   const guidance = Array.isArray(rawGuidance)
     ? rawGuidance.map(entry => {
       if (typeof entry === 'string') return entry;
@@ -646,6 +646,8 @@ function renderOmhStorageReport(box, data) {
     ).join('')}</ul>`
     : '<p class="omh-note">표시할 저장소 항목이 없습니다.</p>';
 
+  const stale = Array.isArray(data?.staleTempCaches) ? data.staleTempCaches : [];
+  const rules = data?.securityGuidance?.principles;
   const guidanceHtml = guidance.length
     ? `<div class="omh-guidance" role="alert">
         <div class="omh-guidance-title">보안 안내 경고 (${esc(guidance.length)}건)</div>
@@ -657,8 +659,42 @@ function renderOmhStorageReport(box, data) {
     ${data?.dataDir ? `<div class="omh-note">경로: ${esc(data.dataDir)}</div>` : ''}
     ${rowsHtml}
     ${guidanceHtml}
-    <div class="omh-note">읽기 전용 점검 완료 · 어떤 파일도 삭제하지 않았습니다.</div>`;
+    ${Array.isArray(rules) ? rules.map(rule => `<div class="omh-note">${esc(rule)}</div>`).join('') : ''}
+    ${stale.map((item, i) => `<div class="omh-storage-bar">
+      <span>${esc(item.path)} · 파일 ${esc(item.files)}개 · ${esc(formatOmhBytes(item.bytes))}</span>
+      ${item.fingerprint ? `<button class="ghost btn-sm" type="button" data-clean="${i}" aria-label="${esc(item.path)} 정리">정리…</button>` : '<span class="omh-note">점검만 가능</span>'}
+    </div>`).join('')}
+    <div class="omh-note" data-storage-feedback role="status">읽기 전용 점검 완료 · 어떤 파일도 삭제하지 않았습니다.</div>`;
   box.hidden = false;
+  for (const button of box.querySelectorAll('[data-clean]')) {
+    button.onclick = () => cleanOmhTemp(box, stale[button.dataset.clean], signal);
+  }
+}
+
+async function cleanOmhTemp(box, item, signal) {
+  const panel = box.closest('[data-omh-optin]');
+  const check = panel.querySelector('[data-omh-storage-check]');
+  if (check.disabled || signal.aborted) return;
+  const confirmed = await confirmHubAction({
+    title: '오래된 임시 폴더를 삭제할까요?',
+    target: item.path,
+    detail: `파일 ${item.files}개 · ${formatOmhBytes(item.bytes)}\n사용 중인 작업이 없는지 확인하세요. 삭제하면 되돌릴 수 없습니다.`,
+    action: '폴더 삭제',
+  });
+  if (!confirmed || signal.aborted || check.disabled || !box.isConnected) return;
+  check.disabled = true;
+  box.querySelectorAll('[data-clean]').forEach(b => b.disabled = true);
+  box.querySelector('[data-storage-feedback]').textContent = '변경 여부 확인 및 정리 중…';
+  try {
+    const result = await api('/api/system/storage/temp', {method: 'POST', requireOk: true, signal,
+      body: {path: item.path, fingerprint: item.fingerprint, confirm: true}});
+    box.textContent = `${item.path} 정리 완료 · 파일 ${result.removedFiles}개 · ${formatOmhBytes(result.freedBytes)}`;
+  } catch (error) {
+    box.textContent = error?.message || '정리가 중단되었습니다. 다시 점검하세요.';
+  } finally {
+    check.disabled = false;
+    if (!signal.aborted) check.focus();
+  }
 }
 
 function mountOmhOptinPanel(dialog, signal) {
@@ -680,7 +716,7 @@ function mountOmhOptinPanel(dialog, signal) {
   const setBadge = (key, text, tone = '') => {
     const badge = badges.get(key);
     if (!badge) return;
-    badge.textContent = text;
+    badge.textContent = key === 'windowsAclSandbox' && text === '켜짐' ? '설정 켜짐' : text;
     if (tone) badge.dataset.tone = tone;
     else delete badge.dataset.tone;
   };
@@ -692,7 +728,7 @@ function mountOmhOptinPanel(dialog, signal) {
         <span class="omh-row-meta">${esc(item.code)}</span>
       </span>
       <span class="omh-row-ctrl">
-        <span class="omh-state" data-omh-badge="${esc(item.key)}">꺼짐</span>
+        <span class="omh-state" data-omh-badge="${esc(item.key)}">확인 중</span>
         <input id="omh-opt-${esc(item.key)}" class="omh-toggle" type="checkbox" switch role="switch" data-omh-key="${esc(item.key)}">
       </span>
     </label>
@@ -701,15 +737,14 @@ function mountOmhOptinPanel(dialog, signal) {
   for (const item of OMH_OPTIN_ITEMS) {
     const input = $(`[data-omh-key="${item.key}"]`, list);
     const badge = $(`[data-omh-badge="${item.key}"]`, list);
-    input.checked = false;
+    input.disabled = true;
     inputs.set(item.key, input);
     badges.set(item.key, badge);
     input.addEventListener('change', async () => {
       const next = input.checked;
-      const prev = !next;
       input.disabled = true;
       setBadge(item.key, '저장 중', 'warn');
-      setStatus(`저장 중: ${item.label}…`, 'warn');
+      setStatus('저장 중', 'warn');
       try {
         const res = await api('/api/local-llm/settings', {
           method: 'POST',
@@ -719,17 +754,19 @@ function mountOmhOptinPanel(dialog, signal) {
         });
         if (!dialog.open) return;
         const settings = extractOmhSettings(res);
-        const applied = typeof settings[item.key] === 'boolean' ? settings[item.key] : next;
+        const applied = settings[item.key];
+        if (applied !== next) throw new Error('설정 응답을 확인할 수 없습니다.');
         input.checked = applied;
+        input.indeterminate = false;
         setBadge(item.key, applied ? '켜짐' : '꺼짐', applied ? 'ok' : '');
-        setStatus(`저장됨: ${item.label} — ${applied ? '켜짐' : '꺼짐'}`, 'ok');
+        setStatus('설정을 저장했습니다.', 'ok');
+        input.disabled = false;
       } catch (error) {
         if (!dialog.open) return;
-        input.checked = prev;
-        setBadge(item.key, prev ? '켜짐' : '꺼짐', prev ? 'ok' : '');
-        setStatus(`저장 실패 (복원됨): ${item.label} — ${error?.message || '요청을 처리하지 못했습니다.'}`, 'danger');
-      } finally {
-        if (dialog.open) input.disabled = false;
+        loaded = false;
+        input.indeterminate = true;
+        setBadge(item.key, '확인 불가', 'warn');
+        setStatus('저장 여부를 확인할 수 없습니다. 옵션을 접었다 다시 열어 확인하세요.', 'danger');
       }
     });
   }
@@ -744,16 +781,30 @@ function mountOmhOptinPanel(dialog, signal) {
       const res = await api('/api/local-llm/settings', { requireOk: true, signal });
       if (!dialog.open) return;
       const settings = extractOmhSettings(res);
+      const invalid = settings.windowsAclSandbox === null;
+      if (invalid) settings.windowsAclSandbox = false;
+      if (OMH_OPTIN_ITEMS.some(item => typeof settings[item.key] !== 'boolean')) throw new Error();
       for (const item of OMH_OPTIN_ITEMS) {
-        const enabled = settings[item.key] === true;
-        inputs.get(item.key).checked = enabled;
+        const enabled = settings[item.key];
+        const input = inputs.get(item.key);
+        input.indeterminate = false;
+        input.checked = enabled;
+        input.disabled = false;
         setBadge(item.key, enabled ? '켜짐' : '꺼짐', enabled ? 'ok' : '');
       }
       loaded = true;
-      setStatus('설정을 불러왔습니다. (기본 꺼짐)', 'ok');
+      if (invalid) {
+        inputs.get('windowsAclSandbox').indeterminate = true;
+        setBadge('windowsAclSandbox', '확인 불가', 'danger');
+        setStatus('격리 설정 오류로 명령 실행이 차단됐습니다. AppContainer를 켜서 다시 저장하세요.', 'danger');
+      } else setStatus('설정을 불러왔습니다.', 'ok');
     } catch (error) {
       if (!dialog.open) return;
-      setStatus(`설정 조회 실패 (기본 꺼짐 표시): ${error?.message || '연결을 확인하세요.'}`, 'danger');
+      for (const [key, input] of inputs) {
+        input.disabled = input.indeterminate = true;
+        setBadge(key, '확인 불가', 'warn');
+      }
+      setStatus('설정을 불러오지 못했습니다. 옵션을 접었다 다시 열어 확인하세요.', 'danger');
     } finally {
       loading = false;
     }
@@ -771,7 +822,7 @@ function mountOmhOptinPanel(dialog, signal) {
     try {
       const data = await api('/api/system/storage', { requireOk: true, signal });
       if (!dialog.open) return;
-      renderOmhStorageReport(storageBox, data);
+      renderOmhStorageReport(storageBox, data, signal);
     } catch (error) {
       if (!dialog.open) return;
       storageBox.innerHTML = `<div class="omh-status" data-tone="danger">점검 실패: ${esc(error?.message || '요청을 처리하지 못했습니다.')}</div>`;

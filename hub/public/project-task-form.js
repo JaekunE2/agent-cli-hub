@@ -94,13 +94,16 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
         account: selected === 'inherit' ? null : selected,
         model: String(f.get('model') || '').trim(),
         effort: String(f.get('effort') || ''),
+        serviceTier: projectServiceTier(dialog,f.get('agent') || p.agent),
         ...(canUseApi ? { apiExecution: projectApiMode(f.get('executionMode')) ? projectApiFormValue(f, f.get('executionMode')) : null } : {}),
         parentId: String(f.get('parentId') || ''),
         termId: task?.termId || '',
         after: [...f.getAll('after'), ...(task?.after || []).filter((id) => !p.tasks.some((item) => item.id === id))],
       };
+      if (next.apiExecution) delete next.serviceTier;
+      if (next.serviceTier && !next.agent) next.agent = 'codex';
       if (task && !settingsChanged) {
-        for (const key of ['agent','account','model','effort','apiExecution']) next[key] = task[key];
+        for (const key of ['agent','account','model','effort','serviceTier','apiExecution']) next[key] = task[key];
       }
       return saveProject({ ...p, tasks: task ? p.tasks.map(t => t.id === task.id ? next : t) : [...p.tasks, next] }, undefined, undefined, saved => {
         if (!canReply || !f.has('prepareReply')) return;
@@ -116,7 +119,7 @@ function taskForm(p, task, focusAgent = false, defaultParentId = '', version = '
       });
     }, task ? '<button type="button" data-dialog-action class="danger ghost" value="delete">작업 삭제</button>' : '');
   bindProjectDependencies(dialog, p, task);
-  bindProjectAccounts(dialog, cliSettings?.account ?? undefined, p, cliSettings?.model || '', cliSettings?.effort || '');
+  bindProjectAccounts(dialog, cliSettings?.account ?? undefined, p, cliSettings?.model || '', cliSettings?.effort || '', { initServiceTier: cliSettings?.serviceTier });
   const options = dialog.querySelector('[data-task-options]');
   options.addEventListener('input', () => { settingsChanged = true; });
   options.addEventListener('change', () => { settingsChanged = true; });

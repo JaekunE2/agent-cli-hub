@@ -38,13 +38,10 @@ fn cli_probe(sid:&str)->bool{
     })
 }
 
+// Cached availability is a display hint. Wake, resume and binding must check
+// the current CLI record and update that hint, including after a failed check.
 pub(crate) fn cli(sid:&str)->Option<()>{
     if !files::valid(sid){return None}
-    if let Ok(cache)=CLI_CACHE.lock(){
-        if let Some((at,has))=cache.get(sid){
-            if at.elapsed()<CACHE_TTL{return has.then_some(())}
-        }
-    }
     let has=cli_probe(sid);
     if let Ok(mut cache)=CLI_CACHE.lock(){
         if cache.len()>=CACHE_MAX{cache.clear()}
@@ -52,10 +49,18 @@ pub(crate) fn cli(sid:&str)->Option<()>{
     }
     has.then_some(())
 }
+fn listed(sid:&str)->bool{
+    if let Ok(cache)=CLI_CACHE.lock(){
+        if let Some((at,has))=cache.get(sid){
+            if at.elapsed()<CACHE_TTL{return *has}
+        }
+    }
+    cli(sid).is_some()
+}
 
 pub(super) fn enrich(src:&Source,info:&mut Info){
     if src.agent!="agy"{return}
-    let ide_only=cli(&src.id).is_none();
+    let ide_only=!listed(&src.id);
     // The summary DB can change without a transcript write. Its own cache tracks the DB and WAL.
     let (title,dirs)=summary::get(src).map(|r|(r.title,r.dirs)).unwrap_or_default();
     info.ide_only=ide_only;

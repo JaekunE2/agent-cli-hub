@@ -39,11 +39,14 @@ module.exports=async({api,base,relayUrl,id})=>{
     await api('toggle',{enabled:false});
     const active=await api('toggle',{enabled:true,relayUrl});
     a(active.connected&&active.fixedUrl===base);
-    const endpoints=['session/subagents','hooks/events','projects/cli-options','switch/candidates','transcript/questions'];
+    const endpoints=['session/subagents','projects/cli-options','switch/candidates','transcript/questions'];
     const responses=Promise.all(endpoints.map(k=>tab.waitForResponse(r=>new URL(r.url()).pathname===prefix+'api/'+k)));
     await show(base+'?open=session:'+id+'&tab=chat');
     await tab.getByText('답변 179',{exact:true}).first().waitFor();
     a.equal(await tab.evaluate(()=>window.HUB_RELAY_READONLY),false);
+    // Smart progress no longer mounts the separate tool stream. Exercise the relay route explicitly.
+    a.ok(await tab.evaluate(async sid=>Array.isArray((await api('/api/hooks/events?sessionId='+
+      encodeURIComponent(sid),{requireOk:true})).events),id));
     a.equal(await tab.locator('[data-read-only-chat]').count(),0);
     await tab.locator('.chat-reply-bar textarea').first().waitFor({state:'attached'});
     for(const response of await responses)a.equal(response.status(),200,new URL(response.url()).pathname.split('/api/')[1]);

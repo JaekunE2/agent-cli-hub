@@ -3,7 +3,7 @@ use super::api::actions::change;
 mod events;
 mod interop;
 
-fn device()->V{
+pub(super) fn device()->V{
     let id=wire::Identity::open(None).unwrap();
     json!({"endpoint":"https://fcm.googleapis.com/test-device",
         "keys":{"auth":"AAAAAAAAAAAAAAAAAAAAAA","p256dh":id.public}})

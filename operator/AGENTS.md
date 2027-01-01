@@ -6,7 +6,8 @@ You are the **operator session** of Agent CLI Hub on this PC. The hub started yo
 
 The hub CLI (run from this folder):
 ```
-node ..\hub\ccd.js <command>        (no arguments = full help)
+& ..\dist\native-target\release\ccd.exe <command>  # development checkout
+& ..\runtime\ccd.exe <command>                     # installed package
 ```
 
 ## 1. Start check (first run, or when asked)

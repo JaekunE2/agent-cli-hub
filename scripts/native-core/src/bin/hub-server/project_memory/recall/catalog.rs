@@ -13,6 +13,19 @@ pub(super) fn read(dir:&Path,id:&str,token:&str)->Option<String>{
     let s=std::str::from_utf8(&bytes).ok()?;
     Some(cut(&clean(s,token),1400))
 }
+pub(super) fn completed(dir:&Path,sid:&str,token:&str)->Option<Vec<String>>{
+    let links=links::load().ok()?;
+    let mut ids=fs::read_dir(dir).ok()?.filter_map(|e|e.ok()?.file_name().into_string().ok())
+        .filter(|id|notes::ID.is_match(id)).collect::<Vec<_>>();
+    ids.sort_unstable();
+    Some(ids.into_iter().rev().take(128).filter(|id|{
+        let Some(raw)=read(dir,id,token)else{return false};
+        let (body,session,_)=links.parse(&raw);
+        session==sid&&body.split_once("\n\n").is_some_and(|(title,pair)|{
+            title.ends_with(" · Auto codex")&&pair.starts_with("사용자 요청 · ")&&pair.contains("\n작업 응답 · ")
+        })
+    }).take(3).collect())
+}
 pub(in crate::project_memory) fn changed(dir:&Path,id:&str,body:Option<&str>){
     let Some(state)=CACHE.lock().ok().and_then(|m|m.get(dir).cloned())else{return};
     if let Ok(mut c)=state.lock(){

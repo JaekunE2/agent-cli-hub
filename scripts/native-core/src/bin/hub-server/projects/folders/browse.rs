@@ -18,6 +18,8 @@ pub(super) fn list(raw:&str)->Result<V>{
     let target=if raw.trim().is_empty(){workspace.to_owned()}else{path(raw)?};
     let exists=files::directory(&target).map_err(|_|INVALID)?;
     let dir=if exists{target.as_path()}else{target.parent().ok_or(INVALID)?};
+    // A first project can be inspected before saving creates the internal projects folder.
+    let dir=if dir==internal&&files::directory(dir)==Ok(false){base.as_path()}else{dir};
     if files::directory(dir)!=Ok(true){return Err(INVALID)}
     let mut names=vec![];
     let mut dirs=vec![];

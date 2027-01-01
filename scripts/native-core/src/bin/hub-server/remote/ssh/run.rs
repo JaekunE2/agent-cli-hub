@@ -11,11 +11,24 @@ pub(in crate::remote) fn isolate(cmd:&mut Command){
 }
 pub(in crate::remote) fn capture(mut cmd:Command,data:Option<Vec<u8>>,timeout:u64)->Result<String>{
     isolate(&mut cmd);
-    prepared(cmd,data,timeout,65536)
+    run(cmd,data,timeout,65536,true)
 }
-pub(in crate::remote) fn prepared(mut cmd:Command,data:Option<Vec<u8>>,timeout:u64,limit:u64)->Result<String>{
+pub(in crate::remote) fn prepared(cmd:Command,data:Option<Vec<u8>>,timeout:u64,limit:u64)->Result<String>{
+    run(cmd,data,timeout,limit,false)
+}
+fn run(mut cmd:Command,data:Option<Vec<u8>>,timeout:u64,limit:u64,diagnose:bool)->Result<String>{
     let mut child=cmd.stdin(if data.is_some(){Stdio::piped()}else{Stdio::null()})
-        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_|OFFLINE)?;
+        .stdout(Stdio::piped()).stderr(if diagnose{Stdio::piped()}else{Stdio::null()})
+        .spawn().map_err(|_|OFFLINE)?;
+    let reason=child.stderr.take().map(|mut stderr|std::thread::spawn(move||{
+        // Never return or log a raw authentication diagnostic.
+        let mut bytes=Vec::new();
+        let _=stderr.by_ref().take(8192).read_to_end(&mut bytes);
+        let message=browse::diagnose_ssh_error(&String::from_utf8_lossy(&bytes)).1;
+        bytes.fill(0);
+        let _=std::io::copy(&mut stderr,&mut std::io::sink());
+        message
+    }));
     let stdout=child.stdout.take().ok_or(OFFLINE)?;
     let reader=std::thread::spawn(move||{
         let mut bytes=Vec::new();
@@ -32,7 +45,18 @@ pub(in crate::remote) fn prepared(mut cmd:Command,data:Option<Vec<u8>>,timeout:u
     let end=Instant::now()+Duration::from_secs(timeout+3);
     loop{
         if let Some(status)=child.try_wait().map_err(|_|OFFLINE)?{
-            if !status.success(){return Err(OFFLINE)}
+            if !status.success(){
+                let mut msg=reason.and_then(|r|r.join().ok()).unwrap_or(OFFLINE.1);
+                // OpenSSH internal-sftp can send its shell refusal on stdout.
+                if diagnose {
+                    if let Some(mut bytes)=reader.join().ok().flatten(){
+                        let (code,safe)=browse::diagnose_ssh_error(&String::from_utf8_lossy(&bytes));
+                        bytes.fill(0);
+                        if code=="sftp_only"{msg=safe}
+                    }
+                }
+                return Err((OFFLINE.0,msg))
+            }
             break
         }
         if Instant::now()>=end{

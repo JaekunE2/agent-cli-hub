@@ -1,12 +1,17 @@
 use super::*;
 mod config;
 mod sync;
+mod revision;
 mod import;
 pub fn run(key:&str,post:bool,b:&V,token:&str)->R<V>{
     if key=="dir"{return config::select(b,token)}
     let root=vault()?;
     config::validate(&root)?;
     let path=root.as_path();
+    let checkpoint=if post&&matches!(key,"skill"|"mcp"){
+        if let Some(view)=revision::review(path,key,b,token)?{return Ok(view)}
+        revision::Checkpoint::capture(path,key,b)?
+    }else{None};
     match (key,post){
         ("",false)=>return state::read(path,token),
         ("cli",false)=>return Ok(json!({"ok":true,"cliData":inspect::one(path,s(b,"cli"),token)?})),
@@ -35,7 +40,8 @@ pub fn run(key:&str,post:bool,b:&V,token:&str)->R<V>{
         _=>return Err(PENDING),
     }
     let report=if key=="sync"||b["sync"]==true{
-        Some(sync::apply(path,key,b,token)?)
+        let apply=||sync::apply(path,key,b,token);
+        Some(if let Some(previous)=checkpoint{previous.sync(apply)?}else{apply()?})
     }else{None};
     Ok(json!({"ok":true,"state":state::read(path,token)?,"report":report}))
 }

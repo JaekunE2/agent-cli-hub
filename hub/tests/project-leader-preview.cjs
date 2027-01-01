@@ -1,0 +1,26 @@
+'use strict';
+module.exports=async({page,server,cwd,inputs,runs,a})=>{
+  await page.setViewportSize({width:1240,height:800});
+  const history=page.locator('#projectLeaderHistory');
+  if(await history.isVisible())await history.locator('button[autofocus]').click();
+  const projects=async()=>(await (await server.api('projects')).json()).projects;
+  await page.locator('[data-side-new-project]:visible').first().click();
+  const dialog=page.getByRole('dialog',{name:'프로젝트 만들기'});
+  await dialog.getByLabel('프로젝트 이름').fill('Approval project');
+  await dialog.getByLabel('작업 폴더',{exact:true}).fill(cwd);
+  await dialog.getByLabel('목표·완료 기준').fill('Test');
+  await dialog.locator('[name=planFirst]').check();
+  await dialog.getByRole('button',{name:'계획 미리보기',exact:true}).click();
+  await dialog.locator('[data-plan-preview]').getByText(/Proposed design/).first().waitFor();
+  a.equal((await projects()).length,1);
+  await dialog.getByRole('button',{name:'계획으로 만들기',exact:true}).click();
+  await page.locator('#projectPick option:checked').filter({hasText:'Approval project'}).waitFor({state:'attached'});
+  const id=await page.locator('#projectPick').inputValue();
+  const {projects:rows}=await (await server.api('projects?board='+id)).json();
+  const added=rows.find(pr=>pr.id===id);
+  a.ok(added.planFirst);
+  a.equal(added.tasks[0].detail,'Before coding');
+  a.equal(runs.length,1);
+  a.equal(inputs().length,2);
+  console.log('PASS pre-create preview, persisted approval flag, no dispatch');
+};

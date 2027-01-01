@@ -32,6 +32,7 @@ pub(super) fn check(root:&Path,p:&V)->Option<Source>{
     let mtime=files::plain(&path)?.modified().ok()?;
     let src=Source{agent:"agy",id,path,root:root.to_owned(),mtime};
     proof::matches(&src,p)?;
+    crate::history::agy::cli(&src.id)?;
     let info=catalog::preview(&src)?;
     if info.auto||info.ide_only{return None}
     same(&info.cwd,p["cwd"].as_str()?)?;

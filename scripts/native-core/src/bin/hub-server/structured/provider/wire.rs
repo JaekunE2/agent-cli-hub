@@ -15,8 +15,17 @@ pub fn network(e:reqwest::Error)->Fail{
     if e.is_connect(){return (Code::BAD_GATEWAY,"모델 서버에 연결하지 못했습니다. 주소와 서버 상태를 확인하세요.")}
     HTTP
 }
-pub fn server_max_ctx(perf: &V, server_id: &str) -> Option<u64> {
-    perf.get(server_id)?.get("maxContextTokens")?.as_u64().filter(|&n| n > 0)
+#[test]
+fn context_and_effort_follow_this_model(){
+    let server=json!({"protocol":"ollama"});
+    let c=json!({"effort":"high"});
+    let body=body_with_ctx(&c,&server,"example",Some(4096));
+    assert_eq!(body["options"]["num_ctx"],4096);
+    assert_eq!(body["reasoning_effort"],"high");
+    let api=body_with_ctx(&c,&json!({"protocol":"openai"}),"example",Some(8192));
+    assert_eq!(api["reasoning_effort"],"high");
+    assert!(api["options"].is_null());
+    assert!(body_with_ctx(&V::Null,&server,"example",None)["options"].is_null());
 }
 #[allow(dead_code)]
 pub fn body(c:&V,server:&V,model:&str)->V{

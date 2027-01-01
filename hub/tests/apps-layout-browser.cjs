@@ -9,7 +9,8 @@ const fixture = require('./browser-fixture');
     if (!url.pathname.startsWith('/api/apps')) return false;
     const p=url.pathname;
     let value={apps:[app]};
-    if (p.endsWith('/inspect')) value={manifest:{...app,version:'1.2'}};
+    if (req.method==='GET' && p==='/api/apps/'+app.id) value={app};
+    else if (p.endsWith('/inspect')) value={manifest:{...app,version:'1.2'}};
     else if (p.endsWith('/files')) value={views:[],data:[{name:'보고서'.repeat(24)+'.json',size:120,mtimeMs:1}]};
     else if (p.endsWith('/data')) value={data:{}};
     else if (req.method!=='GET') {

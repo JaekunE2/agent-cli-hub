@@ -1,0 +1,20 @@
+'use strict';
+const {test}=require('node:test'),a=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
+const {compare,zipFiles}=require('./check-archive-content.cjs');
+test('ZIP entries agree with the installer, even for same-size edits',{skip:process.platform!=='win32'},async t=>{
+  const tool=path.join(process.env.ProgramFiles,'7-Zip','7z.exe');
+  const d=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'hub-zip-'));
+  t.after(()=>fs.rmSync(d,{recursive:true,force:true,maxRetries:4}));
+  const root=path.join(d,'payload'),zip=path.join(d,'update.zip');
+  const names=['a.txt','b/이전.txt','b/zero','c.txt'];
+  fs.mkdirSync(path.join(root,'b'),{recursive:true});
+  for(const [i,name] of names.entries())fs.writeFileSync(path.join(root,name),i===2?'':String(i).repeat(160000));
+  cp.execFileSync(tool,['a','-tzip',zip,'*'],{cwd:root,windowsHide:true,stdio:'pipe'});
+  const files=zipFiles(tool,zip,root,names);
+  await compare(tool,zip,root,files);
+  a.throws(()=>zipFiles(tool,zip,root,names.slice(1)),/Unexpected ZIP file/);
+  a.throws(()=>zipFiles(tool,zip,root,[...names,'missing']),/omitted/);
+  fs.writeFileSync(path.join(root,names[1]),'x'.repeat(160000));
+  await a.rejects(compare(tool,zip,root,files),/content mismatch/);
+});

@@ -1,0 +1,44 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+module.exports=async ctx=>{
+  const {a,p,board,page,panel,input,submit,runs,inputs,history,historyButton,open,close,send,until}=ctx;
+  await ctx.reload();
+  await page.locator('#projectCreateVersion').click();
+  await page.getByRole('dialog',{name:'새 버전'}).getByRole('button',{name:'버전 생성',exact:true}).click();
+  await page.waitForURL(/:board:1\.0\.0$/);
+  const readVersion=async index=>{
+    const item=(await board()).versions[index];
+    a.equal(fs.readFileSync(path.join(item.workspace,'README.md'),'utf8'),'fixture');
+  };
+  await readVersion(0);
+  a.equal(await panel.locator('[data-leader-version]').textContent(),'v1.0.0');
+  await open('Progress summary');
+  await close();
+  const proposed=await submit('Plan upgrading to 2.0.0');
+  a.equal(proposed.versionProposal,'2.0.0');
+  a.equal((await board()).versions.length,1);
+  a.equal(runs.length,3);
+  const approve=async(prompt,number)=>{
+    const pending=await submit(prompt);
+    a.ok(pending.pendingApproval);
+    a.equal(pending.versionProposal,number);
+    if(!await history.isVisible())await historyButton.click();
+    const row=history.locator('[data-feed-row="'+pending.id+'"]');
+    await row.locator('[data-decision=approve]').click();
+    await page.waitForURL(url=>url.hash.endsWith(':board:'+number));
+    if(await history.isVisible())await close();
+    return pending;
+  };
+  const upgrade=await approve('Upgrade to 2.0.0 and update health behavior','2.0.0');
+  const current=await until(p=>p.tasks.some(t=>t.version==='2.0.0'&&t.stage==='done'));
+  a.equal(current.tasks.find(t=>t.version==='2.0.0').title,'Update health display');
+  await readVersion(1);
+  const replay=await send('/leader',{projectId:p.id,id:upgrade.id,version:upgrade.version,prompt:upgrade.prompt});
+  a.equal(replay.turn.targetVersion,'2.0.0');
+  await approve('Create next version only','2.0.1');
+  a.ok(!(await board()).tasks.some(t=>t.version==='2.0.1'));
+  a.equal(runs.length,4);
+  a.equal(inputs().length,7);
+  console.log('PASS version folders, gated upgrade, duplicate replay and version only');
+  await require('./project-leader-settings.cjs')(ctx);
+};

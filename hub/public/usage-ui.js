@@ -111,12 +111,6 @@ function untilText(iso) {
   return d ? `${d}일 ${h}시간 후` : h ? `${h}시간 ${m}분 후` : `${m}분 후`;
 }
 const shortLabel = (a) => (a.label || a.provider || '').replace(/@.*/, '').replace(/\s*\(이 PC\)/, '');
-// The meters that matter at a glance: the 5-hour window and the weekly cap (or the headline one).
-function keyMeters(a) {
-  const ms = a.meters || [];
-  const pick = [ms.find((m) => /5시간/.test(m.name)), ms.find((m) => /주간 \(전체/.test(m.name)) || ms.find((m) => /주간/.test(m.name))].filter(Boolean);
-  return pick.length ? pick : ms.filter((m) => m.headline).concat(ms).slice(0, 2);
-}
 const bar = (pct, thin, min = 2) => `<span class="ubar${thin ? ' thin' : ''}"><i class="${level(pct)}" style="width:${Math.max(min, Math.min(100, pct))}%"></i></span>`;
 const remainingBar = (used, remaining) => `<span class="ubar" aria-hidden="true"><i class="${level(used)}" style="width:${Math.min(100, remaining)}%"></i></span>`;
 
@@ -138,8 +132,8 @@ function usageWindowHTML(label, meter) {
 
 function usageAccountPeriods(a, kind) {
   const meters = a.meters || [];
-  const five = meters.find(m => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(m.name));
-  const weekly = meters.find(m => /^(?:Codex )?(?:주간(?: \(전체 모델\)| 한도)?|weekly(?: \(all models\)| limit)?)$/i.test(m.name));
+  const five = meters.find(m => usageMeterGroup(m) === '5시간');
+  const weekly = meters.find(m => usageMeterGroup(m) === '주간');
   const fable = meters.find(m => /fable|페이블/i.test(m.name) && /주간|weekly/i.test(m.name));
   const windows = [['5시간', five], [kind === 'claude' ? '주간 (전체 모델)' : '주간', weekly]];
   if (kind === 'claude') windows.push(['주간 (Fable)', fable]);
@@ -220,12 +214,15 @@ function openDrawer({ title, bodyHTML = '', footerHTML = '', width = 460, focus 
       close();
       return;
     }
-    const controls = [...d.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
-      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length
+    const controls = [...d.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex], [contenteditable]')]
+      .filter(el => (el.tabIndex >= 0 || (el.isContentEditable && !el.parentElement.isContentEditable && !el.hasAttribute('tabindex')))
+        && !el.closest('[inert]') && !el.matches(':disabled') && el.getClientRects().length
         && getComputedStyle(el).visibility === 'visible');
     const active = document.activeElement;
     const edge = e.shiftKey ? controls.at(-1) : controls[0];
-    if (edge && (!controls.includes(active) || active === (e.shiftKey ? controls[0] : controls.at(-1)))) {
+    // A programmatically focused heading can be between two normal tab stops.
+    const direction = e.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+    if (edge && (!d.contains(active) || !controls.some(el => active.compareDocumentPosition(el) & direction))) {
       e.preventDefault();
       edge.focus();
     }
@@ -726,15 +723,19 @@ async function loadCodexTokenDetail(host, account) {
     const period = periods.find(p => p.account === codexAccountKey(account));
     const observed = Number.isFinite(estimate?.accountUsed)
       ? `<div class="drw-kv"><span>계정 주간 사용률 (최근 관측)</span><b>${point(estimate.accountUsed)}%</b></div>` : '';
+    const priced = estimate?.costSource !== 'unavailable' && Number.isFinite(estimate?.costUsd) && estimate.costUsd >= 0;
+    const cost = priced ? '$' + estimate.costUsd.toLocaleString(uiLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : '비용 미확인';
     const observedHub = Number.isFinite(estimate?.observedLocalPercent);
     const hubPercent = estimate?.scope === 'hub-collected-cli'
       ? (observedHub ? estimate.observedLocalPercent : estimate.percent) : null;
     const hubCapped = observedHub ? estimate.observedCappedByAccount : estimate?.cappedByAccount;
-    const quotaHTML = hubPercent != null
+    const quotaHTML = priced && hubPercent != null
       ? `<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>${hubCapped ? '≤' : ''}${point(hubPercent)}%${hubCapped ? ' · 추정 상한' : ''}</b></div>${observedHub && estimate.anchorAt ? `<div class="ums">계정 관측 시점 기준 · ${esc(new Date(estimate.anchorAt).toLocaleString(uiLocale()))}</div>` : ''}`
-      : estimate?.costUsd != null ? '<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>주간 기준액 미설정</b></div>' : '';
+      : priced ? '<div class="drw-kv"><span>Hub 수집분 사용률 추정</span><b>주간 기준액 미설정</b></div>' : '';
     const bounds = period ? `<div class="ums">${new Date(period.startAt).toLocaleString(uiLocale())} → ${new Date(period.resetAt).toLocaleString(uiLocale())}</div>` : '';
     host.innerHTML = bounds + observed + quotaHTML + (groups.length ? `
+      <div class="drw-kv"><span>API 환산 비용 추정</span><b>${esc(cost)}</b></div>
+      <div class="ums">이 PC의 CLI 토큰 기록 기준${estimate?.costSource === 'default-rate' ? ' · 기본 단가 포함' : ''} · 실제 청구액과 다를 수 있습니다.</div>
       <div class="drw-kv"><span>비캐시 입력</span><b>${codexCount(codexSum(groups, 'uncached_input_tokens'))}</b></div>
       <div class="drw-kv"><span>출력</span><b>${codexCount(codexSum(groups, 'output_tokens'))}</b></div>
       <details class="codex-token-detail"><summary>캐시·모델별 내역</summary>
@@ -888,14 +889,22 @@ function usageWorstOf(a) {
 }
 const usageLeft = value => Math.max(0, Math.min(100,(1000-Math.round(value*10))/10));
 const limitLow = value => Number.isFinite(value) && usageLeft(value)<=10;
-const isFiveHourMeter = m => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(String(m?.name || ''));
+function usageMeterGroup(m) {
+  const name = String(m?.name || '').trim();
+  if (/(?:^|\s)(?:5|five)[\s-]*(?:시간|h\b|hours?\b)/i.test(name)) return '5시간';
+  if (/^(?:Codex |Claude )?(?:주간(?: \(전체 모델\)| 한도)?|weekly(?: \(all models\)| limit)?)$/i.test(name)) return '주간';
+  if (/월간|monthly/i.test(name)) return '월간';
+  if (/모델|주간|weekly|model|gpt|claude|opus|sonnet|fable|gemini/i.test(name)) return '모델별';
+  return '기타';
+}
+function lowWindowNames(meters) {
+  const groups = new Set(meters.map(usageMeterGroup));
+  return ['5시간', '주간', '모델별', '월간', '기타'].filter(name => groups.has(name)).join('·');
+}
 function usageLowInfo(a) {
-  const meters = a?.ok ? (a.meters || []).filter((m) => limitLow(m.usedPercent)) : [];
+  const meters = a?.ok ? (a.meters || []).filter(m => limitLow(m.usedPercent)) : [];
   if (!meters.length) return null;
-  const hasFive = meters.some(isFiveHourMeter);
-  const hasOther = meters.some((m) => !isFiveHourMeter(m));
-  const label = hasFive && hasOther ? '5시간·주간 부족' : hasFive ? '5시간 부족' : '주간 부족';
-  return { hasFive, hasOther, label, meters };
+  return { label:lowWindowNames(meters) + ' 부족', meters };
 }
 function agyLowInfo(groups) {
   const list = Array.isArray(groups) ? groups : [];
@@ -1021,19 +1030,19 @@ function dedupeUsageAccounts(accounts) {
   });
 }
 
-function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, extraLabel, tone, statusText, connectLabel, selected }) {
+function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, outerLabel = '주간', innerReset, extraLabel, tone, statusText, connectLabel, selected }) {
   const outerRem = Number.isFinite(outerUsed) ? usageLeft(outerUsed) : null;
   const innerRem = Number.isFinite(innerUsed) ? usageLeft(innerUsed) : null;
   const hasInner = innerRem != null;
   const mainRem = outerRem ?? innerRem;
   const low = limitLow(outerRem != null ? outerUsed : innerUsed);
   const ringTone = used => limitLow(used) ? 'bad' : used >= 75 ? 'warn' : (tone || 'ok');
-  const mainLabel = outerRem == null ? '5시간 남음' : hasInner ? '주간 남음' : '남음';
+  const mainLabel = outerRem == null ? '5시간 남음' : hasInner ? outerLabel + ' 남음' : '남음';
   const outerLine = statusText || (outerRem != null
-    ? `${tone === 'cursor' ? '잔여' : '주간'} ${outerRem}%${outerRem === 0 ? ' · 소진' : limitLow(outerUsed) ? ' · 부족' : ''}${outerReset ? ` · ${outerReset}` : ''}`
+    ? `${tone === 'cursor' ? '잔여' : outerLabel} ${outerRem}%${outerRem === 0 ? ' · 소진' : limitLow(outerUsed) ? ' · 부족' : ''}${outerReset ? ` · ${outerReset}` : ''}`
     : hasInner ? '주간 정보 없음' : '한도 수치 없음');
   const innerLine = hasInner && (outerRem != null || limitLow(innerUsed))
-    ? `5시간 ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 부족' : ''}`
+    ? `5시간 ${innerRem}%${innerRem === 0 ? ' · 소진' : limitLow(innerUsed) ? ' · 부족' : ''}${innerReset ? ` · ${innerReset}` : ''}`
     : (extraLabel || '');
   const action = cardId == null ? '' : `data-usage-card="${esc(cardId)}" role="button" tabindex="0" aria-pressed="${!!selected}" title="${esc(title)} 상세 보기"`;
   return `<div class="uring-item${low ? ' tight' : ''}${selected ? ' selected' : ''}" ${action}>
@@ -1045,19 +1054,19 @@ function usageRingGaugeHTML({ title, cardId, outerUsed, innerUsed, outerReset, e
       </svg>
       <span class="uring-center">
         <strong class="${low ? 'bad' : ''}">${mainRem != null ? `${mainRem}%` : '—'}</strong>
-        <small>${mainRem != null ? mainLabel : (statusText === '미연결' ? '로그인' : '상태')}</small>
+        <small>${mainRem != null ? esc(mainLabel) : (statusText === '미연결' ? '로그인' : '상태')}</small>
       </span>
     </span>
-    <span class="uring-sub">${esc(outerLine)}</span>
-    ${innerLine ? `<span class="uring-sub uring-sub2${limitLow(innerUsed) ? ' bad' : ''}">${esc(innerLine)}</span>` : ''}
+    <span class="uring-sub" title="${esc(outerLine)}">${esc(outerLine)}</span>
+    ${innerLine ? `<span class="uring-sub uring-sub2${limitLow(innerUsed) ? ' bad' : ''}" title="${esc(innerLine)}">${esc(innerLine)}</span>` : ''}
     ${connectLabel ? `<button type="button" class="btn-sm uring-connect" data-usage-connect="${esc(tone)}">${esc(connectLabel)}</button>` : ''}
   </div>`;
 }
 
 function usageAccountRingItem(a) {
   const meters = a.meters || [];
-  const five = meters.find(m => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(m.name));
-  const weekly = meters.find(m => /주간|weekly/i.test(m.name)) || meters.find(m => m !== five && Number.isFinite(m.usedPercent));
+  const five = meters.find(m => usageMeterGroup(m) === '5시간');
+  const weekly = meters.find(m => usageMeterGroup(m) === '주간') || meters.find(m => m !== five && Number.isFinite(m.usedPercent));
   const extra = meters.find(m => m !== five && m !== weekly && Number.isFinite(m.usedPercent));
   const kind = usageKindOf(a);
   const tone = kind === 'other' ? 'ok' : kind;
@@ -1069,6 +1078,8 @@ function usageAccountRingItem(a) {
     outerUsed: weekly?.usedPercent,
     innerUsed: five?.usedPercent,
     outerReset: shortMonthDay(weekly?.resetsAt),
+    outerLabel: weekly ? usageMeterGroup(weekly) : '주간',
+    innerReset: five?.resetsAt ? shortResetAt(five.resetsAt) : '',
     extraLabel: !five && extra ? `${extra.name?.replace(/주간|weekly/gi, '').trim() || '추가'} ${usageLeft(extra.usedPercent)}%` : '',
     tone,
     statusText: !a.ok ? '미연결' : (!hasNumbers ? (a.plan || '인증 유효') : ''),
@@ -1193,36 +1204,26 @@ function paintUsage() {
   const agyWorst = agyAllUsed.length ? Math.max(...agyAllUsed) : null;
   const agyCount = state.features?.agy===false ? 0 : swapAccs.length || Number(hasAgy || !!state.usageLegacyGrid);
 
-  const counts = { all: allAccs.length + agyCount, tight: 0, tightFive: 0, tightWeekly: 0, claude: 0, codex: 0, agy: agyCount, cursor: 0, other: 0 };
+  const counts = { all: allAccs.length + agyCount, tight: 0, claude: 0, codex: 0, agy: agyCount, cursor: 0, other: 0 };
+  const activeWindows = new Set();
   for (const a of allAccs) {
     const k = usageKindOf(a);
     counts[k] = (counts[k] || 0) + 1;
     const lowInfo = usageLowInfo(a);
     if (lowInfo) {
       counts.tight++;
-      if (lowInfo.hasFive) counts.tightFive++;
-      if (lowInfo.hasOther) counts.tightWeekly++;
+      for (const meter of lowInfo.meters) activeWindows.add(usageMeterGroup(meter));
     }
   }
-  if (swapAccs.length) {
-    for (const sa of swapAccs) {
-      const lowInfo = agyLowInfo(sa?.groups);
-      if (lowInfo) {
-        counts.tight++;
-        if (lowInfo.hasFive) counts.tightFive++;
-        if (lowInfo.hasOther) counts.tightWeekly++;
-      }
-    }
-  } else if (agyCount) {
-    const lowInfo = agyLowInfo(state.agyQuota?.groups);
-    if (lowInfo) {
-      counts.tight++;
-      if (lowInfo.hasFive) counts.tightFive++;
-      if (lowInfo.hasOther) counts.tightWeekly++;
-    }
+  const reports = swapAccs.length ? swapAccs : agyCount ? [state.agyQuota] : [];
+  for (const report of reports) {
+    const info = agyLowInfo(report?.groups);
+    if (!info) continue;
+    counts.tight++;
+    if (info.hasFive) activeWindows.add('5시간');
+    if (info.hasOther) activeWindows.add('주간');
   }
-  const tightLabel = counts.tightFive && !counts.tightWeekly ? '5시간 부족'
-    : counts.tightWeekly && !counts.tightFive ? '주간 부족' : '10% 이하 남음';
+  const tightLabel = activeWindows.size === 1 ? [...activeWindows][0] + ' 부족' : '10% 이하 남음';
 
   const uf = counts[state.usageFilter] || ['claude','codex','cursor','agy'].includes(state.usageFilter) ? state.usageFilter : 'all';
   const us = state.usageSort || 'headroom-desc';

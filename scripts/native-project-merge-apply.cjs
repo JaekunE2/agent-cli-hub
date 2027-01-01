@@ -29,6 +29,12 @@ module.exports=async({t,save,post,remote,git,head,commit,ref,data})=>{
   const task=JSON.parse(fs.readFileSync(data)).projects[0].tasks[0];
   a.equal(task.stage,'done');
   a.equal(task.mergeTip,commit);
+  a.deepEqual(task.testTimes.finalReview,result.finalReview);
+  a.equal(result.finalReview.readOnly,true);
+  a.equal(result.finalReview.allowWrite,false);
+  a.equal(result.finalReview.commit,commit);
+  a.equal(result.finalReview.ok,true);
+  a.deepEqual(result.finalReview.blockers,[]);
   await post({confirmMerge},409);
   console.log('PASS isolated fast-forward only, stale approval, dirty preservation, conflict preview, single local consent');
 };

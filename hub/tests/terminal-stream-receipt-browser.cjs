@@ -1,52 +1,46 @@
 'use strict';
-const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-const {createSessionRoutes}=require('../routes-sessions');
-
-(async()=>{
- const t={id:'2',startedAt:1000,agent:'codex',exited:null};
- const writes=[],checks=[],posts=[];
- const hub={baseDir:__dirname,terms:new Map([[t.id,t]]),config:{},
-  writeInteractiveTerm:async(_,data)=>{writes.push(data);return data!=='failed'}};
- const {handleSessionRoutes}=createSessionRoutes(hub);
- const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async(u,req,res)=>{
-  if(u.pathname!=='/api/term/stream')return false;
-  const post=req.method==='POST';
-  const body=post?await require('node:stream/consumers').json(req):null;
-  if(post)posts.push(body.inputId);
-  else checks.push(Object.fromEntries(u.searchParams));
-  if(body?.data==='missing'){res.writeHead(503).end();return true}
-  return handleSessionRoutes(u.pathname,u,req,res,async()=>body,(_,status,json)=>{
-   if(['stall','failed'].includes(body?.data))return;
-   if(body?.data==='wrong')return res.end('{"ok":true,"inputId":"wrong"}');
-   if(body?.data==='empty')return res.end('{}');
-   if(body?.data==='lost')return res.writeHead(503).end();
-   res.writeHead(status).end(JSON.stringify(json));
-  },()=>true);
- });
- const b=await chromium.launch({args:['--disable-gpu']});
- try{
-  const p=await b.newPage({viewport:{width:390,height:804},isMobile:true});
-  await p.goto(app.url+'/#home');
-  await p.waitForFunction(()=>booted);
+const a=require('node:assert/strict'),receipts=require('./terminal-receipt-fixture.cjs');
+require('./terminal-phase-fixture.cjs')('codex',async({open,term,read,until})=>{
+  const p=await open(390),posts=[],checks=[],writes=[];
+  let failed;
+  await receipts(p,['/api/term/stream'],async(body,path,method,native)=>{
+    if(method==='GET'){
+      checks.push(body);
+      if(body.inputId===failed)return {status:409,payload:{ok:false,code:'INPUT_FAILED'}};
+      return native();
+    }
+    posts.push(body.inputId);
+    const data=body.data;
+    if(data==='missing')return {status:503};
+    writes.push(data);
+    if(data==='failed'){failed=body.inputId;return {fault:'stall'}}
+    const reply=await native();
+    if(data==='stall')return {fault:'stall'};
+    if(data==='wrong')return {payload:{ok:true,inputId:'wrong'}};
+    if(data==='empty')return {payload:{}};
+    if(data==='lost')return {status:503};
+    return reply;
+  });
+  let expected='';
   for(const data of ['ok','lost','wrong','empty','stall','failed','missing']){
-   const result=await p.evaluate(async data=>{
-    state.features={streamReceipts:true};
-    try{
-     const reply=await api('/api/term/stream',{method:'POST',body:{id:'2',expectedStartedAt:1000,data},
-      signal:AbortSignal.timeout(4500),requireOk:true});
-     return reply.inputId;
-    }catch(e){return e.code}
-   },data);
-   assert.equal(posts.length,1,data);
-   const id=posts.pop();
-   assert.match(id,/^[a-f0-9]{32}$/);
-   assert.equal(result,data==='missing'?'DELIVERY_UNKNOWN':data==='failed'?'INPUT_FAILED':id);
-   assert.equal(checks.length,data==='ok'?0:data==='missing'?2:1);
-   for(const check of checks.splice(0))assert.deepEqual(check,{id:'2',expectedStartedAt:'1000',inputId:id});
-   assert.deepEqual(writes.splice(0),data==='missing'?[]:[data]);
+    const result=await p.evaluate(async body=>{
+      state.features.streamReceipts=true;
+      try{
+        const reply=await api('/api/term/stream',{method:'POST',body,
+          signal:AbortSignal.timeout(4500),requireOk:true});
+        return reply.inputId;
+      }catch(e){return e.code}
+    },{id:term.id,expectedStartedAt:term.startedAt,data});
+    a.equal(posts.length,1,data);
+    const id=posts.pop();
+    a.match(id,/^[a-f0-9]{32}$/);
+    a.equal(result,data==='missing'?'DELIVERY_UNKNOWN':data==='failed'?'INPUT_FAILED':id);
+    a.equal(checks.length,data==='ok'?0:data==='missing'?2:1);
+    for(const check of checks.splice(0))a.deepEqual(check,{id:term.id,expectedStartedAt:String(term.startedAt),inputId:id});
+    a.deepEqual(writes.splice(0),data==='missing'?[]:[data]);
+    if(!['missing','failed'].includes(data))expected+=data;
+    await until(()=>read('keys').length>=expected.length);
+    a.equal(read('keys'),expected);
   }
-  assert.equal(hub.terminalRequestCount(),0);
-  console.log('PASS exact stream receipts, no raw key replay or plaintext lookup');
- }finally{await b.close();await app.close()}
-})().catch(e=>{console.error(e);process.exitCode=1});
+  console.log('PASS exact Rust stream receipts, no raw key replay or plaintext lookup');
+}).catch(e=>{console.error(e);process.exitCode=1});

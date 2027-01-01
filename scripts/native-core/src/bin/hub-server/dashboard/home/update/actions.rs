@@ -10,7 +10,6 @@ use std::{
     cmp::Ordering,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         LazyLock, Mutex,
         atomic::{AtomicBool, Ordering as AtomicOrdering},
@@ -19,12 +18,13 @@ use std::{
 };
 
 type Reply = (StatusCode, Json<V>);
+mod recovery;
 
 const ERR_LOCAL: &str = "허브 PC에서만 변경할 수 있습니다.";
 const ERR_IO: &str = "저장된 정보를 읽거나 변경할 수 없습니다.";
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 
-static ETAG: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+static ETAG: LazyLock<Mutex<(String,String)>> = LazyLock::new(Default::default);
 static PROGRESS: LazyLock<Mutex<V>> = LazyLock::new(|| {
     Mutex::new(json!({
         "active": false,
@@ -150,7 +150,7 @@ pub(super) fn compare_semver(a: &str, b: &str) -> Ordering {
 pub(super) fn parse_github_repo(remote_url: &str) -> Option<String> {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)github\.com[:/]([a-z\d][a-z\d-]{0,38}/[a-z\d_.-]{1,100}?)(?:\.git)?/?$",
+            r"(?i)^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)([a-z\d][a-z\d-]{0,38}/[a-z\d_.-]{1,100}?)(?:\.git)?/?$",
         )
         .expect("valid github repo regex")
     });
@@ -194,15 +194,9 @@ fn read_json_file(path: &Path) -> V {
 }
 
 fn git_run(repo_root: &Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(repo_root)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
+    let mut cmd = repo_root.to_str().and_then(crate::projects::git_command)
+        .ok_or_else(|| "Git 작업 폴더를 확인할 수 없습니다.".to_owned())?;
+    cmd.args(args);
     let output = cmd
         .output()
         .map_err(|e| format!("git execution failed: {e}"))?;
@@ -228,7 +222,7 @@ fn git_trimmed(repo_root: &Path, args: &[&str]) -> String {
 }
 
 fn dirty_files(repo_root: &Path) -> Vec<String> {
-    git_run(repo_root, &["status", "--porcelain"])
+    git_run(repo_root, &["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
         .map(|out| {
             out.lines()
                 .filter(|line| !line.is_empty())
@@ -236,7 +230,7 @@ fn dirty_files(repo_root: &Path) -> Vec<String> {
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|_|vec!["저장소 변경사항 확인 실패".to_owned()])
 }
 
 fn repo_root_from(base_dir: &Path) -> PathBuf {
@@ -272,7 +266,8 @@ fn local_info(repo_root: &Path, base_dir: &Path) -> V {
     let pkg_version = if parse_semver(&root_version).is_some() {
         root_version
     } else {
-        pkg["version"].as_str().unwrap_or("0.0.0").to_owned()
+        pkg["version"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+            .unwrap_or_else(crate::store::hub_version)
     };
     let tauri_version = tauri["version"].as_str().unwrap_or("").to_owned();
     let is_git_repo = repo_root.join(".git").exists();
@@ -296,6 +291,9 @@ fn local_info(repo_root: &Path, base_dir: &Path) -> V {
             let remote_url = git_trimmed(repo_root, &["remote", "get-url", "origin"]);
             repo = parse_github_repo(&remote_url).unwrap_or_default();
         }
+    } else if repo.is_empty() {
+        // Installed packages have no Git origin. Only the explicit check fetches metadata.
+        repo = parse_github_repo(env!("CARGO_PKG_REPOSITORY")).unwrap_or_default();
     }
 
     let version = if parse_semver(&tag).is_some() {
@@ -575,20 +573,11 @@ fn build_local_state(st: &V, local: &V, terms: &[V]) -> V {
     let available = target.is_object()
         && compare_semver(text(&target["version"]), local_ver).is_gt();
     let pending = available && setting != "off" && st["skip"] != target["version"];
-    let (running_hash, disk_hash, restart_pending) =
-        crate::dashboard::home::integrity::binary_status();
     out["local"] = local.clone();
-    out["available"] = if available { target.clone() } else { V::Null };
+    out["available"] = if available { view::details(target) } else { V::Null };
     out["pending"] = json!(pending);
     out["progress"] = current_progress();
-    out["rollback"] = if st["rollback"].is_object() {
-        st["rollback"].clone()
-    } else {
-        V::Null
-    };
-    out["restartPending"] = json!(restart_pending);
-    out["runningHash"] = json!(running_hash);
-    out["diskHash"] = json!(disk_hash);
+    if out["recoveryRequired"] == true { out["pending"] = false.into(); }
     if st["audit"].is_object() {
         out["audit"] = st["audit"].clone();
     }
@@ -644,28 +633,13 @@ fn asset_json(a: &V) -> V {
 
 fn find_release_asset<'a>(
     assets: Option<&'a [V]>,
-    pred: fn(&str) -> bool,
-    prefer: fn(&str) -> bool,
+    pred: impl Fn(&str) -> bool,
+    prefer: impl Fn(&str) -> bool,
 ) -> Option<&'a V> {
-    let list = assets?;
-    list.iter()
-        .find(|a| {
-            let n = a["name"].as_str().unwrap_or("");
-            a["state"].as_str() == Some("uploaded") && pred(n) && prefer(n)
-        })
-        .or_else(|| {
-            list.iter().find(|a| {
-                let n = a["name"].as_str().unwrap_or("");
-                a["state"].as_str() == Some("uploaded") && pred(n)
-            })
-        })
-        .or_else(|| {
-            list.iter().find(|a| {
-                let n = a["name"].as_str().unwrap_or("");
-                pred(n) && prefer(n)
-            })
-        })
-        .or_else(|| list.iter().find(|a| pred(a["name"].as_str().unwrap_or(""))))
+    assets?.iter()
+        .filter(|a| a["state"].is_null() || a["state"] == "uploaded")
+        .filter(|a| pred(text(&a["name"])))
+        .min_by_key(|a| (a["state"] != "uploaded", !prefer(text(&a["name"]))))
 }
 
 fn classify_release_assets(assets: Option<&Vec<V>>) -> V {
@@ -677,21 +651,24 @@ fn classify_release_assets(assets: Option<&Vec<V>>) -> V {
     let update_raw = find_release_asset(slice, is_update_zip_asset, |n| {
         n.to_ascii_lowercase().contains("update")
     });
-    let checksum_raw = find_release_asset(slice, is_checksum_asset, |n| {
-        let l = n.to_ascii_lowercase();
-        l.contains("update") || l.contains("setup")
+    let primary = update_raw.or(setup_raw);
+    let checksum_raw = primary.and_then(|asset| {
+        let name = text(&asset["name"]).to_ascii_lowercase();
+        find_release_asset(slice, |s| {
+            let lower = s.to_ascii_lowercase();
+            is_checksum_asset(&lower) && (lower == "sha256sums.txt" ||
+                matches!(lower.strip_prefix(&name),Some(".sha256"|".sha256sum")))
+        }, |s| !s.eq_ignore_ascii_case("sha256sums.txt"))
     });
     let manifest_raw = find_release_asset(slice, is_manifest_asset, |n| {
         n.eq_ignore_ascii_case("update-manifest.json")
     });
 
-    let desktop_asset = setup_raw.or(update_raw).map(asset_json);
+    let desktop_asset = setup_raw.map(asset_json);
     let update_asset = update_raw.map(asset_json);
     let checksum_asset = checksum_raw.map(asset_json);
     let manifest_asset = manifest_raw.map(asset_json);
-    let primary_sha = update_raw
-        .and_then(asset_sha256)
-        .or_else(|| setup_raw.and_then(asset_sha256));
+    let primary_sha = primary.and_then(asset_sha256);
 
     json!({
         "desktopAsset": desktop_asset,
@@ -726,9 +703,10 @@ async fn fetch_latest_from_github(repo: &str, force: bool) -> Result<FetchOutcom
         .header("User-Agent", "Agent-CLI-Hub")
         .header("Accept", "application/vnd.github+json");
     if !force {
-        let cached = ETAG.lock().map(|e| e.clone()).unwrap_or_default();
-        if !cached.is_empty() {
-            req = req.header("If-None-Match", cached);
+        if let Ok(cached) = ETAG.lock() {
+            if cached.0 == url && !cached.1.is_empty() {
+                req = req.header("If-None-Match", &cached.1);
+            }
         }
     }
     let res = req
@@ -740,22 +718,14 @@ async fn fetch_latest_from_github(repo: &str, force: bool) -> Result<FetchOutcom
         return Ok(FetchOutcome::NotModified);
     }
     if status == reqwest::StatusCode::NOT_FOUND {
+        if let Ok(mut guard) = ETAG.lock() { *guard = Default::default(); }
         return Ok(FetchOutcome::None);
     }
     if !status.is_success() {
         return Err(format!("GitHub 릴리즈 확인 실패 (HTTP {})", status.as_u16()));
     }
-    if let Some(next_etag) = res
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|v| v.to_str().ok())
-    {
-        if !next_etag.is_empty() {
-            if let Ok(mut guard) = ETAG.lock() {
-                *guard = next_etag.to_owned();
-            }
-        }
-    }
+    let next_etag = res.headers().get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
     let rel: V = res
         .json()
         .await
@@ -767,6 +737,7 @@ async fn fetch_latest_from_github(repo: &str, force: bool) -> Result<FetchOutcom
     }
     let version = tag.strip_prefix(['v', 'V']).unwrap_or(&tag).to_owned();
     let classified = classify_release_assets(rel["assets"].as_array());
+    if let Ok(mut guard) = ETAG.lock() { *guard = (url,next_etag); }
     Ok(FetchOutcome::Release(json!({
         "source": "release",
         "tag": tag,
@@ -789,6 +760,7 @@ async fn fetch_latest_from_github(repo: &str, force: bool) -> Result<FetchOutcom
             "hasSetupAsset": classified["desktopAsset"].is_object(),
             "hasUpdateAsset": classified["updateAsset"].is_object(),
             "hasChecksumAsset": classified["checksumAsset"].is_object(),
+            "hasManifestAsset": classified["manifestAsset"].is_object(),
         },
     })))
 }
@@ -919,15 +891,16 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
         Err(reply) => return reply,
     };
     let stash = parsed["stash"] == true;
+    let requested = parsed["tag"].as_str().map(str::to_owned);
     if RUNNING
         .compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
         .is_err()
     {
         return json_err(StatusCode::CONFLICT, "업데이트가 이미 진행 중입니다.");
     }
-    let _guard = RunningGuard;
     let (base_dir, repo_root) = current_dirs();
     let result = tokio::task::spawn_blocking(move || -> Reply {
+        let _guard = RunningGuard;
         let st = {
             let Ok(_lock) = LOCK.lock() else {
                 return json_err(StatusCode::SERVICE_UNAVAILABLE, ERR_IO);
@@ -937,8 +910,14 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
                 Err(code) => return json_err(code, ERR_IO),
             }
         };
+        if st["pendingUpdate"].is_object() {
+            return json_err(StatusCode::CONFLICT, "중단된 업데이트를 먼저 복구하세요.");
+        }
         let target = st["available"].clone();
         let tag = text(&target["tag"]).to_owned();
+        if requested.as_deref().is_some_and(|v| v != tag) {
+            return json_err(StatusCode::CONFLICT, "확인한 버전이 변경되었습니다. 다시 확인하세요.");
+        }
         if tag.is_empty() {
             return json_err(StatusCode::BAD_REQUEST, "설치할 새 릴리즈가 없습니다.");
         }
@@ -961,80 +940,30 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
             );
         }
 
-        let prev_commit = text(&local["fullCommit"]).to_owned();
-        let prev_branch = text(&local["branch"]).to_owned();
-        let prev_tag = text(&local["tag"]).to_owned();
         let prev_display = text(&local["displayVersion"]).to_owned();
-        let on_branch = !prev_branch.is_empty() && prev_branch != "HEAD";
-
         set_progress("preflight", 10, "업데이트 사전 점검 중…", None, true);
-        let mut stashed = false;
-        let mut checked_out = false;
-        let mut used_ff = false;
-
-        let apply_res = (|| -> Result<(), String> {
-            if !dirty.is_empty() && stash {
-                set_progress(
-                    "stash",
-                    22,
-                    "로컬 수정사항 임시 보관(git stash) 중…",
-                    None,
-                    false,
-                );
-                let msg = format!("hub-update-{}", chrono::Utc::now().timestamp_millis());
-                git_run(&repo_root, &["stash", "push", "-u", "-m", &msg])?;
-                stashed = true;
+        let plan = match recovery::prepare(&repo_root, &local, &tag, !dirty.is_empty() && stash) {
+            Ok(v) => v,
+            Err(err) => {
+                set_progress("error", 0, "업데이트 준비 실패", Some(err), false);
+                return json_err(StatusCode::CONFLICT, err);
             }
-            set_progress(
-                "fetch",
-                40,
-                &format!("원격 릴리즈 태그({tag}) 커밋 가져오는 중…"),
-                None,
-                false,
-            );
-            git_run(&repo_root, &["fetch", "--tags", "--force", "origin"])?;
-            let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
-            let _ = git_run(&repo_root, &["fetch", "--force", "origin", &refspec]);
-
-            set_progress("checkout", 60, &format!("{tag} 버전 적용 중…"), None, false);
-            let can_ff = on_branch
-                && !prev_commit.is_empty()
-                && git_run(&repo_root, &["merge-base", "--is-ancestor", "HEAD", &tag]).is_ok();
-            if can_ff {
-                git_run(&repo_root, &["merge", "--ff-only", &tag])?;
-                used_ff = true;
-            } else {
-                git_run(&repo_root, &["checkout", &tag])?;
-            }
-            checked_out = true;
-            Ok(())
-        })();
-
-        if let Err(err) = apply_res {
-            if checked_out && !prev_commit.is_empty() {
-                if used_ff {
-                    let _ = git_run(&repo_root, &["reset", "--hard", &prev_commit]);
-                } else if on_branch {
-                    let _ = git_run(&repo_root, &["checkout", &prev_branch]);
-                } else {
-                    let fallback = if prev_tag.is_empty() {
-                        prev_commit.as_str()
-                    } else {
-                        prev_tag.as_str()
-                    };
-                    let _ = git_run(&repo_root, &["checkout", fallback]);
-                }
-            }
-            if stashed {
-                let _ = git_run(&repo_root, &["stash", "pop"]);
-            }
-            set_progress("error", 0, "업데이트 실패", Some(&err), false);
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, err);
+        };
+        let stashed = plan["stashMarker"].is_string();
+        let used_ff = plan["fastForward"] == true;
+        if let Err(err) = recovery::install(&repo_root, &local, &plan) {
+            invalidate_preflight_cache();
+            set_progress("error", 0, "업데이트 중단", Some(err), false);
+            return json_err(StatusCode::CONFLICT, err);
         }
 
         set_progress("save", 94, "업데이트 로그 저장 중…", None, false);
         invalidate_preflight_cache();
         let after_local = local_info(&repo_root, &base_dir);
+        if after_local["fullCommit"] != plan["applied"] {
+            set_progress("error", 0, "소스 적용 확인 실패", Some("대상 커밋이 달라졌습니다."), false);
+            return json_err(StatusCode::CONFLICT, "적용 후 커밋이 달라졌습니다. 복구 정보를 확인하세요.");
+        }
         let after_dirty_count = dirty_files(&repo_root).len();
         let (running_hash, disk_hash, restart_pending) =
             crate::dashboard::home::integrity::binary_status();
@@ -1044,6 +973,8 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
             "updatedAt": now_iso(),
             "beforeCommit": text(&local["commit"]),
             "afterCommit": text(&after_local["commit"]),
+            "changedFiles": plan["changedFiles"],
+            "sourceVerified": after_local["fullCommit"] == plan["applied"],
             "beforeDirtyCount": dirty.len(),
             "afterDirtyCount": after_dirty_count,
             "stashed": stashed,
@@ -1058,17 +989,8 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
                 return json_err(StatusCode::SERVICE_UNAVAILABLE, ERR_IO);
             };
             save_state_with_locked(|next| {
-                next["rollback"] = if !prev_commit.is_empty() {
-                    json!({
-                        "commit": prev_commit,
-                        "branch": if on_branch { prev_branch.as_str() } else { "" },
-                        "tag": prev_tag,
-                        "version": prev_display,
-                        "savedAt": now_iso(),
-                    })
-                } else {
-                    V::Null
-                };
+                next["rollback"] = plan.clone();
+                next["pendingUpdate"] = V::Null;
                 next["audit"] = audit.clone();
                 next["postUpdateNote"] = json!({
                     "version": tag,
@@ -1100,7 +1022,7 @@ async fn apply_handler(headers: HeaderMap, body: Bytes) -> Reply {
         set_progress(
             "done",
             100,
-            &format!("{tag} 업데이트 완료. 서버 재연결 대기 중…"),
+            &format!("{tag} 소스 업데이트 완료"),
             None,
             false,
         );
@@ -1131,9 +1053,9 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
     {
         return json_err(StatusCode::CONFLICT, "다른 업데이트 작업이 진행 중입니다.");
     }
-    let _guard = RunningGuard;
     let (base_dir, repo_root) = current_dirs();
     let result = tokio::task::spawn_blocking(move || -> Reply {
+        let _guard = RunningGuard;
         let st = {
             let Ok(_lock) = LOCK.lock() else {
                 return json_err(StatusCode::SERVICE_UNAVAILABLE, ERR_IO);
@@ -1143,7 +1065,8 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
                 Err(code) => return json_err(code, ERR_IO),
             }
         };
-        let rb = st["rollback"].clone();
+        let interrupted = st["pendingUpdate"].is_object();
+        let rb = if interrupted { &st["pendingUpdate"] } else { &st["rollback"] };
         let rb_commit = text(&rb["commit"]).to_owned();
         if rb_commit.is_empty() {
             return json_err(
@@ -1156,7 +1079,7 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
             return json_err(StatusCode::BAD_REQUEST, "Git 저장소가 아닙니다.");
         }
         let dirty = dirty_files(&repo_root);
-        if !dirty.is_empty() {
+        if !dirty.is_empty() && !interrupted {
             return (
                 StatusCode::CONFLICT,
                 Json(json!({
@@ -1167,8 +1090,6 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
             );
         }
 
-        let rb_branch = text(&rb["branch"]).to_owned();
-        let rb_tag = text(&rb["tag"]).to_owned();
         let short_commit: String = rb_commit.chars().take(7).collect();
         let rb_label = rb["version"]
             .as_str()
@@ -1184,29 +1105,23 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
             None,
             true,
         );
-        let rb_res = if !rb_branch.is_empty() && rb_branch != "HEAD" {
-            git_run(&repo_root, &["checkout", &rb_branch])
-                .and_then(|_| git_run(&repo_root, &["reset", "--hard", &rb_commit]))
-        } else {
-            let target = if rb_tag.is_empty() {
-                rb_commit.as_str()
-            } else {
-                rb_tag.as_str()
-            };
-            git_run(&repo_root, &["checkout", target])
-        };
-        if let Err(err) = rb_res {
-            set_progress("error", 0, "롤백 실패", Some(&err), false);
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, err);
+        if let Err(err) = recovery::rollback(&repo_root, rb, &local, &st["audit"], interrupted) {
+            set_progress("error", 0, "복구 중단", Some(err), false);
+            return json_err(StatusCode::CONFLICT, err);
         }
 
         invalidate_preflight_cache();
         let after_local = local_info(&repo_root, &base_dir);
+        if after_local["fullCommit"] != rb["commit"] {
+            set_progress("error", 0, "소스 복구 확인 실패", Some("대상 커밋이 달라졌습니다."), false);
+            return json_err(StatusCode::CONFLICT, "복구 후 커밋이 달라졌습니다. 작업 상태를 확인하세요.");
+        }
         let (running_hash, disk_hash, restart_pending) =
             crate::dashboard::home::integrity::binary_status();
         let audit = json!({
             "stage": "rollback",
             "scope": "git-worktree",
+            "sourceVerified": after_local["fullCommit"] == rb["commit"],
             "updatedAt": now_iso(),
             "beforeCommit": text(&local["commit"]),
             "afterCommit": text(&after_local["commit"]),
@@ -1220,9 +1135,11 @@ async fn rollback_handler(headers: HeaderMap) -> Reply {
                 return json_err(StatusCode::SERVICE_UNAVAILABLE, ERR_IO);
             };
             save_state_with_locked(|next| {
-                next["rollback"] = V::Null;
+                next["pendingUpdate"] = V::Null;
+                if !interrupted { next["rollback"] = V::Null; }
                 next["audit"] = audit.clone();
                 next["postUpdateNote"] = json!({
+                    "stashed": !interrupted && rb["stashMarker"].is_string(),
                     "version": rb_label,
                     "previousVersion": prev_display,
                     "name": format!("{rb_label} (롤백 완료)"),
@@ -1358,6 +1275,8 @@ mod tests {
             None
         );
         assert_eq!(parse_github_repo(""), None);
+        assert_eq!(parse_github_repo("https://notgithub.com/owner/repo"), None);
+        assert!(parse_github_repo(env!("CARGO_PKG_REPOSITORY")).is_some());
     }
 
     #[test]
@@ -1424,5 +1343,25 @@ mod tests {
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         );
         assert_eq!(out["assetCount"], 4);
+    }
+
+    #[test]
+    fn update_checksum_must_match_the_selected_download() {
+        let mut assets = vec![
+            json!({"name":"Setup.exe","state":"uploaded","digest":"a".repeat(64)}),
+            json!({"name":"Setup.exe.sha256","state":"uploaded"}),
+            json!({"name":"Update.zip","state":"uploaded"}),
+            json!({"name":"Update.zip.sha256","state":"starter"}),
+        ];
+        let out=classify_release_assets(Some(&assets));
+        assert!(out["sha256"].is_null() && out["checksumAsset"].is_null());
+        assets[3]["state"]="uploaded".into();
+        let out=classify_release_assets(Some(&assets));
+        assert_eq!(out["checksumAsset"]["name"],"Update.zip.sha256");
+        assets[2]["state"]="starter".into();
+        let out=classify_release_assets(Some(&assets));
+        assert!(out["updateAsset"].is_null());
+        assert_eq!(out["sha256"],"a".repeat(64));
+        assert_eq!(out["checksumAsset"]["name"],"Setup.exe.sha256");
     }
 }

@@ -43,13 +43,14 @@
     input.onchange=()=>{if(input.files.length)change([...files,...input.files]);input.value=''};
     clear.onclick=()=>change([]);
     view.addEventListener('converter-files',e=>{if(e.detail.length)change([...files,...e.detail])});
-    view.ondragover=e=>{
+    const drop=view.closest('.hub-ded-wrap')||view;
+    drop.ondragover=e=>{
       if(!e.dataTransfer.types.includes('Files'))return;
       e.preventDefault();e.stopPropagation();
       add.classList.add('primary');
     };
-    view.ondragleave=e=>{if(!view.contains(e.relatedTarget))add.classList.remove('primary')};
-    view.ondrop=e=>{
+    drop.ondragleave=e=>{if(!drop.contains(e.relatedTarget))add.classList.remove('primary')};
+    drop.ondrop=e=>{
       e.stopPropagation();e.preventDefault();
       add.classList.remove('primary');
       if(e.dataTransfer.files.length)change([...files,...e.dataTransfer.files]);
@@ -81,8 +82,10 @@
   async function convert(){
     setBar('<h2>F_Converter</h2>');
     const view=document.querySelector('#view');
-    view.innerHTML='<div class="hub-ded-wrap"><p class="ums">변환 도구 준비 중…</p></div>';
-    await display(view.firstChild);
+    view.innerHTML='<div class="hub-ded-wrap"><div style="flex:1;min-height:0"><p class="ums">변환 도구 준비 중…</p></div></div>';
+    const host=view.firstChild.firstChild;
+    const {conversionOutput}=await import('./convert-dialog.js');
+    if(host.isConnected)await display(host,null,conversionOutput(host));
   }
   async function display(host,file,bind){
     const tools=await status.catch(()=>({}));

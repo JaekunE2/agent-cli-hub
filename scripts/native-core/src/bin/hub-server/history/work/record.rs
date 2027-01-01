@@ -1,4 +1,6 @@
 use super::*;
+mod generation;
+pub(crate) use generation::identify;
 impl Turn{
     pub(super) fn add(&mut self,path:&str,span:Span,stats:Option<Stats>){
         if !valid(path)||path.encode_utf16().take(513).count()>512{return}
@@ -21,7 +23,8 @@ impl Turn{
         let mut summary=json!({"id":id.to_string(),"files":files,"checks":self.checks,"moreFiles":self.more_files});
         if self.more_checks{summary["moreChecks"]=json!(true)}
         if !self.plan.is_null(){summary["plan"]=self.plan}
-        Record{id,summary,files:self.files,generated}
+        let origin=(self.started>0&&crate::schedule::input::uuid(&self.id)).then_some((self.id,self.started));
+        Record{id,summary,files:self.files,generated,origin}
     }
 }
 impl Log{

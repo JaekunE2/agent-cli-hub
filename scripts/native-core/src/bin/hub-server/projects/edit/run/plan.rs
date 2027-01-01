@@ -13,12 +13,16 @@ pub(super) fn prepare(b:V,terms:Vec<V>,port:u16,token:&str)->Output{
     let role=harness::role(harness::task_role(t)).ok_or_else(||deny(INVALID))?;
     if !harness::allowed(&role,rows(&t["writePaths"])){return Err(conflict("역할에 허용된 수정 범위를 확인하세요."))}
     let base=baseline::start(p,t)?;
-    let prompt=team::prompt(p,t,&b,&terms,token)?;
-    if t["apiExecution"].is_object(){return api::reserve(file,data,i,j,prompt,b["_manualLocal"]==true)}
+    if t["apiExecution"].is_object(){
+        let prompt=team::prompt(&data,p,t,&b,&terms,token)?;
+        return api::reserve(file,data,i,j,prompt,&b)
+    }
     let mut cfg=team::configure(p,t,&b,port,token)?;
     approved::verify(&data,p,t,text(&cfg["cwd"]))?;
+    if !settings::tier::supported(&cfg){return Err(conflict("선택한 모델에서 Fast 모드를 지원하지 않습니다."))}
+    let prompt=team::prompt(&data,p,t,&b,&terms,token)?;
     let reason=cfg.as_object_mut().unwrap().remove("reason");
-    let selection=view::pick(&cfg,"model effort");
+    let selection=view::pick(&cfg,"model effort serviceTier");
     let read=role["readOnly"]==true||t["writePaths"].as_array().is_some_and(Vec::is_empty);
     let cwd=text(&cfg["cwd"]).to_owned();
     let mut spec=crate::launch::project(cfg,read,port)?;
@@ -29,10 +33,14 @@ pub(super) fn prepare(b:V,terms:Vec<V>,port:u16,token:&str)->Output{
     let mut reserve=json!({"termId":spec["id"],"runId":run,"agent":spec["meta"]["agent"],
         "account":spec["meta"]["accountId"],"at":now(),
         "source":if !text(&t["agent"]).is_empty(){"task"}else{"project"}});
+    if b["_automatic"]==true{reserve["automatic"]=json!(true)}
     reserve["startBase"]=base;
+    if !b["_recover"].is_object()&&t["lastSessionId"].is_string(){
+        reserve["previousSessionId"]=t["lastSessionId"].clone();
+    }
     team::stamp(&mut reserve,p,t,&spec);
     if let Some(v)=crate::snippets::project_vault(&spec,token).map_err(deny)?{reserve["vault"]=v}
-    for k in ["model","effort"]{reserve[k]=selection[k].clone()}
+    for k in ["model","effort","serviceTier"]{if let Some(v)=selection.get(k){reserve[k]=v.clone()}}
     if let Some(reason)=reason{
         reserve["reason"]=reason;
         reserve["autoModel"]=json!(true);

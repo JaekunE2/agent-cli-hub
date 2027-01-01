@@ -31,6 +31,7 @@ fn system_english()->bool{
     { !env::var("LANG").unwrap_or_default().starts_with("ko") }
 }
 pub fn language()->&'static str{if EN.is_some(){"en"}else{"ko"}}
+pub(crate) fn fixed_label(s:&str)->Option<String>{EN.as_ref()?.get(s).cloned()}
 
 fn plugin_id(path:&str)->Option<&str>{
     let (id,_)=path.strip_prefix("plugins/")?.split_once('/')?;

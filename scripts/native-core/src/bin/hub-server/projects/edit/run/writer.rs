@@ -1,6 +1,6 @@
 use super::*;
 use std::path::{Path,PathBuf};
-pub(super) fn key(full:&Path)->String{
+pub(in crate::projects) fn key(full:&Path)->String{
     let clean=full.to_string_lossy().replace('\\',"/");
     icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
         .normalize(&format!("{}/",clean.trim_end_matches('/'))).to_lowercase()

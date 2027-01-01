@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {chromium,devices}=require('../hub/node_modules/playwright');
-module.exports=async(get,revision,key)=>{
+module.exports=async(get,key)=>{
   for(const url of ['/.token','/server.js','/data/ui-prefs.json','/public/index.html'])
     assert.equal((await get(url)).status,404);
   const root=await get('/');
@@ -10,6 +10,10 @@ module.exports=async(get,revision,key)=>{
   const html=root.body.toString();
   assert(!html.includes(key)&&!html.includes('HUB_FILE_HOST=true')&&!html.includes('window.HUB_LAYOUT='));
   assert(html.includes('window.HUB_RELAY=true'));
+  const retry=await get('/?hubRetry=1');
+  assert.equal(retry.status,200);
+  const revision=retry.body.toString().match(/\/app\.js\?v=([0-9a-f]{16})"/)?.[1];
+  assert(revision);
   const tags=[...html.matchAll(/(?:src|href)="(\/hub-bundle-[^"]+)"/g)].map(m=>m[1]);
   assert(tags.length>1&&tags.length<16&&tags.every(u=>u.endsWith(revision)));
   const asset=await get(tags[0]);
@@ -24,8 +28,6 @@ module.exports=async(get,revision,key)=>{
   const deep=await get('/?open=t%3A2&tab=chat&t=private');
   assert(deep.body.toString().includes('?hubRetry=1&amp;open=t%3A2&amp;tab=chat"'));
   assert(!deep.body.toString().includes('t=private'));
-  const retry=await get('/?hubRetry=1');
-  assert(retry.body.toString().includes('/app.js?v='+revision));
   const browser=await chromium.launch({args:['--disable-gpu']});
   try{
     const tab=await browser.newPage({...devices['Pixel 5'],serviceWorkers:'block'});

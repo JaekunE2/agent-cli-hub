@@ -102,7 +102,7 @@ function sharedActions({doc,page,byId,button,shared,reload,close}){
   }
   if(!shared.external&&page.id.startsWith('raw/'))button(row,'이 원문으로 학습',()=>wikiWork('자료 학습',shared,reload,page));
   if(shared.external)row.append('원본은 Obsidian에서 편집하세요.');
-  else if(page.revision)button(row,'편집 · 이전 버전',()=>sharedEditor(shared.call,reload,page));
+  else if(page.revision)button(row,'편집',()=>sharedEditor(shared.call,reload,page,{},byId.values()));
   else row.append(/^raw\//i.test(page.id)?'보관한 원문 · 읽기 전용':'민감 정보가 가려진 문서는 읽기만 가능합니다.');
   const id=p=>'[['+p.id.slice(0,-3)+']]';
   const cite=p=>({source:id(p),text:p.text.slice(0,2400)+(p.text.length>2400?'…':'')});

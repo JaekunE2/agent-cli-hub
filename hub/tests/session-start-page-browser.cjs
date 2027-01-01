@@ -45,7 +45,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
         await p.evaluate(()=>select({kind:'term',id:'2'},'chat'));
         await p.waitForFunction(()=>window.signal.aborted);
         releasePage();
-        await p.locator('.toolgrp').first().waitFor();
+        await p.locator('.turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")').first().waitFor();
         assert.ok(!(await p.locator('#chatMsgsHost').innerText()).includes('이전 기록 본문'));
       }
       assert.equal(await p.evaluate(()=>reads),1);

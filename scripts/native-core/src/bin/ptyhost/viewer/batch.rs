@@ -52,6 +52,18 @@ pub(super) async fn ready(socket:&mut WebSocket,first:&str,mut seq:Option<u64>)-
 }
 
 #[test]
+fn viewer_batch_groups_a_buffered_paste_before_enter(){
+    let mut parts=vec![];
+    for (i,ch) in "git status 한글\r".chars().enumerate(){
+        push(&mut parts,serde_json::json!({"type":"input","seq":i+1,"data":ch.to_string()}));
+    }
+    assert_eq!(parts.len(),2);
+    assert_eq!(parts[0].msg["data"],"git status 한글");
+    assert_eq!(parts[1].msg["data"],"\r");
+    assert_eq!(parts[1].through,Some(14));
+}
+
+#[test]
 fn viewer_batch_preserves_controls_and_sequence(){
     let mut parts=vec![];
     for (seq,data) in [(1,"한"),(2,"글"),(3,"\r"),(4,"x"),(6,"y"),(7,"\x1b[A")]{

@@ -4,7 +4,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
  const b=await chromium.launch({args:['--disable-gpu']})
  try{
  for(const width of [320,1200]){
-   const p=await b.newPage({viewport:{width,height:850}})
+   const p=await b.newPage({viewport:{width,height:850},hasTouch:width===320})
    p.setDefaultTimeout(4200)
    const errors=[]
    p.on('pageerror',e=>errors.push(e.message))
@@ -19,6 +19,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
      && getComputedStyle(e,'::picker(select)').borderTopWidth==='2px'
      && getComputedStyle(e.closest('section')).boxShadow==='none'))
    await p.keyboard.press('End')
+   await p.keyboard.press('ArrowUp')
    await p.keyboard.press('Enter')
    assert.equal(await field.inputValue(),'black')
    await p.evaluate(()=>{
@@ -36,12 +37,9 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
    await p.waitForTimeout(350)
    assert(await p.locator('#delegationSettings').evaluate(e=>e.scrollWidth<=e.clientWidth))
    await p.click('.settings-index [aria-controls="settings-sgTheme"]')
-   const sample=p.locator('.sk-compose-demo textarea')
-   await sample.fill('wave')
-   await sample.press('Enter')
-   assert.equal(await sample.inputValue(),'')
-   assert.equal(await p.locator('.chat-send-wave').count(),1)
-   assert(await sample.evaluate(el=>el.parentElement.scrollWidth<=el.parentElement.clientWidth))
+   await require('./motion-composer.cjs')(p,'.chat-send-wave')
+   await p.goto(app.url+'/?open=appearance')
+   await p.waitForFunction(()=>window.hubSakuga?.enabled())
    assert.deepEqual(await p.evaluate(()=>{
      const host=document.createElement('div')
      host.innerHTML=md('```diff\n'+('+new\n-old\n').repeat(6)+'```')
@@ -55,7 +53,7 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
      return state
    }),[true,false,'sk-patch-ink'])
    await p.selectOption('#hubStyle','default')
-   assert.equal(await sample.isVisible(),false)
+   assert.equal(await p.locator('.chat-send-wave').count(),0)
    assert.notEqual(await field.evaluate(e=>getComputedStyle(e).appearance),'base-select')
    assert.deepEqual(errors,[])
    console.log('PASS Sakuga selects',width)

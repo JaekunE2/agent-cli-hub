@@ -27,6 +27,7 @@ pub(crate) fn resume_source(id:&str)->Option<(&'static str,String)>{
     if !files::valid(id)||policy::read()?.hidden.contains(id){return None}
     let src=catalog::lookup(id)?;
     src.file()?;
+    if src.agent=="agy"{agy::cli(id)?;}
     let info=catalog::preview(&src)?;
     if src.agent=="agy"&&(info.auto||info.ide_only||info.cwd.is_empty()){return None}
     Some((src.agent,info.cwd))
@@ -39,11 +40,22 @@ fn pack(scope:&str,q:&Params,data:&mut V,field:&str){
         crate::desktop::rows::fields(scope,data,previous,vec![field.into()]);
     }
 }
-pub async fn recent(h:HeaderMap,Query(q):Query<Params>)->Reply{
-    serve(q,false,!crate::schedule_read::local(&h)).await
+async fn pending(hub:SourceHub<'_>,probe:&V)->Option<V>{
+    let h=hub?;
+    let info=h.host.info(&h.auth.token).await.ok()?;
+    info["terms"].as_array()?.iter().find(|t|{
+        let m=&t["meta"];
+        t["id"]==probe[0]&&t["exited"].is_null()&&t["lastInputAt"]==0&&
+        m["agent"]=="claude"&&m["sessionId"]==probe[1]&&m["newTranscriptId"]==probe[1]
+    })?;
+    Some(json!({"pending":true,"agent":"claude","messages":[],"base":0,"total":0}))
 }
-pub async fn transcript(axum::extract::State(h):axum::extract::State<crate::Hub>,headers:HeaderMap,Query(q):Query<Params>)->Reply{
-    serve_for(q,true,!crate::schedule_read::local(&headers),Some(h.auth)).await
+pub async fn recent(axum::extract::State(h):axum::extract::State<crate::Hub>,headers:HeaderMap,Query(q):Query<Params>)->Reply{
+    serve_for(q,false,!crate::schedule_read::local(&headers),Some(&h)).await
+}
+pub async fn transcript(axum::extract::State(h):axum::extract::State<crate::Hub>,headers:HeaderMap,Query(mut q):Query<Params>)->Reply{
+    if !headers.contains_key("host")||!crate::sessions::local(&headers){q.remove("directMode");}
+    serve_for(q,true,!crate::schedule_read::local(&headers),Some(&h)).await
 }
 pub async fn gemini_get(h:HeaderMap,Query(q):Query<Params>)->Reply{
     gemini_serve(q,!crate::schedule_read::local(&h)).await
@@ -54,27 +66,38 @@ pub async fn gemini_serve(q:Params,remote:bool)->Reply{
     }
     run(q,true,remote,true,None).await
 }
-type Auth=Option<std::sync::Arc<crate::auth::Keys>>;
+type SourceHub<'a>=Option<&'a crate::Hub>;
 pub async fn serve(q:Params,chat:bool,remote:bool)->Reply{serve_for(q,chat,remote,None).await}
-pub(crate) async fn serve_for(q:Params,chat:bool,remote:bool,auth:Auth)->Reply{
+pub(crate) async fn serve_for(q:Params,chat:bool,remote:bool,hub:SourceHub<'_>)->Reply{
     if chat&&!q.get("id").is_some_and(|id|files::valid(id)||gemini::valid(id)){
         return (StatusCode::BAD_REQUEST,Json(json!({"error":"세션 ID를 확인하세요."})))
     }
-    run(q,chat,remote,false,auth).await
+    run(q,chat,remote,false,hub).await
 }
-async fn run(mut q:Params,chat:bool,remote:bool,api:bool,auth:Auth)->Reply{
+async fn run(mut q:Params,chat:bool,remote:bool,api:bool,hub:SourceHub<'_>)->Reply{
     static WORK:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(4);
     if remote{q.remove("includeInternal");}
     let Ok(permit)=WORK.try_acquire()else{
         return (StatusCode::TOO_MANY_REQUESTS,Json(json!({"error":"대화 기록 조회 중입니다."})))
     };
-    let value=tokio::task::spawn_blocking(move||{
+    let apps=if chat||api||q.get("includeInternal").is_some_and(|v|v=="1"){Default::default()}
+        else{recent::internal::app_runs(hub).await};
+    let auth=hub.map(|h|h.auth.clone());
+    let mut value=tokio::task::spawn_blocking(move||{
         let _permit=permit;
         if api||chat&&q.get("id").is_some_and(|s|gemini::valid(s)){
             return gemini::read(&q,remote,api)
         }
-        if chat{transcript::read_for(&q,remote,auth.as_ref().map(|k|k.token.as_str()))}else{recent::list(&q,remote)}
+        if !chat{return recent::list(&q,remote,&apps)}
+        let mut page=transcript::read_for(&q,remote,auth.as_ref().map(|k|k.token.as_str()))?;
+        if !remote&&auth.is_some()&&page["etag"].is_string()&&q.get("directMode").is_some_and(|v|v=="delta"){
+            crate::structured::attach_direct(q,&mut page);
+        }
+        Some(page)
     }).await.ok().flatten();
+    if let Some(probe)=value.as_ref().and_then(|v|v.get("pendingLookup")){
+        value=pending(hub,probe).await;
+    }
     match value{
         Some(v) if v["hidden"]==true=>(StatusCode::NOT_FOUND,Json(v)),
         Some(v)=>(StatusCode::OK,Json(v)),

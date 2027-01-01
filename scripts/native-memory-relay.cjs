@@ -38,7 +38,7 @@ module.exports=async({get,host,key,cwd})=>{
   const status=await get(memory,{},'GET','full');
   a.equal(status.status,200);
   a.equal(JSON.parse(status.body.toString('utf8')).root,undefined);
-  for(const action of ['location','list','rebuild','auto','relocate','prepare']){
+  for(const action of ['location','list','rebuild','auto','relocate','prepare','search','daily']){
     await post({action,cwd},403,memory);
   }
   const base={agent:'codex',question:'',allowReadTools:false,redactSecrets:true,fast:true};

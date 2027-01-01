@@ -12,6 +12,22 @@ pub(super) fn active(keys:&[String],v:&mut V){
     v["active"]=V::Array(runs.values().filter(|r|keys.contains(&r.key)).map(|r|r.value.clone()).collect())
 }
 pub(in super::super) async fn observe(keys:&[String],b:&V)->Result<V>{
+    let result=observe_live(keys,b).await;
+    // The final poll can race the removal of LIVE or its reply channel.
+    if !matches!(result,Err(MISSING))||b["autoObserve"]!=true||!b["action"].is_null(){return result}
+    let id=text(&b["id"]).to_owned();
+    let keys=keys.to_vec();
+    tokio::task::spawn_blocking(move||{
+        for key in keys{
+            let list=read(&key)?;
+            if rows(&list).iter().any(|r|r["id"]==id&&!rows(&r["devices"]).is_empty()){
+                return Ok(json!({"ended":true}))
+            }
+        }
+        Err(MISSING)
+    }).await.map_err(|_|IO)?
+}
+async fn observe_live(keys:&[String],b:&V)->Result<V>{
     let tx=LIVE.lock().map_err(|_|IO)?.get(text(&b["id"])).filter(|r|keys.contains(&r.key))
         .map(|r|r.tx.clone()).ok_or(MISSING)?;
     let (reply,rx)=oneshot::channel();

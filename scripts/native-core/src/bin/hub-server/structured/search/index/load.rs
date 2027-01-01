@@ -20,7 +20,16 @@ pub(super) fn stamp(src:&Source)->Option<Stamp>{
     let m=src.file()?.metadata().ok()?;
     Some((m.modified().ok()?,m.created().unwrap_or(SystemTime::UNIX_EPOCH),m.len()))
 }
+pub(in crate::structured::search) fn scoped(src:&Source,token:&str,end:Instant)->Option<Doc>{
+    let mut doc=Doc::default();
+    let before=stamp(src)?;
+    read(&mut doc,src,token,end,before,false)?;
+    (stamp(src)?==before).then_some(doc)
+}
 pub(super) fn refresh(doc:&mut Doc,src:&Source,token:&str,end:Instant,stamp:Stamp)->Option<()>{
+    read(doc,src,token,end,stamp,true)
+}
+fn read(doc:&mut Doc,src:&Source,token:&str,end:Instant,stamp:Stamp,_cache:bool)->Option<()>{
     if doc.stamp==Some(stamp)&&doc.path==src.path&&doc.complete{return Some(())}
     let mtime=stamp.0.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis() as u64;
     let mut next=Doc{stamp:Some(stamp),mtime,path:src.path.clone(),agent:src.agent.into(),..Doc::default()};
@@ -33,7 +42,7 @@ pub(super) fn refresh(doc:&mut Doc,src:&Source,token:&str,end:Instant,stamp:Stam
     let mut reader=Reader::open(src)?;
     if reader.len()!=stamp.2{return None}
     #[cfg(windows)]
-    if !doc.restored&&doc.stamp.is_none()&&cache::restore(&mut next,src,stamp,token,&mut reader){
+    if _cache&&!doc.restored&&doc.stamp.is_none()&&cache::restore(&mut next,src,stamp,token,&mut reader){
         *doc=next;
         return Some(())
     }
@@ -53,6 +62,6 @@ pub(super) fn refresh(doc:&mut Doc,src:&Source,token:&str,end:Instant,stamp:Stam
     doc.complete|=doc.offset==reader.len();
     doc.boundary=reader.boundary(doc.offset)?;
     #[cfg(windows)]
-    if doc.complete&&doc.offset==stamp.2{cache::save(doc,src,stamp,token);}
+    if _cache&&doc.complete&&doc.offset==stamp.2{cache::save(doc,src,stamp,token);}
     Some(())
 }

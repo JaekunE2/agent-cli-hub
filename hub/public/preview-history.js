@@ -60,7 +60,9 @@ function previewHistory(host,scope,videos,resume) {
         if (offset) reports.append(button('더 최근 기록',()=>{offset-=10;return load();}));
         if (offset+10<data.total) reports.append(button('이전 기록',()=>{offset+=10;return load();}));
       } else if (op==='observe') {
-        if(data.resumed) return load('observe',row);
+        if(data.ended) return latest();
+        const poll=()=>load('observe',row,{autoObserve:true});
+        if(data.resumed) return poll();
         const p=data.progress;
         status.textContent=p ? p.device+' · '+p.index+' / '+p.total : '실행 준비 중…';
         const act=command=>load('observe',row,command);
@@ -75,7 +77,7 @@ function previewHistory(host,scope,videos,resume) {
         } else {
           if (!data.requested) reports.append(button('일시정지',()=>act({action:'pause'})));
           else status.textContent+=' · 동작이 끝나면 정지합니다.';
-          timer=setTimeout(()=>load('observe',row),900);
+          timer=setTimeout(poll,900);
         }
         views.replaceChildren(previewFigure({...data,label:row.entry},data.paused ? (_,point)=>act({action:'click',...point}) : null));
       } else {

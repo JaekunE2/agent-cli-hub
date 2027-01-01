@@ -87,8 +87,11 @@ function updateHomeStats(host, html) {
       dial.setAttribute('value', fresh.getAttribute('value'));
     const value = card.querySelector('.h-stat-val');
     const text = next.querySelector('.h-stat-val').textContent;
-    if (value._statTarget == null) { value._statTarget = text; window.animateStatNum(value, text); }
-    else if (value.textContent !== text) { value._statTarget = text; value.textContent = text; }
+    // Only newly mounted cards count up. A newer reading supersedes the pending frame.
+    if ((value._statTarget ?? value.textContent) === text) continue;
+    cancelAnimationFrame(value._statFrame);
+    value._statTarget = text;
+    if (value.textContent !== text) value.textContent = text;
   }
 }
 
@@ -98,7 +101,11 @@ function updateHomeWidget(id, html) {
   if (id === 'homeStats') updateHomeStats(host, html);
   else {
     if (host.contains(document.activeElement)) return;
-    if (!patchWidgetReadings(host, host._homeHTML, html)) host.innerHTML = html;
+    if (!patchWidgetReadings(host, host._homeHTML, html)) {
+      const positions = new Map([...host.querySelectorAll('[data-home-scroll]')].map(el => [el.dataset.homeScroll, el.scrollTop]));
+      host.innerHTML = html;
+      for (const list of host.querySelectorAll('[data-home-scroll]')) list.scrollTop = positions.get(list.dataset.homeScroll) || 0;
+    }
   }
   host._homeHTML = html;
 }
@@ -108,28 +115,20 @@ function homeStatsHTML() {
   const okAccs = (u?.accounts || []).filter((a) => a.ok && a.meters?.length);
   const swapAccs = state.agySwapAccounts || [];
   const agyGroups = state.agyQuota?.groups || [];
-  const fiveRems = [], weeklyRems = [];
-  for (const a of okAccs) {
-    for (const m of keyMeters(a)) {
-      const v = Number(m.usedPercent);
-      if (m.usedPercent == null || !Number.isFinite(v)) continue;
-      const rem = Math.max(0, Math.round(100 - v));
-      if (/5|five|hour|시간/i.test(String(m.name || ''))) fiveRems.push(rem);
-      else weeklyRems.push(rem);
-    }
-  }
-  const addAgyGroup = (g) => {
-    if (g.fiveH != null && Number.isFinite(Number(g.fiveH))) fiveRems.push(Math.max(0, Math.round(100 - Number(g.fiveH))));
-    if (g.weekly != null && Number.isFinite(Number(g.weekly))) weeklyRems.push(Math.max(0, Math.round(100 - Number(g.weekly))));
+  const remaining = new Map();
+  const record = (name, used) => {
+    if (!Number.isFinite(used)) return;
+    remaining.set(name, Math.min(remaining.get(name) ?? 100, usageLeft(used)));
   };
-  if (swapAccs.length) { for (const sa of swapAccs) (sa.groups || []).forEach(addAgyGroup); }
-  else if (agyGroups.length) agyGroups.forEach(addAgyGroup);
-  const rems = [...fiveRems, ...weeklyRems];
-  const minFive = fiveRems.length ? Math.min(...fiveRems) : null;
-  const minWeekly = weeklyRems.length ? Math.min(...weeklyRems) : null;
-  const minRemaining = minWeekly != null ? minWeekly : minFive;
-  const fiveLow = minFive != null && minFive <= 30;
-  const weeklyLow = minWeekly != null && minWeekly <= 30;
+  for (const a of okAccs) for (const m of a.meters) record(usageMeterGroup(m), m.usedPercent);
+  const groups = swapAccs.length ? swapAccs.flatMap(a => a.groups || []) : agyGroups;
+  for (const g of groups) {
+    record('5시간', g.fiveH);
+    record('주간', g.weekly);
+  }
+  const windows = [...remaining].sort((a, b) => a[1] - b[1]);
+  const minRemaining = windows[0]?.[1] ?? null;
+  const low = windows.filter(([,left]) => left <= 10).map(([name]) => name);
 
   const calendar = typeof CAL !== 'undefined' ? CAL.data : null;
   const calItems = (calendar?.items || []).filter((x) => !(x.kind === 'task' && x.done));
@@ -142,11 +141,11 @@ function homeStatsHTML() {
   const g = state.gpu;
   const g0 = (g?.gpus || []).find((x) => x.index >= 0 && x.enabled !== false);
 
-  const displayRem = weeklyLow ? minWeekly : fiveLow ? minFive : minRemaining;
+  const displayRem = minRemaining;
   const remTone = displayRem == null ? 'lo' : displayRem <= 10 ? 'hi' : displayRem <= 30 ? 'mid' : 'lo';
-  const usageTitle = weeklyLow ? 'AI 주간 한도 임박' : fiveLow ? '5시간 한도 임박' : 'AI 남은 한도';
+  const usageTitle = low.length ? low.join('·') + ' 한도 임박' : 'AI 남은 한도';
   const usageSub = displayRem == null ? (!u ? '불러오는 중…' : '한도 정보 없음')
-    : [minFive != null ? `5h 최저 ${minFive}%` : '', minWeekly != null ? `주간 최저 ${minWeekly}%` : ''].filter(Boolean).join(' · ') || '남은 한도';
+    : windows.map(([name, left]) => `${name === '5시간' ? '5h' : name} 최저 ${left}%`).join(' · ');
   const gpuWait = g?.waiting?.length || 0;
   const gpuUtil = g0?.util != null && Number.isFinite(Number(g0.util)) ? Number(g0.util) : null;
   if (minRemaining == null && !g0 && !gpuWait && !nextEv && !overN && !calendar?.error
@@ -193,7 +192,7 @@ function homeSessionTarget(sid) {
 }
 
 function homeListsHTML() {
-  const recents = visibleRecentSessions(state.recentAgent).slice(0,16);
+  const recents = visibleRecentSessions(state.recentAgent).slice(0,50);
   const recentRows = recents.map((r) => {
     const linked = homeSessionTarget(r.sessionId);
     const ag = displayAgent(r);
@@ -222,7 +221,7 @@ function homeListsHTML() {
   }).join('');
   const appsNote = state.homeAppsError ? '앱을 불러오지 못했습니다.' : !appRows ? '앱 목록에서 ★로 고정하세요.' : '';
 
-  const failed = (s) => ['failed', 'interrupted'].includes(s.lastRun?.status);
+  const failed = (s) => s.confirmationRequired || ['failed', 'interrupted'].includes(s.lastRun?.status);
   const schedList = [...(state.homeSchedules || [])].sort((a, b) => Number(failed(b)) - Number(failed(a))).slice(0, 12);
   const schedRows = schedList.map((s) => {
     const active = s.state === 'active';
@@ -231,21 +230,22 @@ function homeListsHTML() {
     const tgt = app?.name || s.target?.appId || (s.target?.projectId
       ? ((state.projects || []).find((p) => p.id === s.target.projectId)?.name || s.target.projectId)
       : base(s.target?.cwd || ''));
-    const reason = failed(s) && (s.lastRun.failureHint || s.lastRun.error);
+    const reason = failed(s) && (s.lastRun?.failureHint || s.lastRun?.error);
+    const status = s.confirmationRequired ? '종료 확인 필요' : s.held ? '보류 중' : active ? '활성' : '일시정지됨';
     return `<div class="m-row home-schedule" data-hnav="schedules">
       <div class="m-row-main"><button type="button" class="ghost m-row-t">${esc(s.name)}</button>
-        ${reason ? `<div class="home-failure">${esc(reason)}</div>` : ''}
+        ${reason ? `<div class="home-failure" title="${esc(reason)}">${esc(reason)}</div>` : ''}
         <div class="m-row-s">${esc([tgt, s.target?.cli, trig].filter(Boolean).join(' · '))}</div>
         ${s.lastRun ? `<div class="home-result">${scheduleRunBadge(s.lastRun)}${app ? `<button type="button" class="btn-sm" data-home-runs="${esc(app.id)}">앱 실행 이력 →</button>` : ''}</div>` : ''}
       </div>
-      <div class="m-row-end"><span class="badge ${active ? 'ok' : ''}">${active ? '활성' : '일시정지됨'}</span></div>
+      <div class="m-row-end"><span class="badge ${s.confirmationRequired || s.held ? 'warn' : active ? 'ok' : ''}">${status}</span></div>
     </div>`;
   }).join('') || `<div class="empty">${state.homeSchedulesError ? '스케줄을 불러오지 못했습니다.' : state.homeSchedules ? '등록된 스케줄이 없습니다.' : '불러오는 중…'}</div>`;
 
   const scheduleCard = `
     <section class="sheet${state.homeSchedules && !state.homeSchedulesError && !schedList.length ? ' schedule-empty' : ''}">
       <div class="sheet-hd"><h2><span class="sheet-ico ok">${ICO.clock}</span>스케줄</h2><button class="ghost btn-sm" data-hnav="schedules">전체 보기 →</button></div>
-      <div>${schedRows}</div>
+      <div data-home-scroll="schedules" role="region" aria-label="스케줄 목록" tabindex="0">${schedRows}</div>
     </section>`;
   if (!state.recent?.length && !state.activeApiChats?.length && !installed.length
       && !schedList.length && !state.homeAppsError && !state.homeSchedulesError) {
@@ -260,7 +260,7 @@ function homeListsHTML() {
     ${alertFirst ? scheduleCard : ''}
     <section class="sheet">
       <div class="sheet-hd"><h2><span class="sheet-ico cal">${ICO.chat}</span>최근 대화</h2><button class="ghost btn-sm" data-hnav="terms-recent">전체 보기 →</button></div>
-      <div>${recentRows}</div>
+      <div data-home-scroll="recent" role="region" aria-label="최근 대화 목록" tabindex="0">${recentRows}</div>
     </section>
     ${alertFirst ? '' : scheduleCard}
     <section class="sheet">
@@ -953,7 +953,7 @@ function viewHome() {
       const appId = openApp.dataset.openApp;
       if (appId === 'gemini-notebook' && HubPlugins?.views?.notebook) return select({ kind: 'notebook' });
       if (appId === 'chatgpt-dots' && HubPlugins?.views?.dots) return select({ kind: 'dots' });
-      if (appId === 'ai-relay' && HubPlugins?.views?.['ai-relay']) return select({ kind: 'ai-relay' });
+      if (appId === 'ai-relay' && HubPlugins?.views?.['ai-relay']) return window.openRelayFloat ? window.openRelayFloat('dot') : select({ kind: 'ai-relay' });
       return select({ kind: 'apps', id: appId });
     }
     const openProj = e.target.closest('[data-open-proj]');

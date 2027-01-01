@@ -14,7 +14,20 @@ module.exports=(b,res,state,line)=>{
     return true;
   }
   res.writeHead(200,{'content-type':'text/event-stream'});
-  if(key==='wire:channels'){
+  if(key==='wire:guard'){
+    const n=b.messages.filter(m=>m.role==='tool').length;
+    const call=(name,args)=>res.end(line({tool_calls:[{index:0,id:'demo-'+n,type:'function',
+      function:{name,arguments:JSON.stringify(args)}}]})+'data: [DONE]\n\n');
+    if(n<8)call('file_info',{path:'note.md'});
+    else if(n===8)call('read_file',{path:'readback-fixture.txt'});
+    else if(n===9&&b.tools.some(t=>t.function.name==='read_tool_output')){
+      const {path,chars}=JSON.parse(last);
+      call('read_tool_output',{path,offset:chars-40});
+    }else{
+      res.write(line({content:'done'})+'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n');
+      setTimeout(()=>res.end('data: {"choices":[],"usage":{"prompt_tokens":123,"completion_tokens":9}}\n\ndata: [DONE]\n\n'),5);
+    }
+  }else if(key==='wire:channels'){
     res.write(line({reasoning:'private-fragment'}));
     res.write(line({content:'<|star'}));
     res.write(line({content:'t|>assistant<|channel|>analysis<|message|>private-fragment'}));

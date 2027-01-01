@@ -1,6 +1,7 @@
 use super::Hub;
 pub(crate) mod rows;
 mod remote;
+mod projects;
 mod recovery;
 pub use remote::relay_overview;
 use axum::extract::Query;
@@ -18,7 +19,7 @@ pub async fn identity(State(h):State<Hub>,headers:HeaderMap)->Reply{
     (StatusCode::OK,Json(json!({"pid":id(),"ptyPid":h.host.pid,"ptyPort":h.host.port})))
 }
 pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashMap<String,String>>,headers:HeaderMap)->Reply{
-    if !crate::schedule_read::local(&headers){return relay_overview(h,q,false).await}
+    if !crate::sessions::local(&headers){return relay_overview(h,q,false).await}
     let t_total=std::time::Instant::now();
     let t_pty=std::time::Instant::now();
     let Ok((terms,stream))=h.host.display(&h.auth.token).await else{
@@ -33,7 +34,9 @@ pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashM
     let mut body=json!({
         "pluginState":crate::web::mobile::state(true),
         "attentionAvailable":attention.is_some(),"attention":attention.unwrap_or_default(),
-        "features":{"terminalKinds":crate::launch::terminal_kinds(),"localLlm":crate::local_llm::available(),"hibernation":h.host.lifecycle,"gitTargetReview":true,"agy":h.dashboard.agy,"projectRequests":true,"projectWiki":true,"projectWikiV2":true,"sessionIsolation":h.host.launch,"launchReceipts":h.host.launch,"codexChildLaunch":h.host.launch,"deliveryReceipts":h.host.chat,"deliveryLookup":h.host.chat,"receiptPolling":h.host.chat,"streamReceipts":stream,"manualUnread":available,"sharedReadReceipts":available,"completionBatch":available},
+        "features":{"terminalKinds":crate::launch::terminal_kinds(),"localLlm":crate::local_llm::available(),"hibernation":h.host.lifecycle,"gitTargetReview":true,"agy":h.dashboard.agy,"projectRequests":true,
+            "projectPlanApproval":true,"projectExecutionV3":true,"projectApiTasks":true,
+            "projectAutoModel":true,"freshProjectRetry":h.host.project,"projectWiki":true,"projectWikiV2":true,"sessionIsolation":h.host.launch,"launchReceipts":h.host.launch,"codexChildLaunch":h.host.launch,"deliveryReceipts":h.host.chat,"deliveryLookup":h.host.chat,"receiptPolling":h.host.chat,"streamReceipts":stream,"manualUnread":available,"sharedReadReceipts":available,"completionBatch":available},
         "services":{"usage":h.dashboard.overview(),"hub":{"ok":true,"port":h.port,"pid":id(),"runtime":"rust"},
                     "ptyHost":{"ok":true,"pid":h.host.pid,"port":h.host.port}},
         "uiRevision":crate::web::revision(),"terms":[],"consoles":[],"live":[],"activeApiChats":[]
@@ -42,6 +45,7 @@ pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashM
     body["services"]["hub"]["recovery"]=recovery::observe(&h,&body["terms"]);
     body["services"]["hub"]["lastError"]=crate::diagnostics::latest();
     crate::sessions::decorate(&mut body,q.get("groups"),false);
+    projects::decorate(&mut body);
     let decorate_ms=t_dec.elapsed().as_millis() as u64;
     let total_ms=t_total.elapsed().as_millis() as u64;
     let slow_reason=if total_ms>=200{json!(if pty_ms>=decorate_ms{"PTY 조회"}else{"세션 집계"})}else{Value::Null};

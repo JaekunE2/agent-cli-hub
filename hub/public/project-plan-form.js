@@ -3,7 +3,13 @@ const projectAccountField = '<label>CLI 계정<select name="account"></select></
 const projectModelEffortFields = `<div class="pj-me-grid">
   <label>모델<select name="modelPick"></select><input name="model" maxlength="120" placeholder="모델 ID 직접 입력" style="display:none;margin-top:4px"></label>
   <label>추론 성능<select name="effort"></select></label>
-</div><label class="row" data-fast-row hidden style="gap:6px;margin:-4px 0 2px"><input type="checkbox" name="fastMode"><span>Fast 모드 (service_tier=fast)</span></label><small data-cli-opt-hint class="ums" style="margin:-6px 0 2px"></small>`;
+</div><label class="row" data-fast-row hidden><input type="checkbox" name="fastMode"><span>Fast 모드 (service_tier=fast)</span></label><small data-cli-opt-hint class="ums"></small>`;
+
+function projectServiceTier(root,agent=root.querySelector('[name=agent]')?.value) {
+  const fast=root.querySelector('[name=fastMode]');
+  if(agent!=='codex'||!fast||fast.disabled||root.querySelector('[name=autoModel]:checked')) return;
+  return fast.checked?'fast':fast.dataset.tier==='default'?'default':undefined;
+}
 
 function projectModelMode(enabled) {
   if (!state.features?.projectAutoModel) return projectModelEffortFields;
@@ -414,6 +420,7 @@ function createCliModelEffortController({
       if (fastRow) fastRow.hidden = !showFast;
       fastChk.disabled = !showFast;
       fastChk.checked = showFast && currentTier() === 'fast';
+      fastChk.dataset.tier = currentTier();
     }
     if (hintEl) {
       const base = kind === 'codex'
@@ -536,7 +543,8 @@ function createCliModelEffortController({
   }
   if (fastChk) {
     fastChk.addEventListener('change', () => {
-      tierByCli.set(curKind, fastChk.checked ? 'fast' : 'default');
+      fastChk.dataset.tier = fastChk.checked ? 'fast' : 'default';
+      tierByCli.set(curKind, fastChk.dataset.tier);
       emit();
     });
   }

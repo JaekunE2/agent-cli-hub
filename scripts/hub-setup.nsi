@@ -38,14 +38,13 @@ Var MigrationSource
 
 Section "Agent CLI Hub (필수)" SEC_HUB
   SectionIn RO
-  Call CheckDirectory
   StrCpy $MigrationSource ""
   ${If} ${Silent}
     ${GetParameters} $0
     ClearErrors
     ${GetOptions} $0 "/LOCALFROM=" $MigrationSource
     ${IfNot} ${Errors}
-      ${If} $Updating == 1
+      ${If} ${FileExists} "$INSTDIR\agent-cli-hub.exe"
       ${OrIf} $MigrationSource == ""
         SetErrorLevel 10
         Abort
@@ -58,6 +57,8 @@ Section "Agent CLI Hub (필수)" SEC_HUB
       ClearErrors
     ${EndIf}
   ${EndIf}
+  ; Reject repeated migration before checking executable locks, even when the Hub is busy.
+  Call CheckDirectory
   !include "install-files.nsh"
   SetOutPath "$INSTDIR\research-harness"
   SetOverwrite off
@@ -131,17 +132,7 @@ Section "Uninstall"
   MessageBox MB_OK|MB_ICONSTOP "등록된 설치 위치와 다릅니다. Windows 설치된 앱에서 제거하세요."
   Abort
   local:
-  !insertmacro Available "agent-cli-hub.exe"
-  !insertmacro Available "runtime\node.exe"
-  !insertmacro Available "runtime\ai-usage.exe"
-  !insertmacro Available "runtime\ptyhost.exe"
-  !insertmacro Available "runtime\ccd.exe"
-  !insertmacro Available "runtime\hub-import.exe"
-  !insertmacro Available "runtime\hub-server.exe"
-  !insertmacro Available "runtime\hub-native.node"
-  !insertmacro Available "runtime\research-hook.exe"
-  !insertmacro Available "runtime\verify-bib.exe"
-  !insertmacro Available "runtime\paper-review.exe"
+  !insertmacro CheckHubFilesAvailable
   SetOutPath "$TEMP"
   !include "uninstall-files.nsh"
   IfFileExists "$INSTDIR\agent-cli-hub.exe" 0 +3

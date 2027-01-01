@@ -97,7 +97,7 @@ function bindVerificationInput(form, scope, isRunning) {
 function mountBehaviorVerification(host, endpoint, scope, selectedRun, title, taskScope) {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   host.innerHTML = `<div class="drw-lbl">사용자 동작 검증</div>
-    ${taskScope ? '<strong data-behavior-scope>'+esc(title)+'</strong><span class="ums" data-behavior-summary></span>' : ''}
+    ${taskScope ? '<strong data-behavior-scope>'+esc(title)+'</strong><span class="ums" data-behavior-summary></span> <span class="badge" data-evidence-tier hidden></span><span class="ums" data-completion-warning hidden>완료 문구에 대응하는 검증 통과 기록이 없습니다.</span>' : ''}
     ${local ? `<div class="review-controls"><button type="button" class="btn-sm" data-preview-lab>화면 실행 및 검증</button>
       <button type="button" class="btn-sm" data-screen-history hidden>화면 검증 기록</button></div>
       <p class="ums">화면 실행은 PC·모바일에서 보이는 결과를 확인합니다. 화면 결과 저장을 켜면 검증 기록에 남습니다.</p>
@@ -147,7 +147,7 @@ function mountBehaviorVerification(host, endpoint, scope, selectedRun, title, ta
   const check = form && bindVerificationInput(form, scope, () => running);
   const label = run => ({ pass: '통과', fail: '실패', running: '실행 중', unknown: '확인 불가' })[run.status];
   async function load() {
-    const { runs, taskScope: current, behavior } = await api(endpoint + '?' + new URLSearchParams(scope), { requireOk: true });
+    const { runs, taskScope: current, behavior, evidenceTier, completionWarning } = await api(endpoint + '?' + new URLSearchParams(scope), { requireOk: true });
     if (!host.isConnected) return;
     if (taskScope) {
       if (current && Object.keys(taskScope).some(k => current[k] !== taskScope[k])) {
@@ -157,6 +157,10 @@ function mountBehaviorVerification(host, endpoint, scope, selectedRun, title, ta
       }
       const summary = projectProofLabel(behavior);
       $('[data-behavior-summary]',host).textContent = summary;
+      const tier = $('[data-evidence-tier]',host);
+      tier.textContent = {prepared:'검증 준비',observed:'결과 보고 · 미검증',verified:'검증 통과'}[evidenceTier] || '';
+      tier.hidden = !tier.textContent;
+      $('[data-completion-warning]',host).hidden = !completionWarning;
       if (summary && state.sel.id === scope.project) {
         const proof = [...document.querySelectorAll('[data-task] [data-task-proof]')].find(b => b.closest('[data-task]').dataset.task === scope.task);
         if (proof && runs.length) { proof.textContent = summary; proof.hidden = false; }
@@ -168,14 +172,16 @@ function mountBehaviorVerification(host, endpoint, scope, selectedRun, title, ta
     if (!running && latest.some(run => run.status === 'running')) setTimeout(() => {
       if (host.isConnected) void load().catch(error => { status.textContent = error.message; });
     }, 2500);
-    const older = run => taskScope && (run.older || run.createdAt < Math.max(taskScope.taskStartedAt,taskScope.versionCreatedAt));
+    const older = run => run.workspaceChanged || (taskScope && (run.older || run.createdAt < Math.max(taskScope.taskStartedAt,taskScope.versionCreatedAt)));
     if (taskScope) latest.sort((a,b) => Number(older(a)) - Number(older(b)));
     const expanded = new Set([...items.querySelectorAll('details[open]')].map(d=>d.parentElement.dataset.runGroup));
     const focus = items.contains(document.activeElement) && document.activeElement.closest('[data-run-group]')?.dataset.runGroup;
     items.innerHTML = latest.map(run => `<div class="chat-work-observations" data-run-group="${esc(run.group)}"${older(run) ? ' data-older' : ''}>
       <small class="muted">${selectedRun && run.scheduleRunId === selectedRun ? '선택한 예약 · ' : ''}${run.automatic ? '예약 후 자동 검증' : '테스트 파일'} · ${esc(new Date(run.createdAt).toLocaleString(uiLocale()))}</small><br>
-      ${older(run) ? '<small class="ums">이전 실행 · 현재 판정 제외</small> ' : ''}
+      ${older(run) ? `<small class="ums">${run.workspaceChanged ? '작업 폴더 변경 또는 확인 불가' : '이전 실행'} · 현재 판정 제외</small> ` : ''}
       <strong>${esc(run.criteria.behavior)}</strong> <span class="badge ${older(run) ? '' : run.status === 'pass' ? 'ok' : run.status === 'fail' ? 'lim' : 'warn'}">${label(run)}</span>
+      ${run.failureOrigin ? `<span class="badge" data-failure-origin>${run.failureOrigin === 'introduced' ? '이전 통과 후 발생' : '이전부터 실패'}</span>` : ''}
+      ${run.workingTree ? `<small class="ums" data-tree-stamp>미커밋 파일 ${esc(run.workingTree.files)}개 · <code>${esc(run.workingTree.fingerprint.slice(0, 10))}</code></small>` : ''}
       ${local && run.status !== 'running' ? `<button type="button" class="ghost btn-sm" data-behavior-repeat="${esc(run.id)}" data-verification-schedule="${esc(run.scheduleRunId || '')}">같은 검증 실행</button>` : ''}
       ${scope.project && run.status === 'fail' ? `<button type="button" class="ghost btn-sm" data-behavior-fix="${esc(run.id)}">이 실패 수정 요청</button>` : ''}
       ${run.status === 'fail' && run.evidence?.failedChecks?.length ? `<ul>${run.evidence.failedChecks.map(name => `<li>${esc(name)}</li>`).join('')}</ul>` : ''}
@@ -255,7 +261,7 @@ function mountProjectTaskResult(drawer, project, task) {
   const files = host.querySelector('[data-result-files]');
   const url = '/api/projects/task-result?' + new URLSearchParams({ projectId: project.id, taskId: task.id });
   const queueUrl = '/api/term/chat-queue';
-  let view, viewTermId, changed, loading = false;
+  let view, viewScope, changed, loading = false;
   const stage = { planned: '작업 시작 대기', doing: '작업 진행', review: '검토', merge: '병합', done: '완료' };
   const queueState = { queued: '대기', submitting: '전송 중', uncertain: '전송 확인 필요', 'not-sent': '전송하지 못함' };
   const fileState = { A: '추가', M: '수정', D: '삭제', '?': '새 파일', R: '이동' };
@@ -277,9 +283,14 @@ function mountProjectTaskResult(drawer, project, task) {
         changed = '';
         files.textContent = '새 실행이 시작됐습니다. 변경 파일을 다시 확인하세요.';
       }
-      try { view = latest.termId ? await api(queueUrl + '?term=' + encodeURIComponent(latest.termId), { requireOk: true }) : null; }
+      const scope = latest.termId && latest.startedAt && task.lastSessionId &&
+        latest.termId === task.lastRun?.termId && latest.startedAt === task.lastRun.startedAt
+        ? { expectedStartedAt: latest.startedAt, expectedSessionId: task.lastSessionId } : null;
+      try {
+        view = scope ? await api(queueUrl + '?' + new URLSearchParams({ term: latest.termId, ...scope }), { requireOk: true }) : null;
+      }
       catch { view = null; }
-      viewTermId = view && latest.termId;
+      viewScope = view && { termId: latest.termId, ...scope };
       if (!host.isConnected) return;
       const pending = (view?.items || []).filter(item => item.projectFollowup);
       const html = pending.length ? `<p class="ums">추가 지시 ${pending.length}건</p><ul>${pending.map(item => `<li>
@@ -292,12 +303,13 @@ function mountProjectTaskResult(drawer, project, task) {
   }
   queue.addEventListener('click', async event => {
     const button = event.target.closest('[data-result-cancel]');
-    const termId = viewTermId;
     const item = view?.items?.find(value => value.id === button?.dataset.resultCancel && value.projectFollowup);
     if (!item || button.disabled) return;
     button.disabled = true;
     try {
-      await api(queueUrl, { method: 'POST', requireOk: true, body: { termId, id: item.id, action: 'skip', expectedState: item.state } });
+      await api(queueUrl, { method: 'POST', requireOk: true, body: {
+        ...viewScope, id: item.id, action: 'skip', expectedState: item.state, startedAt: item.startedAt, revision: item.revision,
+      } });
       await load();
     } catch (error) { toast(error.message, 5000, 'danger'); }
     finally { button.disabled = false; }

@@ -39,9 +39,3 @@ pub(super) fn digest(root:&Path,path:&str)->Option<String>{
     let bytes=files::read(&file,2_000_000).ok()??;
     Some(crate::schedule::storage::digest(&bytes))
 }
-pub(super) fn commit(cwd:&str)->Option<String>{
-    use crate::projects::git;
-    let head=git::head(cwd)?;
-    if git::changes(cwd)?.0!=0||git::head(cwd)?!=head{return None}
-    Some(head)
-}

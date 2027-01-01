@@ -19,7 +19,7 @@ const {chromium}=require('playwright');
       const chat=p.locator('#chatMsgsHost');
       const button=chat.locator('[data-retry-transcript]');
       if(status===503){
-        await Promise.race([chat.locator('details.toolgrp').first().waitFor(),button.waitFor()]);
+        await Promise.race([chat.locator('.turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")').first().waitFor(),button.waitFor()]);
         assert.equal(await button.count(),0);
         assert.equal(calls,2);
       }else{

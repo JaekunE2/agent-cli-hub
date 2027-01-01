@@ -17,6 +17,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tempfile::NamedTempFile;
+use crate::history::files::plain;
+mod temporary;
 
 type Reply = (StatusCode, Json<Value>);
 
@@ -37,6 +39,7 @@ pub(crate) fn router() -> Router<Hub> {
         .route("/api/system/memory", get(system_memory))
         .route("/api/system/storage", get(system_storage))
         .route("/api/system/storage/cleanup", post(system_storage_cleanup))
+        .route("/api/system/storage/temp", post(temporary::cleanup))
 }
 
 fn require_local(headers: &HeaderMap) -> Result<(), Reply> {
@@ -379,12 +382,13 @@ fn scan_dir(dir: &Path) -> DirUsage {
     let mut usage = DirUsage::default();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
+        if !temporary::directory(&cur) { continue }
         let Ok(entries) = fs::read_dir(&cur) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
+            let Some(meta) = plain(&path) else {
                 continue;
             };
             if meta.is_dir() {
@@ -418,6 +422,7 @@ fn audit_stale_temp_caches(base: &Path) -> Vec<Value> {
     ];
     let mut stale = Vec::new();
     for (parent, prefix, patterns) in scan_specs {
+        if !temporary::directory(&parent) { continue }
         let Ok(entries) = fs::read_dir(&parent) else {
             continue;
         };
@@ -427,12 +432,7 @@ fn audit_stale_temp_caches(base: &Path) -> Vec<Value> {
                 continue;
             }
             let path = entry.path();
-            let Ok(meta) = path.symlink_metadata() else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
+            let Some(meta) = plain(&path) else { continue };
             let is_dir = meta.is_dir();
             let usage = if is_dir {
                 scan_dir(&path)
@@ -452,6 +452,7 @@ fn audit_stale_temp_caches(base: &Path) -> Vec<Value> {
             stale.push(json!({
                 "name": name,
                 "path": rel,
+                "fingerprint": temporary::fingerprint(base, &rel),
                 "bytes": usage.bytes,
                 "files": usage.files,
                 "isDir": is_dir,
@@ -477,7 +478,7 @@ fn build_security_guidance(stale_entries: &[Value]) -> Value {
         "principles": [
             "토큰(.token)·API 키·인증 파일은 캐시 정리 대상에서 제외합니다.",
             "빌드 캐시는 dist/native-target 및 HUB_DESKTOP_TARGET 경로를 재사용합니다.",
-            "잔여 임시 폴더(dist/build-*, hub-fast-*, scratch-*)는 자동 삭제하지 않고 경고만 표시합니다.",
+            "7일 이상 변경이 없는 빌드 임시 파일만 확인 후 정리할 수 있습니다. 링크·사용자 파일·큰 폴더는 제외합니다.",
         ],
         "warnings": warnings,
         "staleTempCount": stale_entries.len(),
@@ -531,15 +532,16 @@ fn cleanup_storage_at(base: &Path, days: u64, dry_run: bool) -> Value {
     let mut removed_files: u64 = 0;
     let mut freed_bytes: u64 = 0;
     for (_, dir) in &targets {
+        if !temporary::directory(dir) { continue }
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
+            let Some(meta) = plain(&path) else {
                 continue;
             };
-            if !meta.is_file() {
+            if !meta.is_file() || temporary::protected(&path) {
                 continue;
             }
             let expired = match cutoff {
@@ -548,7 +550,7 @@ fn cleanup_storage_at(base: &Path, days: u64, dry_run: bool) -> Value {
             };
             if expired {
                 let len = meta.len();
-                if dry_run || fs::remove_file(&path).is_ok() {
+                if dry_run || (temporary::directory(dir) && fs::remove_file(&path).is_ok()) {
                     removed_files = removed_files.saturating_add(1);
                     freed_bytes = freed_bytes.saturating_add(len);
                 }
@@ -571,12 +573,12 @@ async fn system_storage(headers: HeaderMap) -> Reply {
         return reply;
     }
     let payload = tokio::task::spawn_blocking(|| {
-        let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        scan_storage_at(&base)
+        let base = std::env::current_dir().ok()?;
+        Some(scan_storage_at(&base))
     })
     .await
-    .unwrap_or_else(|_| json!({ "ok": true, "dataDir": "data", "items": [], "caches": {} }));
-    (StatusCode::OK, Json(payload))
+    .ok().flatten();
+    storage_reply(payload)
 }
 
 async fn system_storage_cleanup(headers: HeaderMap, Json(b): Json<Value>) -> Reply {
@@ -586,25 +588,23 @@ async fn system_storage_cleanup(headers: HeaderMap, Json(b): Json<Value>) -> Rep
     let days = b
         .get("days")
         .and_then(Value::as_i64)
-        .map(|d| d.clamp(0, 365) as u64)
+        .filter(|d| *d >= 0)
+        .map(|d| d.min(365) as u64)
         .unwrap_or(30);
-    let dry_run = b.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+    let dry_run = b.get("dryRun").and_then(Value::as_bool).unwrap_or(true);
     let payload = tokio::task::spawn_blocking(move || {
-        let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        cleanup_storage_at(&base, days, dry_run)
+        let base = std::env::current_dir().ok()?;
+        Some(cleanup_storage_at(&base, days, dry_run))
     })
-    .await
-    .unwrap_or_else(|_| {
-        json!({
-            "ok": true,
-            "dryRun": dry_run,
-            "days": days,
-            "targets": ["office-cache", "preview-cache", "preview-videos"],
-            "removedFiles": 0,
-            "freedBytes": 0,
-        })
-    });
-    (StatusCode::OK, Json(payload))
+    .await.ok().flatten();
+    storage_reply(payload)
+}
+
+fn storage_reply(payload: Option<Value>) -> Reply {
+    match payload {
+        Some(value) => (StatusCode::OK, Json(value)),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"저장소를 확인할 수 없습니다."}))),
+    }
 }
 
 #[cfg(test)]

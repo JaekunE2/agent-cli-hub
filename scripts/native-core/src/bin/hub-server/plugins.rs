@@ -6,6 +6,7 @@ use std::{collections::HashMap,sync::Mutex};
 use tokio::task::spawn_blocking;
 mod catalog;
 mod calls;
+pub(crate) use calls::transcripts as memory_transcripts;
 mod telegram;
 mod webapps;
 pub(crate) mod dooray;

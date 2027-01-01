@@ -1,9 +1,10 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),a=require('node:assert/strict');
-const {folder,note}=require('../hub/memory-files');
+const note=/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z-[a-f0-9-]{36}\.md$/;
 module.exports=async({post,root,cwd,key,sessionId,host})=>{
   const base=path.join(root,'.agent-cli-hub','Project Memory');
-  const dir=path.join(base,folder(cwd));
+  const expected=require('node:crypto').createHash('sha256').update(process.platform==='win32'?cwd.toLowerCase():cwd).digest('hex').slice(0,16);
+  const dir=path.join(base,'내_프로젝트-'+expected);
   a.equal((await (await host.api('project-memory')).json()).notes,0);
   a.equal((await post({action:'location'})).root,base);
   const policy=await post({action:'auto',enabled:true});

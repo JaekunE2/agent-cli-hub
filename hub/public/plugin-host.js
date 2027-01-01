@@ -275,7 +275,7 @@ window.HubSidebarApps = {
       items.push({ key, label: 'CHBook', icon: '📘', kind: 'builtin', pinned: key in pins ? !!pins[key] : true, fixedBottom: false });
     }
     for (const app of installedApps || []) {
-      if (!app?.id) continue;
+      if (!app?.id || app.enabled===false || app.installed===false) continue;
       const key = this.keyForApp(app);
       if (key === 'chbook' && !chbookReady) continue;
       if (seen.has(key)) continue;
@@ -481,7 +481,7 @@ function addPluginNav(force = false) {
   // Reliable pointer-based drag-and-drop reordering (works smoothly for top & bottom slots)
   host.querySelectorAll('[data-app-drag="1"]').forEach((btn) => {
     btn.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0 || ev.target.closest('[data-side-app-edit]')) return;
+      if (ev.button !== 0 || !ev.isPrimary || ev.target.closest('[data-side-app-edit]')) return;
       const fromKey = btn.dataset.key || '';
       const sx = ev.clientX, sy = ev.clientY;
       let started = false;
@@ -491,6 +491,7 @@ function addPluginNav(force = false) {
 
       const clearMarks = () => host.querySelectorAll('.drop-before,.drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
       const onMove = (m) => {
+        if (m.pointerId !== ev.pointerId) return;
         if (!started) {
           if (Math.hypot(m.clientX - sx, m.clientY - sy) < 6) return;
           started = true;
@@ -507,7 +508,7 @@ function addPluginNav(force = false) {
         const siblings = [...host.querySelectorAll('[data-app-drag="1"]')].filter((el) => el !== btn);
         for (const el of siblings) {
           const r = el.getBoundingClientRect();
-          if (m.clientY >= r.top - 4 && m.clientY <= r.bottom + 4) {
+          if (m.clientX >= r.left && m.clientX <= r.right && m.clientY >= r.top - 4 && m.clientY <= r.bottom + 4) {
             dropTarget = el;
             dropAfter = m.clientY > (r.top + r.height / 2);
             el.classList.add(dropAfter ? 'drop-after' : 'drop-before');
@@ -515,7 +516,17 @@ function addPluginNav(force = false) {
           }
         }
       };
-      const onUp = () => {
+      const onUp = (end) => {
+        if (end.pointerId != null && end.pointerId !== ev.pointerId) return;
+        if (end.type === 'keydown') {
+          if (!started || end.key !== 'Escape') return;
+          end.preventDefault();
+          end.stopPropagation();
+        }
+        const commit = end.type === 'pointerup' && btn.isConnected;
+        if (started && commit) onMove(end);
+        window.removeEventListener('keydown', onUp, true);
+        window.removeEventListener('blur', onUp);
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -525,7 +536,7 @@ function addPluginNav(force = false) {
         if (ghost) ghost.remove();
         if (started) {
           _justDraggedAppAt = Date.now();
-          if (dropTarget && dropTarget.dataset.key) {
+          if (commit && dropTarget?.dataset.key) {
             window.HubSidebarApps.reorder(fromKey, dropTarget.dataset.key, dropAfter);
           }
         }
@@ -533,6 +544,8 @@ function addPluginNav(force = false) {
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
+      window.addEventListener('blur', onUp);
+      window.addEventListener('keydown', onUp, true);
     });
   });
 }
@@ -568,6 +581,10 @@ $('#side')?.addEventListener('click', (e) => {
   e.stopImmediatePropagation();
   const key = chip.dataset.key || '';
   const [kind, id] = key.split(':');
+  if (kind === 'ai-relay' && window.openRelayFloat) {
+    if (hubNarrow.matches) setSidebarOpen(false);
+    return window.openRelayFloat('dot');
+  }
   select(id ? { kind, id } : { kind });
 }, true);
 
@@ -600,13 +617,14 @@ HubPlugins.register({
         return;
       }
       if (local && sel.pane==='pickle') return select({kind:'pickle'});
-      const src = local ? 'http://127.0.0.1:4792/'+(sel.pane==='muse'?'muse/':pane) : hubWebAppBase('ai-relay') + '/' + pane;
+      const team = ['integrated','duet','grok','bird'].includes(sel.pane);
+      const src = local&&!team ? 'http://127.0.0.1:4792/'+(sel.pane==='muse'?'muse/':pane) : hubWebAppBase('ai-relay') + '/' + pane;
       mountDedicatedFrame('AI 대화', src, 'ai-relay',
-        local ? '<button class="btn-sm" data-ai-back>Dot · 피클</button>' :
-        '<button type="button" class="ghost btn-sm" data-relay-float>작은 창</button>');
+        (local ? '<button class="btn-sm" data-ai-back>Dot · 피클</button>' : '') +
+        (!local||team ? '<button type="button" class="ghost btn-sm" data-relay-float>작은 창</button>' : ''));
       if (local) {
         $('#bar [data-ai-back]').onclick=()=>select({kind:'ai-relay'});
-        return;
+        if (!team) return;
       }
       $('#bar [data-relay-float]').onclick=()=>{
         const doc=$('#view iframe[data-hub-frame]')?.contentDocument;
@@ -703,9 +721,7 @@ HubPlugins.register({
       </div>`);
       const v = $('#view');
       const activity = $('#chbActivity');
-      if (activity && typeof openCHBookActivity !== 'function') activity.hidden = true;
-      if (activity) activity.onclick = () => openCHBookActivity();
-      if (activity && !activity.hidden && state.sel.id === 'inbox') openCHBookActivity();
+      if (activity) activity.hidden = true;
       if (v) v.innerHTML = '<div class="empty" style="padding:24px">CHBook 불러오는 중…</div>';
       const gen=viewGen;
       const retry=()=>{if(gen===viewGen)select({kind:'chbook'});};
@@ -722,18 +738,24 @@ HubPlugins.register({
         return;
       }
       if(gen!==viewGen||!slot?.isConnected)return;
-      if(!cfg?.launchUrl && cfg?.url===''){
+      window.HUB_ADDONS?.setChbook?.(cfg);
+      if(cfg?.enabled===false || !cfg?.launchUrl && cfg?.url===''){
         v.innerHTML='<div class="empty chbook-connect">연결된 게시판이 없습니다. <button data-config>게시판 주소 설정</button></div>';
         $('[data-config]',v).onclick=()=>select({kind:'appearance',focusSection:'chbook'});
         return;
       }
-      const setName=()=>window.HUB_OPS.openCHBookWeb({config:cfg,onSave:()=>{void window.HUB_ADDONS?.refresh?.();retry();}});
+      const setName=()=>window.HUB_OPS.openCHBookWeb({config:cfg,onSave:retry});
       if(!cfg?.launchUrl||!cfg.displayName?.trim()){
         v.innerHTML=`<div class="empty chbook-connect">접속 명칭을 설정하면 외부 CHBook을 열 수 있습니다.
           <button data-chbook-connect>접속 명칭 설정</button></div>`;
         $('[data-chbook-connect]',v).onclick=setName;
         if(!activity||state.sel.id!=='inbox')setName();
         return;
+      }
+      if (activity && typeof openCHBookActivity==='function' && window.HUB_ADDONS?.isChbookConfigured?.()) {
+        activity.hidden=false;
+        activity.onclick=()=>openCHBookActivity();
+        if (state.sel.id==='inbox') openCHBookActivity();
       }
       slot.innerHTML=`<button class="btn-sm" data-edit>이름 변경</button>
         <a class="btnlike btn-sm" href="${esc(cfg.launchUrl)}" target="_blank" rel="noopener noreferrer">새 창 ↗</a>`;

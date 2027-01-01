@@ -1,0 +1,40 @@
+'use strict';
+const a=require('node:assert/strict'),seed=require('./astra-shared-fixture.cjs');
+require('./phase-fixture.cjs')(seed,async({open,data})=>{
+  const p=await open(390,page=>seed.isolate(page,data.parent),true);
+  await p.emulateMedia({reducedMotion:'reduce'});
+  await p.locator('#hubSplash').waitFor({state:'detached'});
+  await p.evaluate(()=>openSharedLibrary());
+  const q=s=>p.locator('.mw-grid '+s);
+  const rows=q('[data-results] button'),pane=q('> div:first-of-type'),doc=q('[data-doc]');
+  const scroll=el=>el.evaluate(e=>e.scrollTop);
+  await doc.locator('.shared-reading').waitFor();
+  for(const [width,height] of [[390,568],[844,390],[390,850]]){
+    await p.setViewportSize({width,height});
+    const article=doc.locator('.shared-reading p').first();
+    const top=await article.boundingBox(),box=await doc.boundingBox();
+    a.ok(top.y>=box.y&&top.y<box.y+box.height);
+    if(width>height)await rows.first().scrollIntoViewIfNeeded();
+    const first=await rows.first().boundingBox(),left=await pane.boundingBox();
+    a.ok(first.y>=left.y&&first.y+first.height<=left.y+left.height);
+    a.ok(await doc.evaluate(e=>e.scrollWidth===e.clientWidth));
+    await rows.last().tap();
+    a.equal(await rows.last().getAttribute('aria-current'),'page');
+    const pos=await scroll(pane);
+    a.ok(pos>0);
+    await q('[data-wiki-switch]').tap();
+    await q('.mw-settings summary').tap();
+    await q('[data-default-agent]').scrollIntoViewIfNeeded();
+    await q('[data-wiki-pages]').tap();
+    a.ok(Math.abs(await scroll(pane)-pos)<2);
+    await rows.first().tap();
+    await q('[data-doc]>details>summary').last().tap();
+    await doc.locator('.shared-ai summary').tap();
+    await doc.locator('[data-destination]').scrollIntoViewIfNeeded();
+    a.ok(await scroll(doc)>0);
+    await rows.first().tap();
+    a.equal(await scroll(doc),0);
+    await q('input[aria-label="위키 검색"]').scrollIntoViewIfNeeded();
+    console.log('PASS resize, first row, article and scroll restoration',width,height);
+  }
+}).catch(e=>{console.error(e);process.exitCode=1});

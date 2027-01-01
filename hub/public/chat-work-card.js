@@ -186,7 +186,25 @@ async function saveVerification(input) {
   return run;
 }
 
+function artifactGenerationHTML(run, full = false) {
+  const id = run.generationRunId;
+  if (!id || typeof id !== 'string') return '';
+  const text = full ? esc(id).replaceAll('-', '-<wbr>') : esc(id.slice(0, 8));
+  return `<span data-generation-run="${esc(id)}"><span>생성 실행</span> <code title="${esc(id)}">${text}</code></span>`;
+}
+
+function artifactEvidenceBadge(run) {
+  if (!run) return '';
+  const label = !run.current ? '새 버전 · 미검증'
+    : run.status === 'pass' ? '검증 통과' : run.status === 'fail' ? '검증 실패' : '확인 불가';
+  const tone = !run.current ? '' : run.status === 'pass' ? 'ok' : 'lim';
+  return `<span class="badge ${tone}" data-evidence-tier="${esc(run.evidenceTier)}">${label}</span>${run.current ? artifactGenerationHTML(run) : ''}`;
+}
+
 function savedVerificationHTML(run) {
+  if (run.current === false) return `<div class="chat-work-observations">${artifactEvidenceBadge(run)}
+    <span>${esc(base(run.path))}</span>
+    <button type="button" class="ghost btn-sm" data-verification-run="${esc(run.id)}">같은 조건으로 재검사</button></div>`;
   if (run.kind === 'image') {
     return chatRegionOutcomeHTML({ ...run.criteria, ...run.evidence, thumbnail: run.thumbnail, runId: run.id,
       item: { path: run.path, name: base(run.path), kind: 'image' } });
@@ -196,7 +214,7 @@ function savedVerificationHTML(run) {
     ? (run.evidence.outsideChanged ? '본문 제목 밖도 변경됨' : run.status === 'pass' ? '본문 제목 변경 확인' : '본문 제목이 기대값과 다름')
     : `요청 ${run.criteria.expected}개 · 실제 ${run.evidence.actual}개`;
   return `<div class="chat-work-observations"><strong class="badge ${run.status === 'pass' ? 'ok' : 'lim'}">${status}</strong>
-    ${heading ? `<span>${esc(run.evidence.actual)}</span>` : ''}
+    ${artifactGenerationHTML(run)}${heading ? `<span>${esc(run.evidence.actual)}</span>` : ''}
     ${run.status === 'fail' ? `<button type="button" class="ghost btn-sm" data-verify-fix="${esc(run.id)}">${heading ? '제목 수정 요청' : '데이터 수정 요청'}</button>` : ''}
     <button type="button" class="ghost btn-sm" data-verification-run="${esc(run.id)}">같은 조건으로 재검사</button></div>`;
 }
@@ -205,6 +223,9 @@ function verificationHistoryHTML(runs) {
   return runs.length ? `<details class="chat-work-card"><summary>검증 실행 이력</summary><ul>
     ${runs.map(run => `<li>${esc(new Date(run.createdAt).toLocaleString(uiLocale()))} · ${esc(base(run.path))}
       · ${run.status === 'pass' ? '통과' : run.status === 'fail' ? '실패' : '확인 불가'}
+      ${run.current === false ? ' · 이전 검증' : ''}${run.failureOrigin === 'introduced' ? ' · 새로 발생' : run.failureOrigin === 'pre_existing' ? ' · 기존 실패' : ''}
+      ${artifactGenerationHTML(run, true)}
+      ${run.contentSha256 ? `<code title="SHA-256 ${esc(run.contentSha256)}">${esc(run.contentSha256.slice(0, 10))}</code>` : ''}
       ${typeof run.version === 'string' && run.version ? `<code title="${esc(run.version)}">${esc(run.version.slice(1, -1).split('-')[0])} B</code>` : ''}</li>`).join('')}
   </ul></details>` : '';
 }

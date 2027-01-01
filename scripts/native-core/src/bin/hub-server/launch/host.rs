@@ -76,14 +76,21 @@ pub(super) async fn create(h:Hub,mut b:V,stamp:Option<String>,relay:bool)->Resul
     }
     Ok(term)
 }
+// Serialize competing starts before taking the exclusive erase claim. The PTY
+// host then reuses the running terminal. Receipt locks may already be held here.
+static STARTS:[tokio::sync::Mutex<()>;64]=[const{tokio::sync::Mutex::const_new(())};64];
 pub(crate) async fn start(h:&Hub,body:V)->ResultV{
     let _guard=if let Some(sid)=body["meta"]["sessionId"].as_str().filter(|id|!id.is_empty()){
+        let key=digest(sid.as_bytes());
+        let slot=usize::from_str_radix(&key[..2],16).unwrap()%STARTS.len();
+        let start=STARTS[slot].lock().await;
         let claim=crate::sessions::erase::claim(sid).ok_or_else(changed)?;
         let id=sid.to_owned();
         if !spawn_blocking(move||crate::history::policy::read().is_some_and(|p|!p.hidden.contains(&id)))
             .await.unwrap_or(false){return Err(changed())}
-        Some(claim)
+        Some((claim,start))
     }else{None};
+    if h.stopping.load(std::sync::atomic::Ordering::SeqCst){return Err(changed())}
     let plan=body["meta"]["workspaceFolders"].is_object().then(||body["meta"].clone());
     let mut out=ask(h,json!({"op":"start","term":body})).await?;
     if out.is_null(){return Err(uncertain())}

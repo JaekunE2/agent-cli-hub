@@ -10,10 +10,12 @@ const checks={
   reviews:require('./native-structured-reviews.cjs'),
   cooperation:require('./native-structured-cooperation.cjs'),
   rpc:require('./native-structured-rpc.cjs'),
+  codeMode:require('./native-structured-code-mode.cjs'),
   task:require('./native-structured-task.cjs'),
   smartOnly:require('./native-structured-smart.cjs'),
   playbook:require('./native-structured-playbook.cjs'),
   wire:require('./native-structured-wire.cjs'),
+  guards:require('./native-structured-guards.cjs'),
   events:require('./native-structured-events.cjs'),
   editBatch:require('./native-structured-edit-batch.cjs'),
   commands:require('./native-structured-commands.cjs'),
@@ -36,6 +38,11 @@ const checks={
 };
 module.exports=async(shared,cli)=>{
   const focus=process.env.HUB_NATIVE_DEV==='1'&&process.env.CCD_TEST_STRUCTURED_PROVIDERS;
+  if(focus==='handoff'){
+    await require('./native-structured-handoff.cjs')(shared);
+    console.log('PASS delegation, cross-review and partial results');return;
+  }
+  if(focus==='watchdog')return require('./native-structured-watchdog.cjs')(shared);
   if(focus==='pluginRequests')return require('./native-plugins-requests.cjs')(shared);
   if(focus==='delivery')return require('./native-structured-delivery.cjs')(shared);
   if(focus==='tools'){

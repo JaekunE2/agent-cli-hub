@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
 (async()=>{
   const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--disable-gpu']});
   try{
     const p=await browser.newPage(), errors=[];
     p.on('pageerror',e=>errors.push(e.message));

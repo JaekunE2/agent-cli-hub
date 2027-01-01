@@ -11,7 +11,7 @@ fn eligible(p:&V,t:&V)->bool{
 // The existing scope watcher already verified folder ownership and read the changed names.
 pub(in crate::projects::edit::run) fn schedule(h:&Hub,p:&V,t:&V,base:&V,names:&[String])->Option<()>{
     if !eligible(p,t)||*h.stop.borrow()||LIMIT.available_permits()==0{return None}
-    let target=target::list(p,t)?.into_iter().next()?;
+    let target=target::plan(p,t)?.0.into_iter().next()?;
     if !matches!(text(&target["agent"]),"local"|"claude-api"|"codex"|"claude"|"agy"){return None}
     let key=snapshot::basis(p,t,&target,base["workHead"].as_str()?);
     let ev=snapshot::collect(p,t,names,&key,&h.auth.token)?;

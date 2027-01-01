@@ -14,7 +14,8 @@ pub(super) fn validate(s:&V)->Option<V>{
     Some(json!({"endpoint":endpoint,"keys":{"auth":s["keys"]["auth"],"p256dh":s["keys"]["p256dh"]}}))
 }
 pub(super) struct Saved{
-    file:File,path:PathBuf,pub(super) devices:Vec<V>,pub(super) raw:V
+    file:File,path:PathBuf,pub(super) devices:Vec<V>,pub(super) raw:V,
+    pub(super) grants:replies::Grants
 }
 impl Saved{
     pub(super) fn load(path:PathBuf)->Option<(Self,wire::Identity)>{
@@ -23,7 +24,7 @@ impl Saved{
         let signer=wire::Identity::open(data.as_ref().map(|v|&v["key"]))?;
         let raw=data.unwrap_or_else(||json!({"devices":[],"key":signer.jwk()}));
         let devices=raw["devices"].as_array()?.iter().filter_map(validate).collect();
-        Some((Self{file,path,devices,raw},signer))
+        Some((Self{file,path,devices,raw,grants:Default::default()},signer))
     }
     pub(super) fn change(&mut self,sub:&V,add:bool)->Option<()>{
         let mut next=self.raw.clone();
@@ -33,6 +34,7 @@ impl Saved{
         self.file.save(&next).ok()?;
         let file=File::open(&self.path).ok()?;
         if file.read().ok()??!=next{return None}
+        self.grants.remove(sub);
         self.devices.retain(|d|d["endpoint"]!=sub["endpoint"]);
         if add{self.devices.push(sub.clone())}
         self.raw=next;

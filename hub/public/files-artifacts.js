@@ -178,7 +178,7 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
       });
   };
 
-  const addFiles = (fileList, dtItems = [], preEntries = null) => {
+  const addFiles = (fileList, dtItems = [], preEntries = null, resolvePath = toPath) => {
     const arr = [...(fileList || [])];
     const fileItems = [...(dtItems || [])].filter((it) => !it?.kind || it.kind === 'file');
     const fsEntries = Array.isArray(preEntries) ? preEntries : fileItems.map((it) => it.webkitGetAsEntry?.() || null);
@@ -216,7 +216,7 @@ function createAttachmentStrip(stripEl, cwd, onChange, { toPath = fileToPath, pa
         entry.percent = null;
         paint();
         try {
-          entry.path = await toPath(f, cwd, percent => {
+          entry.path = await resolvePath(f, cwd, percent => {
             entry.percent = percent;
             const meter = stripEl?.querySelector('[data-att-progress="' + entry.id + '"]');
             if (meter) updateMeter(meter, percent);
@@ -330,8 +330,8 @@ async function uploadChatFile(f, cwd, progress) {
   if (typeof progress === 'function') {
     return new Promise((resolve, reject) => {
       const req = new XMLHttpRequest();
-      req.open('POST', '/api/upload?name=' + encodeURIComponent(f.name));
-      req.setRequestHeader('x-token', TOKEN);
+      req.open('POST', hubRelayPrefix + '/api/upload?name=' + encodeURIComponent(f.name));
+      if (TOKEN && !hubRelayPrefix) req.setRequestHeader('x-token', TOKEN);
       req.responseType = 'json';
       req.upload.onprogress = event => {
         if (event.lengthComputable && event.total) progress(Math.floor(100 * event.loaded / event.total));
@@ -555,7 +555,7 @@ const rRawUrl = (slug, rel) => hubAuthUrl(`/api/research/raw?slug=${encodeURICom
 const fmtSize = (n) => !Number.isFinite(Number(n)) || n == null ? '—' : (n > 1e9 ? `${(n / 1e9).toFixed(1)}GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 // wrap Windows / git-bash paths with a viewable extension (already HTML-escaped text) as compact clickable file chips
 function linkPaths(html) {
-  const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx?|xlsx?|pptx?|hwpx?|mmd|mermaid|mp3|wav|m4a|ogg|gltf|stl|tsv|jsonl|xml|ipynb|sqlite3?|db|zip|epub|ods';
+  const extPattern = 'mp4|webm|mov|mkv|pdf|png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|html?|md|txt|log|csv|json|ya?ml|tex|py|js|ts|tsx|jsx|css|ply|glb|obj|docx?|xlsx?|pptx?|hwpx?|mmd|mermaid|mp3|wav|m4a|ogg|flac|gltf|stl|tsv|jsonl|xml|ipynb|sqlite3?|db|zip|epub|ods';
   const mkChip = (raw) => {
     const clean = String(raw || '').replace(/&quot;/g, '');
     const file = clean.split(/[\\/]/).pop() || clean;
@@ -571,7 +571,7 @@ function linkPaths(html) {
     .replace(new RegExp(`(^|[\\s(>])((?:[A-Za-z]:[\\\\/]|\\/[a-z]\\/)[^\\s"'\`<>|*?()\\[\\]{}]+?\\.(?:${extPattern}))(?=[\\s.,;:)<]|$|&)`, 'gi'), (_, pre, p) => `${pre}${mkChip(p)}`);
 }
 // file types that open in the preview (everything else with a code viewer opens there)
-const PREVIEW_EXT_RE = /\.(png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|mp4|webm|mov|mkv|mp3|wav|m4a|ogg|html?|md|docx|xlsx|pptx|hwpx?|mmd|mermaid|ply|glb|gltf|obj|stl|csv|tsv|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i;
+const PREVIEW_EXT_RE = /\.(png|apng|jpe?g|gif|webp|avif|bmp|ico|svg|pdf|mp4|webm|mov|mkv|mp3|wav|m4a|ogg|flac|html?|md|docx|xlsx|pptx|hwpx?|mmd|mermaid|ply|glb|gltf|obj|stl|csv|tsv|jsonl?|ya?ml|xml|ipynb|sqlite3?|db|zip|epub|ods)$/i;
 const DRAG_MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav', html: 'text/html', htm: 'text/html', md: 'text/markdown',
   txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
@@ -633,7 +633,51 @@ function decodeFileLink(path) {
   try { return decodeURIComponent(path); } catch { return path; }
 }
 
-async function openMarkdownLink(file, { cwd, sid, termId }) {
+function linkedFileChip(target, label) {
+  const uri = /^file:\/\/\//i.test(target);
+  const dest = target.replace(/^file:\/\/\//i, '');
+  const line = /(?:#L|:)([1-9]\d{0,7})(?::\d+|-L\d+)?$/i.exec(dest);
+  let file = line ? dest.slice(0, line.index) : dest;
+  if (/%(?:2f|5c)/i.test(file) || (uri && /^[\\/]/.test(file))) return '';
+  try { file = decodeURIComponent(file); } catch { return ''; }
+  file = file.replace(/^\/(?=[a-z]:[\\/])/i, '').replace(/^[.][\\/]/, '').replace(/\//g, '\\');
+  const tail = file.replace(/^[a-z]:\\/i, '');
+  if ((uri && tail === file) || !/^[\p{L}\p{M}\p{N}_ .\\-]+$/u.test(tail) ||
+      tail.split('\\').some(part => !part || /[ .]$/.test(part)) ||
+      !(chatCodeFile.test(file) || PREVIEW_EXT_RE.test(file) || /\.(txt|log|tex|rtf)$/i.test(file))) return '';
+  const ref = sessionReferenceName(file);
+  const attrs = ref ? 'data-session-ref="'+ref+'"' : 'draggable="true" title="'+esc(file)+(line ? ':'+line[1] : '')+'"';
+  const row = line ? ' data-aline="'+line[1]+'"' : '';
+  return '<a href="#" class="filechip artlink" data-apath="'+esc(file)+'" '+attrs+row+'>'+(ref ? '세션 참조' : label)+'</a>';
+}
+
+const pathKey = value => value.replace(/\//g, '\\').toLowerCase();
+function linkedFileScope(path, hint) {
+  const { kind, id } = state.sel;
+  const gen = viewGen, sid = currentSessionId(), termId = kind === 'term' ? id : '';
+  const term = () => termId && state.terms.find(t => String(t.id) === String(termId));
+  const started = term()?.startedAt;
+  const root = () => {
+    if (termId) return term()?.cwd || term()?.codeRoot || '';
+    if (kind === 'recent') return (recentSession(id) || state.sel.archivedRecord)?.cwd || '';
+    if (kind === 'console') return recentSession(sid)?.cwd || '';
+    return hint || '';
+  };
+  const cwd = root(), file = path.replace(/^[\\/](?=[a-z]:[\\/])/i, '').replace(/^\/([a-z])\//i, '$1:\\').replace(/\//g, '\\');
+  const current = () => gen === viewGen && state.sel.kind === kind && state.sel.id === id &&
+    currentSessionId() === sid && started === term()?.startedAt && root() === cwd;
+  const prefix = pathKey(cwd).replace(/\\+$/, '')+'\\';
+  const absolute = /^[a-z]:\\/i.test(file);
+  const relative = absolute && pathKey(file).startsWith(prefix) ? file.slice(prefix.length) : file;
+  let issue = '';
+  if (!/^(?:[a-z]:[\\/]|hub-git\/)/i.test(cwd) || (hint && pathKey(hint).replace(/\\+$/, '')+'\\' !== prefix))
+    issue = '이 세션의 작업 폴더를 확인할 수 없습니다. 파일이 있는 폴더의 세션에서 열어 주세요.';
+  else if (/^(?:\\|[a-z]:)|(?:^|\\)(?:\.\.|\.hub-worktrees)(?:\\|$)/i.test(relative))
+    issue = '현재 세션의 작업 폴더 밖에 있는 파일입니다. 해당 폴더나 워크트리의 세션에서 열어 주세요.';
+  return { file, cwd, sid, termId, current, issue, absolute };
+}
+
+async function openMarkdownLink(file, { cwd, sid, termId, current }, listed) {
   const reference = sessionReferenceName(file);
   const title = reference ? '세션 참조' : file.split(/[\\/]/).pop();
   const drawer = openDrawer({ title, width: 720, focus: true,
@@ -645,6 +689,7 @@ async function openMarkdownLink(file, { cwd, sid, termId }) {
     let content;
     if (reference) {
       const result = await api('/api/session/reference?name=' + encodeURIComponent(reference), { requireOk: true });
+      if (!current()) return drawer.close();
       const displayTitle = result.title || title;
       $('[role="dialog"]', drawer).setAttribute('aria-label', displayTitle);
       $('.drw-head h2', drawer).textContent = displayTitle;
@@ -656,55 +701,59 @@ async function openMarkdownLink(file, { cwd, sid, termId }) {
       };
       content = result.content;
     } else {
-      const root = cwd || window.HUB_CODE?.activeWorkspaceCwd?.() || '';
-      const fileKey = pathKey(file);
-      const absolute = /^(?:[a-z]:\\|\\\\)/i.test(file);
-      const params = new URLSearchParams({ path: file, preview: 'markdown' });
-      if (!absolute || (root && fileKey.startsWith(pathKey(root).replace(/\\+$/, '') + '\\'))) params.set('cwd', root);
-      try {
-        ({ content } = await api('/api/code/file?' + params, { requireOk: true }));
-      } catch (error) {
-        if (!sid && !termId) throw error;
-        const items = await loadChatArtifactItems(sid, termId);
-        const item = items.find(x => pathKey(x.path) === fileKey);
-        if (!item || item.size > 1_048_576) throw error;
-        const response = await actionFetch(artUrl(sid, item.path, termId));
-        if (!response.ok) throw error;
+      if (!listed) {
+        const params = new URLSearchParams({ cwd, path: file, preview: 'markdown' });
+        try {
+          ({ content } = await api('/api/code/file?' + params, { requireOk: true }));
+        } catch (error) {
+          if (!current() || (!sid && !termId)) throw error;
+          const items = await loadChatArtifactItems(sid, termId);
+          listed = items.find(x => pathKey(x.path) === pathKey(file));
+          if (!listed) throw error;
+        }
+      }
+      if (listed) {
+        if (!current()) return drawer.close();
+        if (listed.size > 1_048_576) throw new Error('미리볼 수 있는 Markdown 파일은 최대 1MB입니다.');
+        const response = await actionFetch(artUrl(sid, listed.path, termId));
+        if (!response.ok) throw new Error('등록된 산출물을 읽을 수 없습니다.');
         content = await response.text();
       }
     }
     if (!drawer.isConnected) return;
+    if (!current()) return drawer.close();
     body.innerHTML = md(content);
     hydrateSessionReferenceLinks(body);
     window.ACH_PREVIEW?.hydrateMermaid?.(body);
   } catch (error) {
     if (!drawer.isConnected) return;
+    if (!current()) return drawer.close();
     body.textContent = error.message;
     body.setAttribute('role', 'alert');
   }
 }
 
-const pathKey = value => value.replace(/\//g, '\\').toLowerCase();
-async function openLinkedFile(path, lineNum = 0, { cwd, attachment = false } = {}) {
-  const sid = currentSessionId();
-  const termId = state.sel.kind === 'term' ? state.sel.id : '';
-  const gen = viewGen;
-  const rawPath = path.replace(/^[\\/](?=[a-z]:[\\/])/i, '').replace(/^\/([a-z])\//i, (_, d) => `${d.toUpperCase()}:\\`).replace(/\//g, '\\');
-  if (/\.md$/i.test(rawPath)) {
+async function openLinkedFile(path, lineNum = 0, { cwd: hint, attachment = false } = {}) {
+  const scope = linkedFileScope(path, hint);
+  const { file: rawPath, sid, termId, cwd, current, issue, absolute } = scope;
+  if (/\.md$/i.test(rawPath) && (!issue || sessionReferenceName(rawPath))) {
     const sourceId = sid || (['structured', 'gemini'].includes(state.sel.kind) ? state.sel.id : '');
-    return openMarkdownLink(rawPath, { cwd, sid: sourceId, termId });
+    return openMarkdownLink(rawPath, { ...scope, sid: sourceId });
   }
-  if (!sid && !termId && !attachment) return toast('세션을 알 수 없습니다');
-  if (lineNum > 0 && window.HUB_CODE) {
-    return window.HUB_CODE.open({ path: rawPath, line: lineNum });
+  if (!sid && !termId && !attachment) return toast(issue || '세션을 알 수 없습니다');
+  if (!issue && lineNum > 0 && window.HUB_CODE) {
+    return window.HUB_CODE.open({ cwd, path: rawPath, line: lineNum, linkCurrent: current });
   }
-  const isAbsolute = /^(?:[a-z]:\\|\\\\)/i.test(rawPath);
   const previewListed = async (file) => {
-    const want = pathKey(file);
+    const want = pathKey(absolute ? file : cwd.replace(/[\\/]+$/, '')+'\\'+file);
     const items = await loadChatArtifactItems(sid, termId);
-    if (gen !== viewGen) return true;
-    const it = items.find(x => pathKey(x.path) === want || (!isAbsolute && pathKey(x.path).endsWith(`\\${want}`)));
+    if (!current()) return true;
+    const it = items.find(x => pathKey(x.path) === want);
     if (!it) return false;
+    if (/\.md$/i.test(file)) {
+      await openMarkdownLink(file, scope, it);
+      return true;
+    }
     if (!attachment && sid && window.ACH_PREVIEW?.hasActive() && ['html', 'markdown', 'image', 'pdf', 'text', 'video', 'audio'].includes(it.kind)) {
       window.ACH_PREVIEW.openArtifact(sid, it);
     } else {
@@ -714,30 +763,27 @@ async function openLinkedFile(path, lineNum = 0, { cwd, attachment = false } = {
   };
   try {
     if ((sid || termId) && await previewListed(rawPath)) return;
-    if (attachment) {
-      if (IMAGE_EXT_RE.test(rawPath) && /[\\/]uploads[\\/]/i.test(rawPath)) {
+    if (issue) return toast(issue, 5000, 'danger');
+    if (attachment || (/(?:^|[\\/])\.hub-worktrees[\\/]/i.test(cwd) && PREVIEW_EXT_RE.test(rawPath))) {
+      if (attachment && IMAGE_EXT_RE.test(rawPath) && /[\\/]uploads[\\/]/i.test(rawPath)) {
         return previewChatImage(geminiImageUrl(rawPath), base(rawPath));
       }
-      const root = cwd || window.HUB_CODE?.activeWorkspaceCwd?.();
-      if (!root) throw new Error('첨부한 파일을 현재 세션에서 찾을 수 없습니다.');
-      const qs = new URLSearchParams({ cwd: root, path: rawPath });
+      const qs = new URLSearchParams({ cwd, path: rawPath });
       const item = await api('/api/code/preview?' + qs, { requireOk: true });
-      if (gen === viewGen) await openArtifact(null, item, hubAuthUrl('/api/code/preview?' + qs + '&raw=1'));
+      if (current()) await openArtifact(null, item, hubAuthUrl('/api/code/preview?' + qs + '&raw=1'));
       return;
     }
-    // a file named in the chat but not auto-detected (e.g. written outside the session folder):
-    // register it as this session's output so it previews like any other result
     if (sid && /^[a-z]:\\/i.test(rawPath) && (!window.HUB_CODE || PREVIEW_EXT_RE.test(rawPath))) {
       const added = await pinChatPath(sid, rawPath);
-      if (gen !== viewGen) return;
+      if (!current()) return;
       if (added && await previewListed(added)) return;
     }
   } catch (error) {
-    if (gen === viewGen) toast(error.message, 5000, 'danger');
+    if (current()) toast(error.message, 5000, 'danger');
     return;
   }
   if (window.HUB_CODE && !/\.(png|jpe?g|gif|webp|bmp|ico|pdf|mp4|webm|mov|mp3|wav|zip|tar|gz|exe|dll|woff2?)$/i.test(rawPath)) {
-    return window.HUB_CODE.open({ cwd, path: rawPath, line: lineNum || 1 });
+    return window.HUB_CODE.open({ cwd, path: rawPath, line: lineNum || 1, linkCurrent: current });
   }
   toast('산출물로 인식되지 않은 파일입니다 (파일이 없거나 숨김 처리됨)');
 }
@@ -1561,7 +1607,7 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
           <span class="ameta"><b title="${esc(it.path)}">${esc(it.title || it.name)}</b>
             <span class="artifact-location" title="${esc(it.path)}">${esc(location)}</span>
             <span class="ums"><span class="art-origin">${found ? '★ 지정' : '◇ 자동'}</span> · ${esc(it.ext.toUpperCase())} · ${fmtSize(it.size)}${history ? '' : ' · ' + relTime(it.mtime)}${issueBadge ? ` ${issueBadge}` : ''}</span>
-            ${timeInfo}
+            ${timeInfo}${it.verification ? artifactEvidenceBadge(it.verification) : ''}
           </span>
         </button>
       </div>`;
@@ -1737,103 +1783,30 @@ async function renderArtifacts(sid, gen, termId = '', host = $('#view'), source 
   };
   paint();
 }
-async function uploadArtifactToDrive(item, { btn, sid, termId, drawerOptions = {} } = {}) {
+async function uploadArtifactToDrive(item, { btn, sid, termId } = {}) {
+  const addons = window.HUB_ADDONS;
+  if (!addons?.isDriveConnected?.() || btn?.disabled) return false;
   const t = (state.terms || []).find((x) => String(x.id) === String(termId))
     || (state.recent || []).find((x) => x.sessionId === sid);
   const folderName = (t?.cwd ? base(t.cwd) : '') || t?.title || 'Session';
-  const tryUpload = async () => {
-    if (btn) btn.disabled = true;
-    try {
-      const r = await actionFetch('/api/drive/upload', {
-        method: 'POST',
-        headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
-        body: JSON.stringify({ path: item.path, folderName, title: item.name || item.title }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (r.ok && j.ok) {
-        toast(`Drive 업로드 완료: ${j.name || item.name}${j.updated ? ' (업데이트됨)' : ''}`);
-        return true;
-      }
-      if (j.code === 'NOT_CONNECTED' || j.code === 'NOT_CONFIGURED') {
-        const authRes = j.code === 'NOT_CONNECTED' ? await api('/api/drive/auth').catch((err) => ({ error: err.message })) : null;
-        const authUrl = authRes?.url || '';
-        const isLocal = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-        const d = openDrawer({
-          title: 'Google Drive 연결',
-          bodyHTML: j.code === 'NOT_CONFIGURED'
-            ? `<p>Google OAuth 클라이언트 파일이 필요합니다.</p><p class="ums"><code>hub/data/secrets/google-oauth-client.json</code> 파일을 설정한 뒤 다시 시도하세요 (Google 캘린더와 동일).</p>`
-            : `<p>선택한 산출물을 Google Drive의 <b>Agent CLI Hub</b> 폴더에 올리려면 먼저 Google 계정을 연결하세요.</p>
-               ${isLocal ? '' : '<p class="ums">구글 로그인 후 돌아오는 주소가 이 PC(127.0.0.1)라서, 이 PC 브라우저에서 연결하거나 로그인 후 실패한 주소창 URL을 아래에 붙여넣으세요.</p>'}
-               ${authRes?.error ? `<p class="err">${esc(authRes.error)}</p>` : ''}
-               <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
-                 ${authUrl ? `<a class="btnlike primary" id="gdAuthBtn" href="${esc(authUrl)}" target="_blank" rel="noopener noreferrer">Google Drive 연결</a>` : '<button type="button" class="primary" id="gdAuthBtn">Google Drive 연결</button>'}
-                 ${authUrl ? '<button type="button" id="gdCopyUrlBtn">로그인 URL 복사</button>' : ''}
-                 <button type="button" id="gdRetryBtn">연결 완료 후 다시 업로드</button>
-               </div>
-               ${isLocal ? '' : `<div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap">
-                 <input id="gdCallbackUrl" style="flex:1;min-width:180px" placeholder="원격 로그인 후 127.0.0.1 콜백 URL 붙여넣기">
-                 <button type="button" id="gdExchangeBtn">URL로 연결 완료</button>
-               </div>`}`,
-          footerHTML: '<button data-drw-close>닫기</button>',
-          width: 440,
-          ...drawerOptions,
-        });
-        const authBtn = $('#gdAuthBtn', d);
-        if (authBtn && authBtn.tagName === 'BUTTON') authBtn.onclick = async () => {
-          authBtn.disabled = true;
-          try {
-            const ar = await api('/api/drive/auth');
-            if (ar.error) throw new Error(ar.error);
-            if (ar.url) window.open(ar.url, '_blank', 'noopener,noreferrer');
-          } catch (err) { toast(err.message, 5000, 'danger'); }
-          finally { authBtn.disabled = false; }
-        };
-        else if (authBtn) authBtn.onclick = () => {
-          toast('브라우저에서 Google 로그인을 완료한 뒤 돌아오세요.', 4000);
-        };
-        const copyBtn = $('#gdCopyUrlBtn', d);
-        if (copyBtn && authUrl) copyBtn.onclick = async () => {
-          try {
-            await window.writeHubClipboard(authUrl, copyBtn);
-            toast('로그인 주소를 클립보드에 복사했습니다.');
-          } catch {
-            toast('주소 복사에 실패했습니다.', 4000, 'danger');
-          }
-        };
-        const exBtn = $('#gdExchangeBtn', d);
-        const cbInput = $('#gdCallbackUrl', d);
-        if (exBtn) exBtn.onclick = async () => {
-          const cb = cbInput?.value?.trim();
-          if (!cb) return toast('복사한 콜백 URL을 붙여넣어 주세요.', 3500, 'danger');
-          exBtn.disabled = true;
-          try {
-            const er = await api('/api/drive/exchange', { method: 'POST', body: { callbackUrl: cb } });
-            if (er.error) throw new Error(er.error);
-            d.close();
-            await tryUpload();
-          } catch (err) { toast(err.message, 5000, 'danger'); }
-          finally { exBtn.disabled = false; }
-        };
-        if (cbInput && exBtn) cbInput.onkeydown = (ev) => {
-          if (ev.isComposing || ev.keyCode === 229) return;
-          if (ev.key === 'Enter') { ev.preventDefault(); exBtn.click(); }
-        };
-        const retryBtn = $('#gdRetryBtn', d);
-        if (retryBtn) retryBtn.onclick = async () => {
-          d.close();
-          await tryUpload();
-        };
-        return false;
-      }
-      throw new Error(j.error || `HTTP ${r.status}`);
-    } catch (err) {
-      toast(err.message, 5000, 'danger');
-      return false;
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  };
-  return tryUpload();
+  const path = item.abs || item.path, title = item.name || item.title || base(path);
+  if (btn) btn.disabled = true;
+  try {
+    const drive = addons.getState().drive;
+    if (!await confirmHubAction({
+      title: 'Google Drive에 업로드할까요?', action: '업로드',
+      detail: title + '\n' + path + '\n→ Agent CLI Hub / ' + folderName +
+        '\n원본 파일을 보냅니다. 민감한 정보가 없는지 확인하세요.',
+    })) return false;
+    const result = await addons.uploadDrive({path,folderName,title},drive,()=>!btn || btn.isConnected);
+    toast(`Drive 업로드 완료: ${result.name || title}${result.updated ? ' (업데이트됨)' : ''}`);
+    return true;
+  } catch (err) {
+    toast(err.message, 5000, 'danger');
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function addArtifactDialog(sid, done, initialPath = '', {termId, find,replacePin} = {}) {
@@ -2062,16 +2035,7 @@ async function openArtifact(sid, it, url = artUrl(sid, it.path), target = sid ? 
       askArtifactQuestion([it], target);
     }
     if (e.target.closest('#avDrive')) {
-      const drvBtn = e.target.closest('#avDrive');
-      uploadArtifactToDrive(it, {
-        btn: drvBtn,
-        sid,
-        drawerOptions: { parent: d, focus: true, onClose: () => { box.inert = false; drvBtn.focus(); } },
-      });
-      if ($('.drw-backdrop', d)) {
-        box.inert = true;
-        d.append(end);
-      }
+      uploadArtifactToDrive(it, { btn: e.target.closest('#avDrive'), sid });
     }
     if (e.target.closest('#avSend')) {
       sendPathDialog(it.abs || it.path, { parent: d, focus: true, onClose: () => { box.inert = false; send.focus(); } });

@@ -5,7 +5,7 @@ fn clipped(v:&V,token:&str,n:usize)->V{
     json!(crate::redaction::clean(text(v).trim(),token).chars().take(n).collect::<String>())
 }
 pub(super) fn apply(items:&mut [V],part:&[usize],result:V,token:&str)->Option<V>{
-    let checks=rows(&result["checks"]);
+    let checks=result["checks"].as_array()?;
     if !verdict(&result)||checks.len()!=part.len(){return None}
     let matched=part.iter().map(|&k|checks.iter()
         .find(|r|r["id"]==items[k]["id"]&&verdict(r))).collect::<Option<Vec<_>>>()?;
@@ -30,6 +30,7 @@ pub(super) fn merge(items:&[V],results:&[V])->V{
 }
 #[test]
 fn approval_requires_every_check_and_reason(){
+    assert!(apply(&mut [],&[],json!({"verdict":"APPROVE","reason":"ok"}),"").is_none());
     let mut list=vec![json!({"id":1}),json!({"id":2})];
     let row=json!({"id":1,"verdict":"APPROVE","reason":"ok"});
     let mut v=json!({"verdict":"APPROVE","reason":"all","checks":[row,row]});

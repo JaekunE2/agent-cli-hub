@@ -30,14 +30,20 @@ const fixture = require('./browser-fixture');
   });
   let browser;
   try {
-    browser = await chromium.launch();
+    browser = await chromium.launch({args:['--disable-gpu']});
+    const errors = [];
+    const open = async query => {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers:'block' });
+      page.on('pageerror', error => errors.push(error.name));
+      page.on('console', msg => { if (msg.type()==='error') errors.push(msg.type()); });
+      await page.route('**/*',route=>new URL(route.request().url()).origin===app.url?route.continue():route.abort());
+      await page.goto(app.url+'/?t=fixture'+query,{waitUntil:'domcontentloaded'});
+      return page;
+    };
     for (const agent of ['agy', 'codex', 'claude']) {
       Object.assign(term, { agent, status: 'busy' });
       messages = [old]; rev = 1; writes = [];
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-      const errors = [];
-      page.on('pageerror', error => errors.push(error.message));
-      await page.goto(app.url + '/?t=fixture&open=t:77&tab=chat');
+      const page = await open('&open=t:77&tab=chat');
       await page.locator('.msg.user[data-gi="50"]').waitFor();
       const pending = page.locator('.msg.user.msg-pending');
       const rows = pending.locator('.msg-body');
@@ -61,14 +67,23 @@ const fixture = require('./browser-fixture');
       assert.deepEqual(await rows.allTextContents(), ['repeat', 'original']);
       await confirm('repeat');
       assert.deepEqual(await rows.allTextContents(), ['original']);
+      const idleAt = Date.now();
       term.status = 'idle';
       await page.evaluate(() => { document.querySelector('.chat-scroll')._liveChatHints[0].until = 0; });
-      await poll();
-      // Bursts of updates must not end the idle grace period early.
-      assert.equal(await pending.locator('.msg-meta span').textContent(), '전달 완료 · 응답 대기 중');
-      await pending.getByText('대화 기록 반영 대기 중', { exact: true }).waitFor({ timeout: 8500 });
+      // A receipt remains valid after the idle grace period. Only live controls expire.
+      const working = page.locator('.chat-working-pill');
+      const immediate = pending.locator('[data-pending-send-now]');
+      const delivered = 'CLI 전달 완료 · 응답 대기 중';
+      for (let i = 0; i < 4; i++) await poll();
+      assert.equal(await pending.locator('.msg-meta span').textContent(), delivered);
+      assert.ok(await working.isVisible() && await immediate.isVisible());
+      await working.waitFor({ state:'detached', timeout:8500 });
+      const elapsed = Date.now()-idleAt;
+      assert.ok(elapsed>=3000, 'Idle grace ended after '+elapsed+' ms');
+      assert.equal(await immediate.count(), 0);
       assert.deepEqual(await rows.allTextContents(), ['original']);
-      assert.equal(await pending.locator('.msg-meta').textContent(), '대화 기록 반영 대기 중');
+      assert.equal(await pending.locator('.msg-meta').textContent(), delivered);
+      console.log('PASS',agent,'idle grace',elapsed,'ms');
       await confirm(agent === 'codex' ? 'original' : wrapped);
       assert.equal(await pending.count(), 0);
       assert.equal(await page.locator('.chat-working-pill').textContent(), '응답 대기 중');
@@ -105,6 +120,19 @@ const fixture = require('./browser-fixture');
         }
         await confirm('/plan /plan First combined prompt\nSecond combined prompt');
         assert.equal(await pending.count(), 0);
+        // Console deliveries have no CLI receipt. Keep both of their status labels covered.
+        const labels = await page.evaluate(() => {
+          const feed = document.querySelector('.chat-scroll');
+          const sent = { text:'console prompt', sending:false };
+          const states = [true,false].map(activeWorking => {
+            syncChatPending(feed,[sent],{activeWorking});
+            return feed.querySelector('.msg-pending .msg-meta').textContent;
+          });
+          syncChatPending(feed,[],{});
+          return states;
+        });
+        assert.deepEqual(labels,['전달 완료 · 응답 대기 중','대화 기록 반영 대기 중']);
+        assert.equal(await pending.count(), 0);
       }
       assert.deepEqual(errors, []);
       await page.close();
@@ -112,8 +140,7 @@ const fixture = require('./browser-fixture');
     Object.assign(term, { agent: 'codex', status: 'idle' });
     hiddenFromOverview = true;
     messages = [old]; rev = 1; writes = [];
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-    await page.goto(app.url + '/?t=fixture');
+    const page = await open('');
     await page.waitForFunction(() => typeof booted !== 'undefined' && booted);
     await page.evaluate(sid => {
       state.recent = [{ sessionId: sid, agent: 'codex', cwd: 'D:/demo', title: 'Fixture history' }];
@@ -126,6 +153,7 @@ const fixture = require('./browser-fixture');
     assert.ok(termReads > 0);
     assert.equal(String(writes[0].id), term.id);
     assert.equal(writes[0].queueIfBusy, true);
+    assert.deepEqual(errors, []);
     await page.close();
     console.log('PASS pending messages remain visible and reconcile once each for AGY, Codex, and Claude');
   } finally { await browser?.close(); await app.close(); }

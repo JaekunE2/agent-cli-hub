@@ -3,18 +3,31 @@
 (function () {
   let mermaidPromise = null;
   let lastAppearance = '';
+  let appearanceRevision = 0;
   let renderSeq = 0;
   let activeCtl = null;
 
   const SPLIT_PCT_KEY = 'ach.chatPvPct.v1';
   const DISMISS_PREFIX = 'ach.pvDismiss:';
 
+  const systemDark = window.matchMedia?.('(prefers-color-scheme: dark)');
   const isDarkTheme = () => {
     const dt = document.documentElement.dataset.theme;
-    if (dt === 'dark' || dt === 'matrix') return true;
+    if (['dark', 'matrix', 'black', 'neural'].includes(dt)) return true;
     if (dt === 'light') return false;
-    return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches;
+    return systemDark?.matches;
   };
+  function refreshDiagrams() {
+    // Invalidate both pending SVGs and delayed errors, even after switching back.
+    appearanceRevision++;
+    void hydrateMermaid(document);
+  }
+  new MutationObserver(refreshDiagrams).observe(document.documentElement, {
+    attributeFilter: ['data-theme', 'data-font'],
+  });
+  systemDark?.addEventListener?.('change', () => {
+    if (!document.documentElement.dataset.theme) refreshDiagrams();
+  });
 
   function mountZoomableImage(bodyEl, src, extraClass = '', alt = '미리보기') {
     bodyEl.innerHTML = `<div class="pv-img-stage">
@@ -141,11 +154,13 @@
     if (!rootEl || !rootEl.isConnected) return;
     const hosts = [...rootEl.querySelectorAll('.mermaid-host[data-mermaid-src]')];
     if (!hosts.length) return;
+    const revision = appearanceRevision;
     const dark = isDarkTheme();
     const theme = dark ? 'dark' : 'light';
     const appearance = theme + ':' + (document.documentElement.dataset.font || 'jetbrains');
     try {
       const mmd = await ensureMermaid();
+      if (revision !== appearanceRevision) return;
       if (lastAppearance !== appearance) {
         const fontFamily = getComputedStyle(document.documentElement).getPropertyValue('--ui-font').trim();
         mmd.initialize({
@@ -193,13 +208,15 @@
         window.offerDiagramEditor?.(h,src);
         try {
           const { svg, bindFunctions } = await mmd.render(`ach_mmd_${++renderSeq}`, src);
-          if (!h.isConnected) continue;
+          if (revision !== appearanceRevision) return;
+          if (!h.isConnected || h.dataset.mermaidSrc !== src) continue;
           h.innerHTML = svg;
           bindFunctions?.(h);
           h.dataset.mmdAppearance = appearance;
           h.dataset.mmdDone = '1';
           h.classList.add('ready');
         } catch {
+          if (revision !== appearanceRevision) return;
           h.dataset.mmdDone = 'err';
         }
       }
@@ -333,9 +350,10 @@
   function openCodeModal({ title = '코드 미리보기', lang = 'html', code = '' }) {
     const kind = normCodeKind(lang);
     let mode = supportsPreviewMode(kind) ? 'preview' : 'source';
-    const d = document.createElement('div');
-    d.className = 'dlg';
-    d.innerHTML = `<div class="box wide aview" role="dialog" aria-labelledby="pvmTitle">
+    const d = document.createElement('dialog');
+    d.className = 'dlg artifact-dialog';
+    d.setAttribute('aria-labelledby', 'pvmTitle');
+    d.innerHTML = `<div class="box wide aview">
       <div class="artifact-preview-head"><h2 id="pvmTitle" title="${esc(title)}">${esc(title)}</h2>
         <button type="button" class="ghost icon-btn btn-sm" id="pvmClose" aria-label="닫기">${UI_ICO.close}</button>
       </div>
@@ -343,21 +361,25 @@
         ${supportsPreviewMode(kind) ? `<div class="seg"><button type="button" data-pvm="preview" class="on">미리보기</button><button type="button" data-pvm="source">소스</button></div>` : ''}
         <button type="button" class="btn-sm" id="pvmCopy">${UI_ICO.copy} 복사</button>
       </div>
-      <div id="pvmBody" class="avbody" style="min-height:62vh;display:flex;flex-direction:column"></div>
+      <div id="pvmBody" class="avbody" style="height:62dvh;flex-direction:column;align-items:stretch;justify-content:flex-start"></div>
     </div>`;
     const previousFocus = document.activeElement;
     document.body.appendChild(d);
+    d.onclose = () => { d.remove(); previousFocus?.focus({ preventScroll: true }); };
+    d.onkeydown = (e) => { if (e.key === 'Escape') e.stopPropagation(); };
+    d.showModal();
     $('#pvmClose', d).focus({ preventScroll: true });
-    const close = () => { d.remove(); previousFocus?.focus({ preventScroll: true }); };
-    d.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
     const bodyEl = $('#pvmBody', d);
     const item = { id: 'modal', source: 'code', kind, title, code };
     const paint = () => {
-      d.querySelectorAll('[data-pvm]').forEach((b) => b.classList.toggle('on', b.dataset.pvm === mode));
+      d.querySelectorAll('[data-pvm]').forEach((b) => {
+        b.classList.toggle('on', b.dataset.pvm === mode);
+        b.setAttribute('aria-pressed', String(b.dataset.pvm === mode));
+      });
       renderItemBody(bodyEl, item, mode);
     };
     d.onclick = (e) => {
-      if (e.target === d || e.target.closest('#pvmClose')) return close();
+      if (e.target === d || e.target.closest('#pvmClose')) return d.close();
       const mb = e.target.closest('[data-pvm]');
       if (mb) { mode = mb.dataset.pvm; paint(); return; }
       if (e.target.closest('#pvmCopy')) window.copyText?.(code);

@@ -33,7 +33,7 @@ impl Goal{
                 }
             }
             self.active=true;
-        }else if matches!(status,"complete"|"paused"|"blocked"|"cleared"){
+        }else if matches!(status,"complete"|"paused"|"blocked"|"failed"|"cleared"){
             self.active=false;
             if !self.row.is_null()&&self.row["status"]!="done"{
                 self.finish(at,if status=="complete"{"done"}else{"stopped"},status)

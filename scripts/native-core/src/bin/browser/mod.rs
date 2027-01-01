@@ -20,7 +20,7 @@ mod input;
 pub use snapshot::{Control,View};
 pub struct Browser{
     socket:WebSocket,
-    process:Child,
+    process:launch::Process,
     profile:tempfile::TempDir,
     seq:u64,
     session:String,
@@ -29,6 +29,8 @@ pub struct Browser{
     assets:Option<Assets>,
     secret:Option<String>,
     pub incidents:Vec<String>,
+    pub console_errors:usize,
+    pub page_errors:usize,
     pub capture:Option<std::sync::mpsc::SyncSender<String>>,
     pub network:Vec<V>,pub step:usize,pub activity:u64,
 }
@@ -60,17 +62,18 @@ impl Browser{
     }
     async fn start(origin:&str,assets:Option<Assets>,secret:Option<String>)->Result<Self>{
         let (process,profile,socket)=launch::start().await?;
-        let mut b=Self{socket,process,profile,seq:0,session:String::new(),origin:origin.into(),downloads:vec![],assets,secret,incidents:vec![],network:vec![],step:0,activity:0,capture:None};
+        let mut b=Self{socket,process,profile,seq:0,session:String::new(),origin:origin.into(),downloads:vec![],assets,secret,incidents:vec![],console_errors:0,page_errors:0,network:vec![],step:0,activity:0,capture:None};
         if let Err(e)=b.attach().await{b.close().await;return Err(e)}
         Ok(b)
     }
     pub async fn close(mut self){
         let _=timeout(Duration::from_secs(2),self.call(false,"Browser.close",json!({}))).await;
         for _ in 0..100{
-            if let Ok(Some(_))=self.process.try_wait(){return}
+            if self.process.exited(){
+                let _=self.profile.close();
+                return
+            }
             sleep(Duration::from_millis(30)).await;
         }
-        // Never remove profile data while an independent browser is still using it.
-        let _=self.profile.keep();
     }
 }

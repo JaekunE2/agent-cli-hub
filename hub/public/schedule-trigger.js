@@ -38,12 +38,20 @@ const SCHEDULE_BLUEPRINTS = [
   },
 ];
 
-function scheduleAgentSources() {
-  const sessions=new Map();
+function scheduleLiveTerm(t) {
+  return t.exited===null && t.sessionId && !t.operator && !t.remoteRun && !t.hibernation &&
+    ['claude','agy','codex'].includes(t.agent);
+}
+
+function scheduleAgentSources(liveOnly = false) {
+  const sessions=new Map(), repeated=new Set();
   for(const t of state.terms||[]){
+    if(liveOnly && !scheduleLiveTerm(t))continue;
+    if(liveOnly && sessions.has(t.sessionId))repeated.add(t.sessionId);
     if(!t.sessionId || t.exited!==null || !['claude','agy','codex'].includes(t.agent))continue;
     sessions.set(t.sessionId,providerName(t.agent)+' · '+(t.title||t.sessionId));
   }
+  if(liveOnly)return [...sessions].filter(([sid])=>!repeated.has(sid));
   for(const r of visibleRecentSessions()){
     if(!r.structured || !r.sessionId?.startsWith('chat-') || sessions.has(r.sessionId))continue;
     sessions.set(r.sessionId,'API · '+providerName(r.agent)+' · '+(r.title || r.sessionId));
@@ -119,12 +127,18 @@ function schedulePredecessors(schedules, editing) {
   return schedules.filter(row => row.state !== 'archived' && !blocked.has(row.id));
 }
 
-function bindScheduleTrigger(form, existing, schedules, editing) {
+function bindScheduleTrigger(form, existing, schedules, editing, liveOnly = false) {
   const { eventType, eventFolder, eventSource } = form.elements;
+  if(liveOnly){
+    const option=eventType.querySelector('[value="error"]');
+    option.disabled=true;
+    option.text+=' (지원 안 함)';
+  }
   eventType.value = existing?.event || 'file';
   eventFolder.value = existing?.event === 'file' ? existing.target : '';
   let loading, sourceType;
   async function eventFields(enabled) {
+    eventType.disabled = !enabled;
     const type = eventType.value;
     const follow = ['succeeded','failed'].includes(type);
     const help = $('[data-event-help]',form);
@@ -135,6 +149,7 @@ function bindScheduleTrigger(form, existing, schedules, editing) {
     eventSource.closest('label').hidden = eventSource.disabled = !enabled || !['succeeded','failed','agent','issues','mrs'].includes(type);
     if (eventSource.disabled) {
       if (type==='file') help.textContent='이 폴더에 새 파일이 추가되면 실행합니다.';
+      if (liveOnly && type==='error') help.textContent='Hub 서버 오류 감지를 지원하지 않습니다. 다른 발생 조건이나 실행 주기를 선택하세요.';
       return;
     }
     if (follow && !schedules) {
@@ -155,20 +170,31 @@ function bindScheduleTrigger(form, existing, schedules, editing) {
     const keep = follow && ['succeeded','failed'].includes(sourceType) && eventSource.value;
     sourceType = type;
     const choices = ['issues','mrs'].includes(type) ? (state.projects || []).map(p=>[p.id,p.name || p.title || p.id])
-      : type === 'agent' ? scheduleAgentSources()
+      : type === 'agent' ? scheduleAgentSources(liveOnly)
       : schedulePredecessors(schedules, editing).map(s => [s.id, s.name + (s.state === 'paused' ? ' · 일시정지됨' : '')]);
     if (follow && !choices.length) help.textContent = '연결할 수 있는 선행 스케줄이 없습니다.';
+    if(liveOnly && type==='agent')help.textContent=choices.length ?
+      '실행 대상과 다른 열린 세션을 선택하세요. 이 세션의 응답이 완료되면 실행합니다.'
+      : '감시할 세션이 없습니다. Codex, Claude 또는 Antigravity 세션을 열고 다시 선택하세요.';
     eventSource.replaceChildren(new Option('선택하세요', ''));
     for (const [id,label] of choices) eventSource.add(new Option(label, id));
     if (keep) eventSource.value = keep;
     else if(existing?.event===type){
-      if(type==='agent' && !choices.some(([id])=>id===existing.target))
-        eventSource.add(new Option(existing.target,existing.target));
+      if(type==='agent' && !choices.some(([id])=>id===existing.target)){
+        const stale=new Option(liveOnly?'이전 연결 · '+existing.target:existing.target,existing.target);
+        stale.disabled=liveOnly;
+        eventSource.add(stale);
+        if(liveOnly)help.textContent='이전 감시 세션에 연결할 수 없습니다. 현재 열려 있는 세션을 다시 선택하세요.';
+      }
       eventSource.value=existing.target;
     }
     form.dispatchEvent(new Event('schedule-summary'));
   }
   eventType.onchange = () => eventFields(true);
+  eventSource.onchange = () => {
+    if (liveOnly && eventType.value==='agent' && eventSource.value)
+      $('[data-event-help]',form).textContent='실행 대상과 다른 열린 세션을 선택하세요. 이 세션의 응답이 완료되면 실행합니다.';
+  };
   const { kind, everyMinutes, intervalHours, intervalMinutes, clockHour, clockMinute, expression, timeZone, preset, preview } = form.elements;
   const output = $('[data-schedule-preview]', form);
   const builder = $('[data-sch-cron-builder]', form);

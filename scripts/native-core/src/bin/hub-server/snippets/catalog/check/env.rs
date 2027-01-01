@@ -84,15 +84,14 @@ fn check_skillevaluator(uvx:Option<&Path>)->(bool,String){
 }
 
 pub(super) fn load_config(root:&Path)->(String,String){
-    let Ok((_,m))=object(root.join("manifest.json")) else{return ("auto".into(),String::new())};
+    let Ok((_,m))=object(root.join("manifest.json")) else{return ("merged".into(),String::new())};
     let sc=&m["skillCheck"];
     let runner=match s(sc,"runner"){
-        "cli"|"api"=>"local",
-        r@("auto"|"skillevaluator"|"local"|"creator")=>r,
+        r@("merged"|"auto"|"skillevaluator"|"local"|"creator"|"cli"|"api")=>r,
         _=>"auto"
     };
     let cli=match s(sc,"cli"){
-        c@("claude"|"codex"|"agy")=>c,
+        c@("claude"|"codex"|"agy"|"local")=>c,
         _=>""
     };
     (runner.to_owned(),cli.to_owned())
@@ -100,12 +99,14 @@ pub(super) fn load_config(root:&Path)->(String,String){
 
 pub(super) fn save_config(root:&Path,b:&V)->R<V>{
     let runner=s(b,"runner");
-    if !matches!(runner,"auto"|"skillevaluator"|"local"|"creator"){return Err(BAD)}
+    if !matches!(runner,"merged"|"auto"|"skillevaluator"|"local"|"creator"|"cli"|"api"){return Err(BAD)}
     if runner=="creator"&&!super::creator::ready(){return Err(BAD)}
     if runner=="skillevaluator" && probe(root)["skillevaluatorReady"]!=true{return Err(BAD)}
 
     let (f,mut m)=object(root.join("manifest.json"))?;
     let mut cfg=super::options::parse(b)?;
+    if runner=="api"&&cfg["cli"]!="local"||runner=="cli"&&!matches!(s(&cfg,"cli"),"codex"|"claude"|"agy"){return Err(BAD)}
+    if cfg["cli"]=="local"{super::api::target(&cfg)?;}
     cfg["runner"]=json!(runner);
 
     m["skillCheck"]=cfg.clone();
@@ -121,7 +122,10 @@ pub(super) fn probe(root:&Path)->V{
     let installed=|name:&str|crate::store::link::resolve(name,json!([])).is_ok();
     let (claude,codex,agy)=(installed("claude"),installed("codex"),installed("agy"));
     let cfg=object(root.join("manifest.json")).map(|(_,m)|m["skillCheck"].clone()).unwrap_or_default();
-    let mut available=vec!["auto","local"];
+    let mut available=vec!["merged","auto","local"];
+    let apis=super::api::list();
+    if claude||codex||agy{available.push("cli")}
+    if !apis.is_empty(){available.push("api")}
     if ready{available.push("skillevaluator")}
     if super::creator::ready(){available.push("creator")}
     let runner=if runner=="skillevaluator"&&!ready{"local".to_owned()}else{runner};
@@ -133,7 +137,8 @@ pub(super) fn probe(root:&Path)->V{
         "reason":reason,
         "setupCmd":SETUP_CMD,
         "runner":runner,
-        "cli":cli,"model":s(&cfg,"model"),"instructions":s(&cfg,"instructions"),"rules":cfg["rules"],
+        "threshold":cfg["threshold"],"guide":s(&cfg,"guide"),
+        "cli":cli,"apis":apis,"serverId":s(&cfg,"serverId"),"model":s(&cfg,"model"),"instructions":crate::redaction::clean(s(&cfg,"instructions"),""),"rules":cfg["rules"],
         "availableRunners":available,
         "clis":{"claude":claude,"codex":codex,"agy":agy}
     })

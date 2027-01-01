@@ -4,6 +4,7 @@ use serde_json::{json,Value as V};
 use tokio::sync::mpsc;
 use std::{collections::HashMap,time::Duration};
 mod save;
+pub mod wiki;
 type Params=HashMap<String,String>;
 type Reply=(Code,Json<V>);
 static UPLOADS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(4);

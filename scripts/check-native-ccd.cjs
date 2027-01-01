@@ -15,7 +15,9 @@ const server=http.createServer(async(req,res)=>{
   if(require('./native-ccd-terminals.cjs').api(req.url,send)!==false)return;
   const now=Date.now();
   if(req.url==='/api/overview')return send({features:{codexChildLaunch:true},terms:[{id:'7',startedAt:20,exited:null,agent:'codex',sessionId:'sid',model:'mock-model',effort:'high',serviceTier:'fast',cwd:root},
-    ...['9','12','13'].map(id=>({id,startedAt:25,sessionId:'new-session-'+id,status:'busy',exited:null,agent:'codex'}))],
+    ...['9','12','13'].map(id=>({id,startedAt:25,sessionId:'new-session-'+id,status:'busy',exited:null,agent:'codex',
+      ...(id==='9'&&{status:'unknown',observedTurn:'busy',appReady:false,turnStoppedAt:0,turnAborted:false,
+        stallReason:{code:'aborted',label:'중단됨'}})}))],
     attention:[{kind:'structured',id:'q-1'},{kind:'projects',id:'secret-project'}],
     activeApiChats:[{sessionId:'a-1',status:'waiting'}]});
   if(req.url==='/api/work-summary')return send({local:true,limited:false,rows:[

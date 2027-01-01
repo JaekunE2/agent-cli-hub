@@ -1,0 +1,64 @@
+'use strict';
+module.exports=async({a,p,q,row,items,fit,plan})=>{
+  const key=k=>p.keyboard.press(k),auto=q('#btnAuto');
+  const on=async()=>await auto.getAttribute('aria-pressed')==='true';
+  if(await on())await auto.click();
+  const active=async el=>a.ok(await el.evaluate(e=>e===document.activeElement));
+  await q('#tab-board').press('ArrowRight');
+  await active(q('#tab-parallel'));
+  await key('ArrowRight');
+  await active(q('#tab-omh'));
+  const omh=q('#omhSearch');
+  const matches=q('#omhView [data-entry]:visible'),all=await matches.count();
+  a.ok(all>1);
+  await omh.focus();await p.keyboard.type('V1');
+  await active(omh);
+  a.equal((await omh.inputValue()).toUpperCase(),'V1');
+  a.equal(await matches.count(),1);
+  a.match(await matches.innerText(),/V1/);
+  await omh.fill('not-in-omh-987');
+  a.equal(await matches.count(),0);
+  a.ok(await q('#omhView [data-empty]').isVisible());
+  await omh.clear();a.equal(await matches.count(),all);
+  await fit();
+  await q('#tab-omh').press('End');
+  await active(q('#tab-retry'));
+  await key('Home');
+  await active(q('#tab-board'));
+  const picks={fGroup:row.group,fWave:row.wave,fTrack:row.track,fStatus:row.status};
+  for(const [id,v] of Object.entries(picks))await q('#'+id).selectOption(v);
+  await q('#fIncludeDeferred').uncheck();
+  const count=items.filter(i=>i.group===row.group&&i.wave===row.wave&&i.track===row.track&&i.status===row.status).length;
+  a.equal(await q('#itemList article').count(),count);
+  const reload=async()=>{
+    await Promise.all([p.waitForResponse(r=>r.url().split('?')[0]===plan),q('#btnRefresh').click()]);
+    await p.waitForFunction(()=>!document.querySelector('script[src*="plan-state.js?"]'));
+    for(const [id,v] of Object.entries(picks))a.equal(await q('#'+id).inputValue(),v);
+    a.equal(await q('#fIncludeDeferred').isChecked(),false);
+  };
+  await reload();
+  a.equal(await q('#itemList article').count(),count);
+  const search=q('#qSearch');
+  await search.focus();await p.keyboard.type('#'+row.id);
+  await active(search);
+  a.equal(await q('#itemList article').count(),1);
+  const toggle=q('[data-toggle="'+row.id+'"]');
+  await toggle.press('Enter');
+  await active(toggle);
+  const note=q('[data-note="'+row.id+'"]');
+  await Promise.all([p.waitForResponse(r=>r.url().split('?')[0]===plan),(async()=>{
+    await auto.click();await note.fill('자동 갱신 중');
+  })()]);
+  await p.waitForFunction(()=>!document.querySelector('script[src*="plan-state.js?"]'));
+  await active(note);
+  await key('End');await p.keyboard.type(' test');
+  a.equal(await note.inputValue(),'자동 갱신 중 test');
+  a.equal(await search.inputValue(),'#'+row.id);
+  a.ok(await on());await auto.click();a.ok(!await on());
+  for(const [id,v] of Object.entries(picks)){
+    a.equal(await q('#'+id).inputValue(),v);
+    await q('#'+id).selectOption('all');
+  }
+  await search.clear();await q('#fIncludeDeferred').check();
+  a.equal(await q('#itemList article').count(),items.length);
+};

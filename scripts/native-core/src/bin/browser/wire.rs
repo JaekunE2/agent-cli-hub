@@ -69,13 +69,15 @@ pub(super) fn resource_type_label(raw:Option<&str>)->&'static str{
         _=>"other",
     }
 }
-pub(super) async fn connect(path:&Path)->Option<WebSocket>{
+pub(super) fn endpoint(path:&Path)->Option<(u16,String)>{
     let raw=fs::read_to_string(path).ok()?;
     let mut lines=raw.lines();
     let port=lines.next()?.parse::<u16>().ok()?;
     let id=lines.next()?.strip_prefix("/devtools/browser/")?;
-    if id.len()!=36||!id.bytes().all(|c|c==b'-'||c.is_ascii_hexdigit()){return None}
-    let uri=format!("ws://127.0.0.1:{port}/devtools/browser/{id}");
+    if port==0||id.len()!=36||!id.bytes().all(|c|c==b'-'||c.is_ascii_hexdigit()){return None}
+    Some((port,format!("ws://127.0.0.1:{port}/devtools/browser/{id}")))
+}
+pub(super) async fn connect(uri:String)->Option<WebSocket>{
     Some(timeout(Duration::from_secs(2),connect_async(uri)).await.ok()?.ok()?.0)
 }
 impl Browser{
@@ -134,11 +136,13 @@ impl Browser{
                         self.send(true,"Page.screencastFrameAck",json!({"sessionId":p["sessionId"]})).await?;
                     }
                     "Runtime.exceptionThrown"=>{
+                        self.page_errors+=1;
                         let msg=format_exception(&r["params"],&self.origin);
                         self.note(&msg);
                     }
                     "Log.entryAdded" if r["params"]["entry"]["source"]=="security"=>self.note("외부 요청 또는 비허용 동작 차단"),
                     "Runtime.consoleAPICalled" if r["params"]["type"]=="error"=>{
+                        self.console_errors+=1;
                         let msg=format_console_error(&r["params"],&self.origin);
                         self.note(&msg);
                     }

@@ -13,6 +13,7 @@ module.exports=async(request,mock)=>{
   assert(!svg.includes(mock.base));
   mock.pairPath='//example.invalid';
   await request('pair-code',{},502);
+  assert.equal(mock.lastPair.role,'readonly');
   await request('devices?id=../phone',null,400);
   await request('devices?id=phone-1');
   assert(mock.revoked);

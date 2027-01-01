@@ -9,7 +9,7 @@ pub(crate) async fn web_apps()->Vec<V>{
         info::settings(app,&mut out);
         let url=out["viewUrl"].as_str()?;
         Some(json!({"id":app["id"],"label":app["name"],"sub":app["description"],
-            "url":url,"storeApp":true,"icon":"🧩"}))
+            "url":url,"storeApp":true,"icon":"🧩","aiRelay":out["aiRelay"]==true&&app["enabled"]!=false}))
     }).collect()
 }
 pub(super) fn public(app:&V,runs:&V)->V{

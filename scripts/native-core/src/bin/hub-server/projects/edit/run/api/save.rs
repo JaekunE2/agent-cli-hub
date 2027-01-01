@@ -31,8 +31,10 @@ pub(super) fn finish(h:&Hub,c:&V,stored:Option<V>,cancelled:bool)->Result<V>{
     for k in ["checkResults","testTimes","reviewExecution"]{t.as_object_mut().ok_or(IO)?.remove(k);}
     t["reviewPaused"]=json!(false);
     t["lastRun"]=run;
+    handoff::accepted(t,true,!stored_on_restart);
     for k in ["unconfirmedLaunch","dispatchWait","launchBlock"]{t.as_object_mut().ok_or(IO)?.remove(k);}
     record::attach(&mut data,i,j,text(&id))?;
+    record::api_attempt(&mut data,i,j)?;
     record::save(h,file,data,i)?;
     drop(_lock);
     // An immediately completed answer may have arrived before the project link was durable.

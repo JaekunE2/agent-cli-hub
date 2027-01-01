@@ -1,6 +1,6 @@
 'use strict';
 const a=require('node:assert/strict'),{randomUUID}=require('node:crypto');
-module.exports=async({dir,api,meta,wait,log,scope,id,h})=>{
+module.exports=async({dir,api,meta,wait,log,scope,id,h,host})=>{
   const send=(text,opts={})=>({id,...scope,deliveryId:randomUUID(),text,submit:true,queueIfBusy:true,...opts});
   const list=()=>api('chat-queue?'+new URLSearchParams({term:id,...scope}));
   const change=(item,action,extra={},code=200)=>api('chat-queue',{termId:id,...scope,action,id:item.id,
@@ -46,8 +46,11 @@ module.exports=async({dir,api,meta,wait,log,scope,id,h})=>{
   a.equal((await api('send',job)).replayed,true);
   await api('send',{id,...scope,keys:['up','enter']});
   await api('send',send('BEGIN-PROMPT',{immediate:true}));
+  await wait(async()=> (await host('buf?id='+id)).buf.includes('esc to interrupt'));
   const follow=await api('send',send('FOLLOW-PROMPT',{afterTurn:true}));
   a.ok(follow.queued);
+  a.ok(!log().includes('FOLLOW-PROMPT'));
+  require('node:fs').writeFileSync(dir+'/show-prompt','');
   await wait(()=>log().includes('FOLLOW-PROMPT'));
   a.equal(log().split('FOLLOW-PROMPT').length,2);
   a.equal((await list()).items.length,0);

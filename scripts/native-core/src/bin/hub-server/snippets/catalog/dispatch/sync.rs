@@ -2,8 +2,15 @@ use super::*;
 mod skills;
 mod profile;
 mod harness;
+pub(super) use harness::ticket;
 pub fn preview(root:&Path,b:&V,token:&str)->R<V>{harness::preview(root,b,token)}
 pub fn apply(root:&Path,key:&str,b:&V,token:&str)->R<V>{
+    let mut undo=skills::Undo::default();
+    let result=run(root,key,b,token,&mut undo);
+    if result.is_err(){undo.restore()?}
+    result
+}
+fn run(root:&Path,key:&str,b:&V,token:&str,undo:&mut skills::Undo)->R<V>{
     let (f,mut m)=object(root.join("manifest.json"))?;
     let selected=if key=="skill"{Some(vec![json!(name(b)?)])}
         else{b["onlySkills"].as_array().cloned()};
@@ -38,7 +45,11 @@ pub fn apply(root:&Path,key:&str,b:&V,token:&str)->R<V>{
                 if selected.as_ref().is_some_and(|set|!set.iter().any(|id|id==n)){continue}
                 let cfg=&m["skills"][n];
                 let on=!removed.contains(&n.to_lowercase())&&cfg["enabled"]!=false&&targets(cfg,true).as_array().is_some_and(|v|v.iter().any(|id|id==cli));
-                match skills::reconcile(root,&p,n,on){Ok(count)=>linked+=count,Err(_)=>failed=true}
+                match skills::reconcile(root,&p,n,on,undo){
+                    Ok(count)=>linked+=count,
+                    Err(e) if key=="skill"&&b["action"]=="save"=>return Err(e),
+                    Err(_)=>failed=true
+                }
             }
         }
         if selected.is_none(){

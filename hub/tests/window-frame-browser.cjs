@@ -1,23 +1,22 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {createSessionRoutes}=require('../routes-sessions');
-require('./window-pane-fixture')(async(p,log,open)=>{
+const run=require('./window-pane-fixture');
+async function check(p,log,open){
+  const errors=[];
+  p.on('console',m=>{if(m.type()==='error')errors.push(m.text().split('?')[0])});
   log.windows.length=1;
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2NkYGAwAgAAgwAzn5fIXwAAAABJRU5ErkJggg==';
-  const records=[],frame='e'.repeat(24);
-  const {handleSessionRoutes}=createSessionRoutes({
-    baseDir:__dirname,config:{},terms:new Map(),
-    helperCall:async({previous})=>previous===frame?{ok:true,frame,unchanged:true}:{ok:true,frame,png}
-  });
-  log.shot=async route=>{
-    const req=route.request(),url=new URL(req.url()),response={};
-    const res={
-      writeHead(status,headers){Object.assign(response,{status,headers})},
-      end(body){response.body=body}
-    };
-    await handleSessionRoutes(url.pathname,url,{method:'GET',headers:req.headers()},res,null,null,()=>true);
-    records.push([response.status,response.body?.length||0]);
-    return route.fulfill(response);
+  // Same contract as lifecycle/windows/image.rs without capturing any real window.
+  const tag='"1x1-'+ 'e'.repeat(24)+'"',body=Buffer.from(png,'base64');
+  const records=[],requests=[];
+  log.shot=route=>{
+    const old=route.request().headers()['if-none-match'];
+    requests.push(old);
+    const unchanged=old===tag;
+    const status=unchanged?304:200;
+    const headers={etag:tag,'cache-control':'no-store'};
+    records.push([status,unchanged?0:body.length]);
+    return route.fulfill(unchanged?{status,headers}:{status,headers,contentType:'image/png',body});
   };
   await open();
   const img=p.locator('.win-shot img').first();
@@ -48,5 +47,9 @@ require('./window-pane-fixture')(async(p,log,open)=>{
   await p.waitForFunction(()=>document.querySelector('.win-shot img')?.naturalWidth);
   assert.deepEqual(log.writes,[{hwnd:1,pid:101}]);
   assert.equal(records.at(-1)[0],200);
-  console.log('PASS window API, unchanged frame, PID change and restore',records);
-},1240,780).catch(e=>{console.error(e);process.exitCode=1});
+  assert.deepEqual(requests,[undefined,tag,undefined,undefined]);
+  assert.deepEqual(errors,[]);
+  console.log('PASS unchanged frame, PID change and restore',p.viewportSize().width,records);
+}
+(async()=>{for(const width of [1280,390])await run(check,width,780)})()
+  .catch(e=>{console.error(e);process.exitCode=1});

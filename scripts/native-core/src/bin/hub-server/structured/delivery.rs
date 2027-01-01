@@ -1,7 +1,7 @@
 use super::*;
 mod receipt;
 mod quote;
-pub use receipt::{seen,remember};
+pub use receipt::{seen,remember,lookup,settle};
 pub use quote::format;
 
 pub fn revision(doc: &V,b: &V) -> Result<()> {
@@ -30,7 +30,10 @@ pub fn start(doc: &mut V,item: V) -> Result<()> {
     if text(&doc["title"]).is_empty() {
         doc["title"] = json!(s.trim().lines().next().unwrap_or("").chars().take(100).collect::<String>());
     }
-    let mut msg = json!({"id":uuid()?,"role":"user","text":s,"ts":now()});
+    let id=match item["id"].as_str().filter(|id|crate::schedule::input::uuid(id)){
+        Some(id)=>id.to_owned(),None=>uuid()?
+    };
+    let mut msg = json!({"id":id,"role":"user","text":s,"ts":now()});
     for key in ["quote","origin","imagePaths"] { if let Some(v) = item.get(key) {msg[key]=v.clone()} }
     doc["messages"].as_array_mut().ok_or(IO)?.push(msg);
     doc["status"] = json!("working");

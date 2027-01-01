@@ -1,0 +1,50 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({p,enter,act,expand,fail})=>{
+  await p.evaluate(()=>{
+    window.copied=0;window.downloads=0;
+    window.writeHubClipboard=async text=>{if(text.includes('JSON'))copied++};
+    HTMLAnchorElement.prototype.click=function(){if(this.download.endsWith('.json'))downloads++};
+    openFolderPickerDialog=(_,cb)=>cb('D:/demo/other');
+  });
+  await enter('Memory');
+  await expand('Memory');
+  await act('[data-vault] summary');
+  for(let i=0;i<2;i++)await p.press('[data-transfer]','Space');
+  await act('[data-vault] [data-change]');
+  await act('.hub-confirm [value=cancel]');
+  await p.locator('.hub-confirm').first().waitFor({state:'detached'});
+  await act('[data-vault] summary');
+  await enter('CHBook');
+  await expand('CHBook');
+  await expand('AppStore');
+  for(const id of ['#chbookSettings','#catalogAdapter']){
+    const guide=id+' .adapter-guide';
+    if(!await p.isVisible(guide+' [data-sample]'))await act(guide+' summary');
+    await act(guide+' [data-copy-guide]');
+    await act(guide+' [data-sample]');
+    await act(guide+' summary');
+  }
+  a.deepEqual(await p.evaluate(()=>[copied,downloads]),[2,2]);
+  await fail('/api/chbook/config');
+  await p.fill('#chbUrl','https://demo.invalid');
+  await act('#chbSave');
+  await p.locator('#chbStatus').filter({hasText:'모의 저장 실패'}).waitFor();
+  a.ok(await p.isDisabled('#chbPing'));
+  await fail('/api/vault/sync');
+  await act('#chbSyncVault');
+  await p.locator('#chbStatus').filter({hasText:'공통 적용 실패'}).waitFor();
+  await fail('');
+  await enter('Remote');
+  await expand('Remote');
+  await p.selectOption('#remoteSettings [name=vpn]','auto');
+  await fail('/api/remote/settings');
+  await act('[data-kind=vpn] button');
+  await act('.hub-confirm [value=ok]');
+  await p.locator('#remoteSettings [role=status]').filter({hasText:'모의 저장 실패'}).waitFor();
+  await fail('');
+  await enter('Remote');
+  await expand('Remote');
+  await p.locator('#remoteSettings [name=vpn]:enabled').waitFor();
+  a.equal(await p.inputValue('#remoteSettings [name=vpn]'),'off');
+};

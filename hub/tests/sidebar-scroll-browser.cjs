@@ -27,6 +27,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await row.scrollIntoViewIfNeeded();
     const before = await page.locator('#side').evaluate(el => el.scrollTop);
     assert.ok(before > 300);
+    // A timing badge must fit the existing header while a user selects a row.
+    await page.evaluate(()=>{state.sidePerf={apiMs:831,recMs:831,recTiming:{slowReason:'디스크 스캔',discoverMs:810,previewMs:5}}});
     await row.click();
     await page.waitForTimeout(500);
     const after = await page.locator('#side').evaluate(el => el.scrollTop);

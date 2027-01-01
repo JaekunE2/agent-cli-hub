@@ -27,7 +27,9 @@ async fn start(h:Hub,b:V)->Result<V>{
     let targets=targets::select(&b).await?;
     let t=now();
     let agent=targets.iter().map(|v|v.label.as_str()).collect::<Vec<_>>().join(",");
-    let row=json!({"id":id,"kind":"after","agent":agent,"termId":term,
+    let children=targets.iter().enumerate().map(|(i,t)|json!({"id":format!("dc-{id}-{i}"),
+        "parentId":id,"agent":t.label,"status":"waiting-turn"})).collect::<Vec<_>>();
+    let row=json!({"id":id,"kind":"after","agent":agent,"termId":term,"children":children,
         "sessionId":sid,"expectedStartedAt":b["expectedStartedAt"],"question":crate::redaction::clean(question,&h.auth.token),
         "status":"waiting-turn","createdAt":t,"updatedAt":t,"ms":0,"reply":"","error":""});
     binding::busy(&h,&row).await?;

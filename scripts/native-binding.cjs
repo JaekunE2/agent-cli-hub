@@ -65,6 +65,12 @@ module.exports=async({dir,key,h,work,post,wait,overview})=>{
   a.ok(items.items[0].editable);
   const progress=await (await h.api('chat-progress?termId='+t.id+'&startedAt='+t.startedAt)).json();
   a.equal(progress.currentId,first.tag);
+  const status=async query=>(await h.api('chat-progress?termId='+t.id+'&sessionId='+first.sid+'&'+query)).json();
+  a.equal((await status('expectedStartedAt='+t.startedAt)).currentId,first.tag);
+  for(const query of ['expectedStartedAt=1','startedAt=1','startedAt='+t.startedAt+'&expectedStartedAt=1',
+      'expectedStartedAt='+t.startedAt+'&startedAt=1']){
+    a.deepEqual(await status(query),{available:false});
+  }
   a.equal(progress.recent[0].percent,37);
   a.equal(progress.recent.filter(r=>r.requestId===oldId).length,1);
   a.ok(!JSON.stringify(progress).includes(provisional));

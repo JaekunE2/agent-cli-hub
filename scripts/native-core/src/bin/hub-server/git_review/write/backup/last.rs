@@ -26,6 +26,18 @@ pub(in crate::git_review) fn read(d:&str,s:&scope::Scope,q:&V,terms:&[V])->Resul
     });
     let Some(c)=found else{return Ok(out)};
     let Ok(tree)=catalog::tree(d,&c["id"])else{out["expired"]=json!(true);return Ok(out)};
+    out["files"]=json!(changed(d,s,&tree)?);
+    out["hasTurnCheckpoint"]=json!(true);
+    for key in ["id","label","createdAt","termId","sessionId","msgIndex"]{out["checkpoint"][key]=c[key].clone()}
+    Ok(out)
+}
+
+pub(in crate::git_review) fn selected(d:&str,s:&scope::Scope,id:&V)->Result<V>{
+    if s.remote{return Err(DENIED)}
+    Ok(json!(changed(d,s,&catalog::tree(d,id)?)?))
+}
+
+fn changed(d:&str,s:&scope::Scope,tree:&str)->Result<BTreeSet<String>>{
     let idx=Index::scratch(d)?;
     idx.run(&["read-tree",&tree])?;
     let mut names=BTreeSet::new();
@@ -41,8 +53,5 @@ pub(in crate::git_review) fn read(d:&str,s:&scope::Scope,q:&V,terms:&[V])->Resul
             if valid_file(p)&&stats::allowed(p)&&crate::code::snapshot_path(&Path::new(d).join(p))&&!p.chars().any(char::is_control){names.insert(p.to_owned());}
         }
     }
-    out["files"]=json!(names);
-    out["hasTurnCheckpoint"]=json!(true);
-    for key in ["id","label","createdAt","termId","sessionId","msgIndex"]{out["checkpoint"][key]=c[key].clone()}
-    Ok(out)
+    Ok(names)
 }

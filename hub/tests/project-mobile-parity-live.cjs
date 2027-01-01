@@ -1,0 +1,67 @@
+'use strict';
+module.exports=async({a,p,box,msgs,submit,hit,chat,close,writes,read,checkFit,width,release,calls})=>{
+  await chat('empty');
+  const panel=p.locator('.pj-subchat-section');
+  a.ok(await p.locator('#subChatHead').isHidden()&&await msgs.isHidden());
+  const h=(await box.boundingBox()).height;
+  a.ok(h>=44&&(await panel.boundingBox()).height<150);
+  await checkFit();
+  a.ok(await box.evaluate(e=>e===document.activeElement));
+  if(width===1280){
+    await p.keyboard.press('Tab');
+    a.ok(await p.locator('#subChatSend').evaluate(el=>el===document.activeElement&&el.matches(':focus-visible')));
+    await p.keyboard.press('Shift+Tab');
+    a.ok(await box.evaluate(e=>e===document.activeElement));
+  }
+  const text='첫 줄\n둘째 줄\n셋째 줄';
+  await box.fill(text);
+  a.ok((await box.boundingBox()).height>h);
+  await box.evaluate(e=>e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:229,bubbles:true})));
+  a.equal(await box.inputValue(),text);
+  a.equal(writes.length,0);
+  await close();
+  await hit(p.locator('[data-task=main] [data-subchat-status]').filter({hasText:'새 응답'}));
+  const first=p.locator('[data-sc-tab=Previous]'),fresh=p.locator('[data-sc-new]');
+  await hit(fresh);
+  a.equal(await msgs.getByText('Previous reply 23').count(),0);
+  a.equal(await box.inputValue(),'');
+  const prompt='Direct fixture first';
+  await box.fill(prompt);
+  await submit();
+  await msgs.getByText(prompt,{exact:true}).waitFor();
+  await p.locator('#subChatSend:disabled').waitFor();
+  a.ok(await box.isEnabled());
+  await box.fill('다음 초안');
+  await msgs.locator('.pj-sc-partial').filter({hasText:'Answer'}).waitFor();
+  a.equal(await msgs.getByText(prompt,{exact:true}).count(),1);
+  await hit(first);
+  a.equal(await box.inputValue(),'');
+  await box.fill('이전 초안');
+  await msgs.getByText('Previous reply 0',{exact:true}).waitFor();
+  await msgs.evaluate(e=>e.scrollTop=0);
+  await p.waitForResponse('**/api/projects/task-chat?*');
+  a.equal(await msgs.evaluate(e=>e.scrollTop),0);
+  a.equal(await msgs.locator('.pj-sc-partial,[data-chat-elapsed]').count(),0);
+  release();
+  await p.locator('#subChatSend:enabled').waitFor();
+  a.equal(await first.getAttribute('aria-pressed'),'true');
+  a.equal(await box.inputValue(),'이전 초안');
+  const tab=p.locator('[data-sc-tab]').filter({hasText:'#2 '+prompt});
+  await hit(tab);
+  await msgs.getByText('Answer 1',{exact:true}).waitFor();
+  a.equal(await box.inputValue(),'다음 초안');
+  await hit(fresh);
+  a.equal(await box.inputValue(),'');
+  await hit(tab);
+  a.equal(await box.inputValue(),'다음 초안');
+  if(width===390){
+    await p.setViewportSize({width:320,height:470});
+    await checkFit();
+    a.equal(await box.inputValue(),'다음 초안');
+    await p.setViewportSize({width,height:850});
+  }
+  await checkFit();
+  const {chats}=await read();
+  a.deepEqual(chats[1].messages.map(m=>m.text),[prompt,'Answer 1']);
+  a.equal(calls().length,1);
+};

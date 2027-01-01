@@ -68,7 +68,7 @@ function bindProjectApiFields(dialog, mode, cliOptions, initial, keepSaved = () 
     submit.disabled = required && !model.value;
   };
   if (keepSaved()) {
-    const fields = mode.closest('[data-task-options]');
+    const fields = mode.closest('[data-task-options]') || dialog;
     fields?.addEventListener('input', requireSelection);
     fields?.addEventListener('change', requireSelection);
   }
@@ -176,7 +176,7 @@ function projectLeaderCardHTML(turn, card, expanded) {
 
 function projectLeaderSettingsForm(project, settings, onSaved, supportsApi, cursorPlan) {
   const inherited = project.agent ? project : { agent: 'codex' };
-  const choose = inherited.agent === 'cursor' && !cursorPlan && !inherited.execution?.plan;
+  const choose = inherited.agent === 'cursor' && !cursorPlan && (inherited.execution?.plan?.agent || 'cursor') === 'cursor';
   const defaultLabel = choose ? '설계용 CLI 또는 API 선택' : `Project 기본 · ${projectApiName(inherited.agent==='cursor' && inherited.execution?.plan?.agent || inherited.agent)}`;
   const selected = settings?.agent || '';
   const agents = ['', 'codex', 'claude', 'agy', ...(cursorPlan?['cursor']:[]), ...(supportsApi ? ['claude-api', 'local'] : [])];
@@ -186,13 +186,13 @@ function projectLeaderSettingsForm(project, settings, onSaved, supportsApi, curs
     <div class="pj-leader-options" data-leader-options>${projectAccountField}${projectModelEffortFields}</div>${projectApiFields}`, async form => {
     const agent = form.get('agent');
     const next = projectApiMode(agent) ? projectApiFormValue(form, agent) : agent
-      ? { agent, account: String(form.get('account') || ''), model: String(form.get('model') || '').trim(), effort: String(form.get('effort') || '') } : null;
+      ? { agent, account: String(form.get('account') || ''), model: String(form.get('model') || '').trim(), effort: String(form.get('effort') || ''), serviceTier: projectServiceTier(dialog,agent) } : null;
     const result = await api('/api/projects/leader', { method: 'PUT', body: { projectId: project.id, settings: next }, requireOk: true });
     onSaved(result);
   });
   dialog.querySelector('[data-cli-opt-hint]').remove();
   const cli = projectApiMode(selected) ? null : settings;
-  bindProjectAccounts(dialog, cli?.account, inherited, cli?.model, cli?.effort, { ignoreAgent: projectApiMode });
+  bindProjectAccounts(dialog, cli?.account, inherited, cli?.model, cli?.effort, { ignoreAgent: projectApiMode, initServiceTier:cli?.serviceTier });
   const agent = dialog.querySelector('[name=agent]');
   const options = dialog.querySelector('[data-leader-options]');
   bindProjectApiFields(dialog, agent, options, settings);
@@ -298,12 +298,12 @@ function mountProjectLeader(project, button, panel) {
     settingsButton.hidden = false;
     const effective = result.effectiveSettings || { agent: result.effectiveAgent };
     const config = panel.querySelector('[data-leader-config]');
-    planner=effective.agent;
+    planner=effective.agent === 'cursor' && !cursorPlan ? '' : effective.agent;
     const planLabel=panel.querySelector('[data-plan-label]');
     const caption=['local','claude-api'].includes(planner)?'API 계획 승인 요청':'CLI 계획 기능 사용';
     if(planLabel.textContent!==caption)planLabel.textContent=caption;
     updateTarget();
-    needsChoice = !effective.agent;
+    needsChoice = !planner;
     const label = needsChoice ? '설계용 CLI 또는 API 선택' : [projectApiName(effective.agent), !settings && project.autoModel && '자동', effective.accountLabel || effective.serverLabel, effective.model,
       effective.effort && (localEffortLabels[effective.effort] || effective.effort)].filter(Boolean).join(' · ');
     if (config.textContent !== label) { config.textContent = label; config.title = label; }
@@ -669,9 +669,14 @@ function mountProjectLeader(project, button, panel) {
       <button class="primary btn-sm" type="submit">수정 저장</button>
       <button class="ghost btn-sm" type="button">돌아가기</button></div>`;
     const fields=editor.elements;
+    const note=editor.querySelector('[role=status]');
+    const checkHint='세부 검증 항목은 카드당 1~12개, 각 항목은 한 줄 240자 이내로 작성하세요.';
     fields.title.value=turn.proposals[i];
     fields.detail.value=turn.details[i];
-    if(checks)fields.checks.value=checks.join('\n');
+    if(checks){
+      fields.checks.value=checks.join('\n');
+      fields.checks.oninvalid=()=>{note.textContent=checkHint};
+    }
     const close=()=>{
       editor.remove();
       if(origin.isConnected)origin.focus();
@@ -685,9 +690,14 @@ function mountProjectLeader(project, button, panel) {
     editor.onsubmit=async e=>{
       e.preventDefault();
       if(projectLeaderSending.has(id))return;
-      const note=editor.querySelector('[role=status]');
       const edit={id:turn.proposalIds[i],title:fields.title.value,detail:fields.detail.value};
-      if(checks)edit.checks=fields.checks.value.split('\n').map(s=>s.trim()).filter(Boolean);
+      if(checks){
+        const list=fields.checks.value.split('\n').map(s=>s.trim());
+        if(list.length>12||list.some(s=>!s||s.length>240))note.textContent=checkHint;
+        else if(new Set(list).size!==list.length)note.textContent='중복된 세부 검증 항목이 있습니다.';
+        else edit.checks=list;
+        if(!edit.checks)return fields.checks.focus();
+      }
       projectLeaderSending.add(id);
       markBusy(true);
       note.textContent='저장 중…';

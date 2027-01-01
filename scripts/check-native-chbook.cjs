@@ -58,4 +58,8 @@ async function run(){
     try{await host?.stop(true)}finally{await service.stop()}
   }
 }
-run().catch(e=>{console.error(e.name,e.message);process.exitCode=1}).finally(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+run().catch(e=>{
+  const sites=e.stack?.match(/[a-z-]+\.cjs:\d+:\d+/gi)?.slice(0,6);
+  console.error(e.name,e.code||'',sites||[]);
+  process.exitCode=1;
+}).finally(()=>fs.rmSync(cwd,{recursive:true,force:true}));

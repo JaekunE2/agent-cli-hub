@@ -69,7 +69,7 @@ async function openSessionWorkspaceTool(cwd, tool='backups') {
         if (owner && r.shared && !bodyBase().sharedConfirmed) return toast('공유 폴더를 먼저 확인하세요.');
         if (btn.hasAttribute('data-gr-restore')) {
           const ckpt=checkpoints.find(c=>c.id===btn.dataset.grRestore);
-          if (ckpt) openSplitRestoreDrawer(ckpt);
+          if (ckpt) openSplitRestoreDrawer(ckpt,r.singleFileRestore===true ? query : null);
           return;
         }
         if (!btn.hasAttribute('data-gr-save-ckpt')) return;
@@ -99,18 +99,28 @@ async function openSessionWorkspaceTool(cwd, tool='backups') {
     return '<span class="badge">수동 저장</span>';
   }
 
-  const openSplitRestoreDrawer = (ckpt) => {
+  const openSplitRestoreDrawer = (ckpt,query) => {
+    const base=bodyBase();
+    let busy=false;
     const hasConv = !!(ckpt.sessionId && Number.isInteger(ckpt.msgIndex));
     const d = openDrawer({
-      title: '체크포인트 복원',
+      title: '체크포인트 복원', beforeClose: () => !busy,
       focus: true,
       bodyHTML: `<div style="display:flex;flex-direction:column;gap:10px">
         <div><strong>${esc(ckpt.label || '체크포인트')}</strong></div>
         <div class="ums">${esc(fmtCkTime(ckpt.createdAt))} · ${esc(ckpt.branch || 'HEAD')} · 변경 ${Number(ckpt.dirtyCount || 0)}건${hasConv ? ` · 대화 #${ckpt.msgIndex + 1}` : ' · 연결된 대화 시점 없음'}</div>
         <code style="overflow-wrap:anywhere">${esc(expectedRoot)}</code>
         <p class="ums">코드를 복원하면 이 폴더를 쓰는 모든 세션의 파일이 바뀝니다. 복원 전에 현재 파일을 자동 백업합니다.${hasConv ? ' 대화는 원본을 유지하고 새 분기로 엽니다.' : ''}</p>
+        ${query?`<div style="display:grid;gap:6px;min-width:0">
+          <label for="sr-file">파일 한 개 복원</label>
+          <select id="sr-file" data-sr-file class="btn-sm" style="width:100%;min-width:0" disabled>
+            <option value="">복원할 파일 선택</option>
+          </select>
+          <div class="ums" role="status" data-sr-note style="margin:0;overflow-wrap:anywhere">변경된 파일을 확인하는 중…</div>
+          <button type="button" class="btn-sm" data-sr-mode="single" disabled>선택한 파일만 복원</button>
+        </div>`:''}
         <div style="display:flex;flex-direction:column;gap:6px">
-          <button type="button" class="btn-sm primary" data-sr-mode="code">${hasConv?'파일만 복원':'작업 폴더 파일 복원'}</button>
+          <button type="button" class="btn-sm primary" data-sr-mode="code">${hasConv?'모든 파일만 복원':'작업 폴더 전체 복원'}</button>
           ${hasConv ? `<button type="button" class="btn-sm" data-sr-mode="conv">이 시점에서 대화 분기</button>
           <button type="button" class="btn-sm" data-sr-mode="both">파일 복원 및 대화 분기</button>` : ''}
         </div>
@@ -118,15 +128,41 @@ async function openSessionWorkspaceTool(cwd, tool='backups') {
       </div>`,
     });
     const st = $('[data-sr-status]', d);
+    const file=$('[data-sr-file]',d), single=$('[data-sr-mode=single]',d);
+    if (file) {
+      const note=$('[data-sr-note]',d), q=new URLSearchParams(query);
+      q.set('checkpointId',ckpt.id);
+      file.onchange=()=>{
+        single.disabled=busy || !file.value;
+        note.textContent=file.value
+          ? file.value+' · 백업에 없던 파일이면 현재 폴더에서 제거됩니다.'
+          : '변경된 파일 '+(file.options.length-1)+'개';
+      };
+      api('/api/git/review?'+q,{requireOk:true}).then(v=>{
+        if (!d.isConnected) return;
+        if (!base.review?.all || v.review?.all!==base.review.all || v.root!==base.expectedRoot)
+          throw Error('작업 폴더가 변경됐습니다. 백업 목록을 다시 여세요.');
+        if (!Array.isArray(v.checkpointFiles)) throw Error('이 서버의 파일별 복원은 지원되지 않습니다.');
+        for (const name of v.checkpointFiles) file.add(new Option(name,name));
+        if (file.options.length===1) { note.textContent='복원할 변경이 없습니다.'; return; }
+        file.disabled=busy;
+        file.onchange();
+      }).catch(err=>{note.textContent=err.message || '파일 목록을 불러오지 못했습니다.';});
+    }
     d.onclick = async (ev) => {
       const btn = ev.target.closest('[data-sr-mode]');
       if (!btn || btn.disabled) return;
       const mode = btn.dataset.srMode;
+      if (busy || (mode==='single' && (!file?.value || file.disabled))) return;
+      busy=true;
+      if (file) file.disabled=true;
       d.querySelectorAll('[data-sr-mode]').forEach((b) => { b.disabled = true; });
       st.textContent = '복원 중…';
       try {
-        if (mode === 'code' || mode === 'both') {
-          const res = await api('/api/git/checkpoint/restore', { method: 'POST', body: { ...bodyBase(), checkpointId: ckpt.id }, requireOk: true });
+        if (mode === 'code' || mode === 'both' || mode==='single') {
+          const body={...base,checkpointId:ckpt.id};
+          if (mode==='single') body.file=file.value;
+          const res = await api('/api/git/checkpoint/restore', { method: 'POST', body, requireOk: true });
           toast(`코드 복원 완료 (자동 백업 저장됨 · 제거 ${res.removedCount || 0}건)`);
         }
         if (mode === 'conv' || mode === 'both') {
@@ -137,20 +173,20 @@ async function openSessionWorkspaceTool(cwd, tool='backups') {
           });
           toast('대화 시점으로 새 분기 대화를 열었습니다.');
           if (forkRes?.term?.id && typeof select === 'function') {
-            d.close();
+            d.close(true);
             drawer.close();
             await refreshOverview?.();
             select({ kind: 'term', id: forkRes.term.id }, typeof getSavedTermTab === 'function' ? (getSavedTermTab(null) || 'split') : 'split');
             return;
           }
         }
-        d.close();
+        d.close(true);
         await render();
       } catch (err) {
+        busy=false;
         st.textContent = err.message || '복원 실패';
-        d.querySelectorAll('[data-sr-mode]').forEach((b) => {
-          if (b.dataset.srMode === 'code' || hasConv) b.disabled = false;
-        });
+        if (file) file.disabled=file.options.length===1;
+        d.querySelectorAll('[data-sr-mode]').forEach(b=>{b.disabled=b===single && !file?.value;});
       }
     };
   };
@@ -1234,21 +1270,21 @@ window.HUB_UX = (() => {
     if (!msgsHost || msgsHost._uxSwipeBound) return;
     msgsHost._uxSwipeBound = true;
     const trigger = 52;
+    const selecting = () => msgsHost.ownerDocument.getSelection()?.isCollapsed === false;
     let startX = 0, startY = 0, activeMsg = null, locked = null, dx = 0;
 
     msgsHost.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) { endSwipe(false); return; }
+      if (e.touches.length !== 1 || selecting()) { endSwipe(false); return; }
       const msg = e.target.closest('.msg[data-mi], .msg[data-structured-row]');
       if (!msg || e.target.closest('pre, code, table, button, a, input, textarea')) return;
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
       activeMsg = msg;
-      locked = null;
-      dx = 0;
     }, { passive: true });
 
     msgsHost.addEventListener('touchmove', (e) => {
       if (!activeMsg || e.touches.length !== 1) return;
+      if (selecting()) return endSwipe(false);
       const curX = e.touches[0].clientX - startX;
       const curY = e.touches[0].clientY - startY;
       if (locked === null) {
@@ -1269,7 +1305,7 @@ window.HUB_UX = (() => {
     const endSwipe = (commit) => {
       if (!activeMsg) return;
       const msg = activeMsg;
-      const finalDx = commit ? dx : 0;
+      const finalDx = commit && !selecting() ? dx : 0;
       activeMsg = null;
       locked = null;
       dx = 0;
@@ -1286,8 +1322,9 @@ window.HUB_UX = (() => {
   // ---------- #14 / #43 Account Quota Chip ----------
   function syncQuotaChip(connBar, { agent = '', accountId = '', term = null, sid = '' } = {}) {
     if (!connBar || !connBar.isConnected) return;
-    const apply = (list) => {
-      if (!connBar.isConnected) return;
+    const request = connBar._quotaRequest = Symbol();
+    const apply = list => {
+      if (!connBar.isConnected || connBar._quotaRequest !== request) return;
       const existing = [...connBar.querySelectorAll('[data-ux-quota-chip]')];
       let chip = existing[0] || null;
       for (let i = 1; i < existing.length; i++) existing[i].remove();
@@ -1296,23 +1333,21 @@ window.HUB_UX = (() => {
       const explicitAcc = accountId && accountId !== 'auto' ? String(accountId) : '';
       const email = String(term?.account?.email || '').trim().toLowerCase();
       const labelHint = String(term?.accountLabel || '').trim().toLowerCase();
-      const hasMeter = (c) => Number.isFinite(c?.fiveH) || Number.isFinite(c?.weekly);
-      const cur = (explicitAcc && pool.find((c) => c.id === explicitAcc || (explicitAcc === 'default' && c.default === true)))
-        || ((email || labelHint) && pool.find((c) => {
-          const ce = String(c.email || '').trim().toLowerCase();
-          const cl = String(c.label || '').trim().toLowerCase();
-          return (email && (ce === email || cl === email || cl.includes(email)))
-            || (labelHint && (cl === labelHint || ce === labelHint));
-        }))
-        || pool.find((c) => c.current || c.active)
-        || pool.find((c) => c.default === true)
-        || pool.find(hasMeter)
-        || null;
+      const isDefault = ['default', '__cli__:' + agent, agent === 'codex' && 'auto-codex'].includes(explicitAcc);
+      const cur = explicitAcc
+        ? pool.find(c => c.id === explicitAcc) || (isDefault && pool.find(c => c.default))
+        : email || labelHint
+          ? pool.find(c => {
+            const address = String(c.email || '').trim().toLowerCase();
+            const label = String(c.label || '').trim().toLowerCase();
+            return email ? address === email || label === email : label === labelHint || address === labelHint;
+          })
+          : pool.find(c => c.current || c.active) || pool.find(c => c.default);
 
       const hasFive = Number.isFinite(cur?.fiveH);
       const hasWeekly = Number.isFinite(cur?.weekly);
-      if (!hasFive && !hasWeekly) {
-        if (chip) chip.remove();
+      if (!hasFive && !hasWeekly && !['codex', 'claude', 'agy'].includes(agent)) {
+        chip?.remove();
         return;
       }
 
@@ -1326,9 +1361,10 @@ window.HUB_UX = (() => {
         hasFive ? `5시간 ${fiveRem}%` : '',
         hasWeekly ? `주간 ${weeklyRem}%` : '',
       ].filter(Boolean).join(' · ');
-      const label = `${isWarn ? '⚠ ' : ''}${meterText} 남음`;
+      const label = meterText ? `${isWarn ? '⚠ ' : ''}${meterText} 남음` : '한도 미확인';
       const tipParts = [];
-      if (cur.label || cur.id) tipParts.push(String(cur.label || cur.id));
+      if (cur?.label || cur?.id) tipParts.push(String(cur.label || cur.id));
+      if (!meterText) tipParts.push('현재 계정의 한도 정보 없음');
       if (hasFive) tipParts.push(`5시간: ${fiveRem}% 남음 (${fiveUsed}% 사용)`);
       if (hasWeekly) tipParts.push(`주간: ${weeklyRem}% 남음 (${weeklyUsed}% 사용)`);
       tipParts.push('사용량 보기');
@@ -1348,7 +1384,7 @@ window.HUB_UX = (() => {
       chip.onclick = () => select({kind:'usage',provider:agent});
     };
     if (window.HUB_DIRECT_CLI?.getCandidates) {
-      window.HUB_DIRECT_CLI.getCandidates().then(apply).catch(() => {});
+      window.HUB_DIRECT_CLI.getCandidates().then(apply).catch(() => apply([]));
     }
   }
 
@@ -1413,7 +1449,7 @@ window.HUB_UX = (() => {
     tip.style.top=Math.max(8,Math.min(y,innerHeight-h-8))+'px';
   }
   function showSessionHint(el,tip,event) {
-    const info=sessionHintInfo(el);
+    let info=sessionHintInfo(el);
     const {target}=info;
     tip.classList.add('session-hint');
     tip.innerHTML='<strong></strong><div class="hint-progress" hidden></div><dl></dl>';
@@ -1429,22 +1465,27 @@ window.HUB_UX = (() => {
     const keyboard=event.type==='focusin';
     const move=e=>{event=e;};
     if (!keyboard) root.addEventListener('pointermove',move);
-    const observer=new MutationObserver(()=>{
-      if (el.isConnected) return;
-      const node=keyboard ? document.activeElement : document.elementFromPoint(event.clientX,event.clientY);
+    const observer=new MutationObserver(changes=>{
+      const retained=el.isConnected;
+      if (retained && !changes.some(change=>el.contains(change.target))) return;
+      const node=retained ? el : keyboard ? document.activeElement : document.elementFromPoint(event.clientX,event.clientY);
       const titled=node?.closest('[title]');
-      const next=hintSessionRow(node,titled);
+      const next=retained ? el : hintSessionRow(node,titled);
       const replacement=next && sessionHintInfo(next);
       if (replacement?.key!==info.key || JSON.stringify(replacement.target)!==JSON.stringify(target)) return dismissHint();
-      paintRowProgress(next);
-      releaseHintAnchor();
-      hintTarget=el=next;
-      if (!keyboard) {muteTitle(el);muteTitle(titled);}
-      describeHint(el,tip,true);
-      populate(replacement);
+      if (retained && JSON.stringify(replacement)===JSON.stringify(info)) return;
+      if (!retained) {
+        paintRowProgress(next);
+        releaseHintAnchor();
+        hintTarget=el=next;
+        if (!keyboard) {muteTitle(el);muteTitle(titled);}
+        describeHint(el,tip,true);
+      }
+      info=replacement;
+      populate(info);
       placeHint(el,tip,true);
     });
-    observer.observe(root,{subtree:true,childList:true});
+    observer.observe(root,{subtree:true,childList:true,characterData:true});
     let percent;
     function paintRowProgress(row) {
       if (percent == null) row.style.removeProperty('--task-done');
@@ -1559,22 +1600,23 @@ window.HUB_UX = (() => {
     if (peekPop) peekPop.hidden = true;
   }
 
-  async function showFilePeek(el, rawPath, lineNum, cwd) {
-    if (!el || !el.isConnected || !rawPath || typeof api !== 'function') return;
+  async function showFilePeek(el, scope) {
+    const { file: rawPath, cwd, sid, termId, current, issue } = scope;
+    if (!el.isConnected || !rawPath || issue || !current() || typeof api !== 'function') return;
+    const lineNum = el.dataset.aline;
     const request = ++peekRequest;
-    const key = `${cwd || ''}|${rawPath}`;
+    const key = JSON.stringify([sid, termId, cwd, rawPath]);
     let data = codeCache.get(key);
     if (!data || Date.now() - data.at > 30_000) {
       try {
-        const q = new URLSearchParams({ path: rawPath });
-        if (cwd) q.set('cwd', cwd);
+        const q = new URLSearchParams({ cwd, path: rawPath });
         const r = await api(`/api/code/file?${q.toString()}`);
         if (!r?.ok || typeof r.content !== 'string') return;
         data = { at: Date.now(), content: r.content, path: r.path || rawPath };
         codeCache.set(key, data);
       } catch { return; }
     }
-    if (!el.isConnected || request !== peekRequest) return;
+    if (!el.isConnected || request !== peekRequest || !current()) return;
     if (hintTarget === el) dismissHint();
     const lines = data.content.split(/\r?\n/);
     const targetLine = Math.max(1, Math.min(lines.length, Number(lineNum) || 1));
@@ -1604,8 +1646,9 @@ window.HUB_UX = (() => {
       <div class="peek-body">${codeHtml}</div>`;
     peekPop.querySelector('[data-peek-open]').onclick = () => {
       hidePeek();
+      if (!el.isConnected || !current()) return;
       if (markdown) return openLinkedFile(rawPath, Number(lineNum) || 0, { cwd });
-      window.HUB_CODE?.open({ cwd: cwd || '', path: rawPath, line: Number(lineNum) || 0, mode: 'files' });
+      window.HUB_CODE?.open({ cwd, path: rawPath, line: Number(lineNum) || 0, mode: 'files', linkCurrent: current });
     };
     peekPop.hidden = false;
     const r = el.getBoundingClientRect();
@@ -1624,16 +1667,17 @@ window.HUB_UX = (() => {
     if (window._uxFilePeekBound) return;
     window._uxFilePeekBound = true;
     const resolveLink = (target) => target?.closest?.('.filechip[data-apath], .artlink[data-apath]');
-    const getCwd = () => {
-      const curTerm = state?.sel?.kind === 'term' ? (state.terms || []).find((t) => String(t.id) === String(state.sel.id)) : null;
-      return curTerm?.cwd || '';
+    const schedule = (chip, delay) => {
+      const path = chip.dataset.fileUrl ? decodeFileLink(chip.dataset.apath) : chip.dataset.apath;
+      const scope = linkedFileScope(path, chip.closest('[data-link-cwd]')?.dataset.linkCwd);
+      return setTimeout(() => showFilePeek(chip, scope), delay);
     };
     document.addEventListener('mouseover', (e) => {
       const chip = resolveLink(e.target);
       if (!chip || resolveLink(e.relatedTarget) === chip) return;
       clearTimeout(peekHideTimer);
       clearTimeout(peekShowTimer);
-      peekShowTimer = setTimeout(() => showFilePeek(chip, chip.dataset.apath, chip.dataset.aline, getCwd()), 360);
+      peekShowTimer = schedule(chip, 360);
     });
     document.addEventListener('mouseout', (e) => {
       const chip = resolveLink(e.target);
@@ -1648,7 +1692,7 @@ window.HUB_UX = (() => {
       const chip = resolveLink(e.target);
       if (!chip) { if (peekPop && !peekPop.contains(e.target)) hidePeek(); return; }
       clearTimeout(lpTimer);
-      lpTimer = setTimeout(() => showFilePeek(chip, chip.dataset.apath, chip.dataset.aline, getCwd()), 480);
+      lpTimer = schedule(chip, 480);
     }, { passive: true });
     document.addEventListener('touchend', () => clearTimeout(lpTimer), { passive: true });
     document.addEventListener('touchmove', () => clearTimeout(lpTimer), { passive: true });

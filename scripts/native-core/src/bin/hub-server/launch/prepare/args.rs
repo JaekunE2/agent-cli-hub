@@ -19,6 +19,7 @@ pub(super) fn cli(b:&V,sid:&mut String,m:&mut V)->ResultV{
         if b["fork"]==true{args.push(json!("--fork-session"))}
         if sid.is_empty()||b["fork"]==true{
             *sid=crate::schedule_write::new_uuid().map_err(|_|invalid())?;
+            m["newTranscriptId"]=json!(sid);
             args.extend([json!("--session-id"),json!(sid)])
         }
     }

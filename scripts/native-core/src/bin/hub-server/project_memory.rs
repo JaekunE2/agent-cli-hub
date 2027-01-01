@@ -12,8 +12,13 @@ mod wiki;
 mod rebuild;
 mod turns;
 pub(crate) mod omh;
+pub(crate) fn excerpt(s:&str,token:&str,n:usize)->String{cut(&turns::summary(s,token),n)}
 pub(crate) fn finished(agent:&str,e:&V)->bool{turns::finished(agent,e)}
 mod recall;
+mod query;
+mod decisions;
+mod usage;
+mod lookup;
 mod project;
 pub(crate) use project::references;
 pub(crate) use recall::context;
@@ -49,7 +54,8 @@ pub(crate) async fn run(h:Hub,local:bool,request:Option<V>)->Reply{
         return error(Code::FORBIDDEN,"허브 PC에서 설정하세요.")
     }
     let action=text(&b["action"]);
-    let result=if action=="rebuild"{rebuild::start(h,b)}else{
+    let result=if action=="search"&&local{lookup::run(b,h).await}
+    else if action=="rebuild"{rebuild::start(h,b)}else{
         let lock=GATE.lock().await;
         let shared=if local&&matches!(action,"auto"|"wiki-learning"){
             Some(library::GATE.lock().await)

@@ -1,4 +1,5 @@
 use super::{*, view::pick};
+pub(super) const PUBLIC_ATTEMPT:&str="taskId sessionId termId agent startedAt endedAt stage status failedLaunch exitCode apiState";
 mod live;
 pub(super) mod activity;
 pub(crate) use live::record_terms;
@@ -59,9 +60,10 @@ pub(super) fn apply(row: &mut V, link: &V, hidden: &HashSet<&str>) -> Option<()>
     row["sessionRuns"] = V::Array(runs);
     row["resources"] = V::Array(link["resources"].as_array().into_iter().flatten()
         .map(|r| pick(r, "id name title type kind label url path hostId role note")).collect());
+    let fields=format!("{PUBLIC_ATTEMPT} apiAttemptId model");
     row["attempts"] = V::Array(link["attempts"].as_array().into_iter().flatten()
         .filter(|a| !a["sessionId"].as_str().is_some_and(|id| hidden.contains(id)))
-        .map(|a| pick(a,"taskId sessionId termId agent startedAt endedAt stage status failedLaunch exitCode apiState")).collect());
+        .map(|a| pick(a,&fields)).collect());
     row["tokens"] = json!({"total":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},
         "byAgent":{},"byTask":{},"byVersion":{},"rollupByTask":{},"sessions":0,"unmeasured":ids.len()});
     Some(())

@@ -7,7 +7,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
   let release;
   const firstCheck=new Promise(done=>release=done);
   try {
-    const p=await b.newPage();
+    const p=await site.open(b);
     p.setDefaultTimeout(4500);
     await p.addInitScript(sub=>{
       localStorage.setItem('ach-session-push','1');
@@ -39,7 +39,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await p.waitForFunction(()=>HubSessionPush.enabled());
     assert.equal(site.push.enabled,true);
     assert.deepEqual(calls,['read','read','subscribe']);
-    assert.deepEqual(site.messages,[]);
+    assert.deepEqual(site.tests,[]);
     console.log('PASS reconnect verifies an existing device once without prompting');
   } finally {release();await b.close();await site.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

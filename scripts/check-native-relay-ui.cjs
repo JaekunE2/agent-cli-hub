@@ -21,7 +21,7 @@ async function run(){
   fs.mkdirSync(cwd+'/.agent-cli-hub');
   fs.writeFileSync(cwd+'/.agent-cli-hub/chbook-relay.json',JSON.stringify({enabled:true,relayUrl,secret,hubId}));
   fs.writeFileSync(cwd+'/.token',key);
-  const {revision}=require('./native-check-assets.cjs')().ui(cwd);
+  require('./native-check-assets.cjs')().ui(cwd);
   const connected=once(wss,'connection').then(async([ws])=>[ws,(await once(ws,'message'))[0]]);
   const apps=process.argv.includes('--webapps-only')&&require('./native-plugins-relay-apps.cjs');
   if(apps)apps.setup(cwd);
@@ -77,7 +77,7 @@ async function run(){
     if(process.argv.includes('--smart-only'))return await require('./native-smart-health.cjs')({host,cwd,get,key,relayUrl,hubId});
     if(kit)return await require('./native-converter.cjs')({host,get,key,cwd});
     if(process.argv.includes('--surfaces-only'))return await require('./native-surface-parity.cjs')({host,get,key,cwd});
-    await require('./native-relay-page.cjs')(get,revision,key);
+    await require('./native-relay-page.cjs')(get,key);
   }finally{await host.stop(true)}
 }
 run().catch(e=>{console.error(String(e.stack||e).replaceAll(key,"[fixture]").replaceAll(secret,"[fixture]").slice(0,1200));process.exitCode=1}).finally(()=>{

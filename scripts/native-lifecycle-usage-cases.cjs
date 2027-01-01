@@ -13,8 +13,12 @@ module.exports=async({h,dir,key,id,cid,aid,goal,codex,line})=>{
   a.match(v.sessionGoal.objective,/목표/);
   a.deepEqual([v.tokenCost.input,v.tokenCost.output,v.tokenCost.cacheRead,v.tokenCost.total],[80,110,20,210]);
   a.equal(v.tokenCost.cacheHitPct,20);
-  for(const [agent,row] of [['codex',v],['claude',c],['agy',g]]){
-    a.deepEqual(row.tokenCost,require('../hub/session-cost').summarizeSessionTokens(agent,row.tokenCost));
+  for(const [row,input,output,cacheRead,cacheWrite,pct,estUsd] of [
+    [v,80,110,20,0,20,0.001],[c,50,12,3,2,6,0],[g,100,2,3,4,3,0]]){
+    const total=input+output+cacheRead+cacheWrite;
+    a.deepEqual(row.tokenCost,{input,output,cacheRead,cacheWrite,total,cacheHitPct:pct,short:String(total),estUsd,
+      label:total+' 토큰 · 캐시 '+pct+'%',
+      detail:'총 '+total+' tokens · 입력 '+input+' · 출력 '+output+' · 캐시 읽기 '+cacheRead+' ('+pct+'%) · 쓰기 '+cacheWrite});
   }
   a.equal((await transcript(id,'&ifTag='+v.etag)).unchanged,true);
   a.equal(c.tokenCost.total,67);a.equal(g.tokenCost.total,109);

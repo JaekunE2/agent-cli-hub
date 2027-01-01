@@ -4,6 +4,7 @@ use runtime::Job;
 mod history;
 mod jobs;
 pub(crate) use jobs::add_direct_status;
+pub(crate) use history::attach_direct;
 mod request;
 mod resolve;
 mod socket;

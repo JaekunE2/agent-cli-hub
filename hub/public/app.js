@@ -101,6 +101,7 @@ function select(sel, tab, persistTab = false) {
   stopViewMotion();
   const depart = !sessionChange && !slide && pageChanged && sessionView && viewMotionEnabled()
     ? window.hubStyleFx?.depart?.($('#view .chat-scroll')) : null;
+  if (!switching) window.cancelHubVoiceAutoReturn?.();
   stopView();
   const entry = select.chatSwitch = switchAt ? { gen: viewGen, at: switchAt, id: sel.id, peak: 0 } : null;
   // Include the first toolbar frame even if the transcript arrives much later.
@@ -1029,18 +1030,18 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     pushGrp('최근 대화', recHits);
 
     const actions = [
-      { icon: ICO.home, title: '홈', sub: '대시보드 개요 (Ctrl+Shift+1)', keys: 'home 홈 대시보드 overview', run: () => select({ kind: 'home' }) },
+      { icon: ICO.home, title: '홈', sub: '대시보드 개요' + hubShortcuts.hint('navHome'), keys: 'home 홈 대시보드 overview', run: () => select({ kind: 'home' }) },
       { icon: ICO.plus, title: '새 터미널 열기', sub: 'Claude · Codex · Antigravity · 셸', keys: 'new terminal 새 터미널', run: () => openNewTermDrawer() },
       { icon: ICO.term || ICO.grid, title: '터미널 전체 목록', sub: '열린 터미널 · 최근 대화 · 즐겨찾기', keys: 'terms terminals 터미널 목록', run: () => select({ kind: 'terms' }) },
       { icon: ICO.folder, title: '새 프로젝트 만들기', sub: '목표 · 작업 흐름 설계', keys: 'new project 새 프로젝트', run: () => (typeof projectForm === 'function' ? projectForm() : select({ kind: 'projects' })) },
       { icon: ICO.clock || ICO.calendar, title: '스케줄', sub: '정기 자동 실행 관리', keys: 'schedule schedules 스케줄 자동 실행 cron', run: () => select({ kind: 'schedules' }) },
-      { icon: ICO.grid, title: '앱', sub: '설치된 웹·리포트 앱 (Ctrl+Shift+4)', keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
+      { icon: ICO.grid, title: '앱', sub: '설치된 웹·리포트 앱' + hubShortcuts.hint('navApps'), keys: 'apps 앱 앱스', run: () => select({ kind: 'apps' }) },
       { icon: ICO.sun || ICO.grid, title: 'ChatGPT Dots 열기', sub: 'Dot 대화 · 자동화 · MCP 관제', keys: 'dot dots 닷 chatgpt', run: () => select({ kind: 'apps', id: 'chatgpt-dots' }) },
       { icon: ICO.send || ICO.grid, title: 'Dot에 빠른 작업 지시', sub: '현재 화면에서 바로 Dot에게 메시지 전송', keys: 'dot send 닷 지시 전달', run: async () => {
         const msg = await promptHubInput({ title: 'Dot에 빠른 작업 지시', placeholder: 'ChatGPT Dot에 보낼 작업 지시를 입력하세요…', action: '전송' });
         if (msg) runSlashDot(msg, {});
       } },
-      { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일 (Ctrl+Shift+2)', keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
+      { icon: ICO.calendar, title: '캘린더', sub: '일정 · 할 일' + hubShortcuts.hint('navCalendar'), keys: 'calendar 캘린더 일정', run: () => select({ kind: 'calendar' }) },
       { icon: ICO.settings, title: '기본 설정', sub: '화면 · 터미널 · 검색 · 관제 세션', keys: 'appearance font 글꼴 폰트 화면 설정 기본 설정 settings', run: () => select({ kind: 'appearance' }) },
       { icon: ICO.file || ICO.settings, title:'공용 LLM 위키', sub:'Hub 공용 문서 · Obsidian 연결 · AI 정리', keys:'공용 위키 지식 옵시디언 llm obsidian wiki', run:()=>openSharedLibrary() },
       { icon: ICO.file || ICO.settings, title: '프로젝트 규칙 · 메모리 편집', sub: 'AGENTS.md · CLAUDE.md · GEMINI.md · .cursorrules', keys: 'rules memory agents claude gemini cursor 규칙 메모리 편집', run: () => window.openWorkspaceRulesDialog?.() },
@@ -1060,14 +1061,14 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       { icon: ICO.gpu, title: 'GPU 대기열', sub: '설정', keys: 'gpu vram 대기열 설정 settings', run: () => select({ kind: 'gpu' }) },
       { icon: ICO.layers, title: '공통 자원', sub: '설정 · 스킬/MCP/하네스', keys: 'vault shared resources skills mcp harness 공통 자원 통합 볼트 스킬 하네스 설정 settings', run: () => select({ kind: 'vault' }) },
       { icon: ICO.settings, title: '관제 세션', sub: '기본 설정 · CLI/주기', keys: 'operator 관제 세션 cli claude codex agy 설정 settings', run: () => select({ kind: 'operator' }) },
-      { icon: ICO.clock || ICO.sun, title: '다음 확인 필요 세션으로 이동', sub: '응답 대기 · 승인 필요 세션 순회 (Alt+A)', keys: 'attention next 확인 필요 응답 대기 순회', run: () => cycleAttentionSession(1) },
-      { icon: ICO.clock || ICO.sun, title: '통합 이벤트 인박스', sub: '승인 대기 · 실패 · 한도 경고 (Ctrl+Shift+I)', keys: 'inbox events 알림 인박스 이벤트 확인 필요', run: () => window.HUB_OPS?.openEventInbox() },
+      { icon: ICO.clock || ICO.sun, title: '다음 확인 필요 세션으로 이동', sub: '응답 대기 · 승인 필요 세션 순회' + hubShortcuts.hint('attention'), keys: 'attention next 확인 필요 응답 대기 순회', run: () => cycleAttentionSession(1) },
+      { icon: ICO.clock || ICO.sun, title: '통합 이벤트 인박스', sub: '승인 대기 · 실패 · 한도 경고' + hubShortcuts.hint('eventInbox'), keys: 'inbox events 알림 인박스 이벤트 확인 필요', run: () => window.HUB_OPS?.openEventInbox() },
       { icon: ICO.clock || ICO.sun, title: '외부 알림 (Webhook) 설정', sub: 'Telegram · Dooray · Slack · Discord · 일반 웹훅', keys: 'webhook telegram dooray slack discord 알림 웹훅', run: () => window.HUB_OPS?.openWebhookSettings() },
       { icon: ICO.folder, title: '코드 워크스페이스 (파일 트리 · 편집)', sub: '작업 폴더 파일 탐색 · 줄 번호 편집 (Ctrl+S)', keys: 'code editor files tree 코드 편집기 파일 트리', run: () => window.HUB_CODE?.open({ mode: 'files' }) },
-      { icon: ICO.search, title: '파일 빠른 열기', sub: '프로젝트 파일명 검색 · 최근 수정 파일 (Ctrl+P)', keys: 'files quick open 파일 검색', run: openHubFileSearch },
+      { icon: ICO.search, title: '파일 빠른 열기', sub: '프로젝트 파일명 검색 · 최근 수정 파일' + hubShortcuts.hint('fileSearch'), keys: 'files quick open 파일 검색', run: openHubFileSearch },
       { icon: ICO.folder, title: '보관된 대화', sub: '보관함 열기 · 복원', keys: 'archive 보관함 아카이브', run: () => openArchivedSessions() },
-      { icon: ICO.search, title: '워크스페이스 코드 검색', sub: '프로젝트 전체 파일 텍스트 · 정규식 검색 (Ctrl+Shift+F)', keys: 'code search grep find 코드 검색 찾기', run: () => window.HUB_CODE?.open({ mode: 'search' }) },
-      { icon: ICO.monitor, title: '단축키 & 레이아웃 프리셋', sub: '코딩 · 리뷰 · 터미널 집중 프리셋 (?)', keys: 'shortcuts presets layout 단축키 프리셋 레이아웃', run: () => window.HUB_OPS?.openShortcutsModal() },
+      { icon: ICO.search, title: '워크스페이스 코드 검색', sub: '프로젝트 전체 파일 텍스트 · 정규식 검색' + hubShortcuts.hint('codeSearch'), keys: 'code search grep find 코드 검색 찾기', run: () => window.HUB_CODE?.open({ mode: 'search' }) },
+      { icon: ICO.monitor, title: '단축키 & 레이아웃 프리셋', sub: '코딩 · 리뷰 · 터미널 집중 프리셋' + hubShortcuts.hint('shortcutsModal'), keys: 'shortcuts presets layout 단축키 프리셋 레이아웃', run: () => window.HUB_OPS?.openShortcutsModal() },
       { icon: ICO.sun, title: '테마 전환', sub: '다음 색상 테마로 변경', keys: 'theme 테마', run: () => cycleTheme() },
       ...(q ? HUB_THEME_ORDER.map(id => ({
         icon:HUB_THEMES[id].icon(), title:HUB_THEMES[id].label+' 테마', sub:'색상 테마 적용',
@@ -1143,8 +1144,7 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
     if (e?.isComposing) return;
     clearTimeout(timer);
     fileRequest?.abort();
-    idx = 0;
-    fileHits = [];
+    idx = 0; fileHits = [];
     if (/^\s*files?:/i.test(inp.value)) { fileMode = true; inp.value = inp.value.replace(/^\s*files?:\s*/i,''); }
     fileMode ||= fileOnly;
     chip.hidden = !fileMode || fileOnly;
@@ -1161,8 +1161,9 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
       try {
         const result = await api(`/api/code/find?${new URLSearchParams({ cwd, q })}`, { requireOk: true, signal: request.signal });
         if (request.signal.aborted) return;
-        fileHits = result.files;
-        fileEngine = result.engine;
+        if (!Array.isArray(result?.files) || !result.files.every(f => typeof f === 'string' && f.trim()))
+          throw new Error('파일 목록을 읽지 못했습니다. 다시 검색하세요.');
+        ({ files: fileHits, engine: fileEngine } = result);
         fileError = '';
       } catch (e) {
         if (request.signal.aborted) return;
@@ -1176,19 +1177,6 @@ function openCommandPalette(initialQuery = '', { fileCwd, openFile, fileOnly = f
   inp.oninput();
   inp.focus();
 }
-
-document.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey)) return;
-  const k = e.key.toLowerCase();
-  if ((k === 'k' || k === 'p') && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg')) {
-    e.preventDefault();
-    if (k === 'p') openHubFileSearch();
-    else openCommandPalette();
-  } else if (k === 'b' && !$('dialog[open], .drw-backdrop, .dlg, .modal-bg') && !e.target?.closest?.('input, textarea, [contenteditable]')) {
-    e.preventDefault();
-    setSideCollapsed(!document.body.classList.contains('side-collapsed'));
-  }
-});
 
 function cycleAttentionSession(dir = 1) {
   if (typeof attentionItems !== 'function' || typeof openAttentionItem !== 'function') return false;
@@ -1224,7 +1212,7 @@ function toggleTuiGuiFace() {
     const toChat = term.classList.contains('on') && !chat.classList.contains('on');
     if (matchMedia('(max-width:760px)').matches && $('#view .dock-ws')) (toChat ? chat : term).click();
     else select(state.sel, toChat ? 'chat' : 'screen', true);
-    toast(toChat ? '채팅으로 전환 (Alt+J)' : '터미널로 전환 (Alt+J)', 1800);
+    toast((toChat ? '채팅으로 전환' : '터미널로 전환') + hubShortcuts.hint('toggleFace'), 1800);
     return true;
   }
   if (kind === 'recent' || kind === 'session') {
@@ -1232,7 +1220,7 @@ function toggleTuiGuiFace() {
     if (live) {
       window.ACH_DOCK?.saveDockOpen('term', ['term']);
       select({ kind: 'term', id: live.id }, 'dock', true);
-      toast('연결된 TUI 터미널로 전환 (Alt+J)', 1800);
+      toast('연결된 TUI 터미널로 전환' + hubShortcuts.hint('toggleFace'), 1800);
       return true;
     }
     toast('연결된 실행 터미널이 없습니다. 입력창에서 메시지를 보내거나 이어하기로 터미널을 여세요.', 2600);
@@ -1241,31 +1229,12 @@ function toggleTuiGuiFace() {
   return false;
 }
 
+const hubShortcuts = window.HUB_SHORTCUTS;
+hubShortcuts.bind();
 document.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.isComposing || e.repeat || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
-      e.key.toLowerCase() !== 'j' || $('dialog[open], .drw-backdrop, .dlg')) return;
-  if (toggleTuiGuiFace()) e.preventDefault();
-});
-
-document.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.isComposing || e.repeat || e.metaKey ||
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.metaKey || e.shiftKey ||
       $('dialog[open], .drw-backdrop, .dlg, .modal-bg')) return;
-  const altOnly = e.altKey && !e.ctrlKey;
-  const ctrlOnly = e.ctrlKey && !e.altKey;
-  if (altOnly && e.code === 'KeyA') {
-    if (!cycleAttentionSession(e.shiftKey ? -1 : 1)) return;
-  } else if (altOnly && !e.shiftKey && e.code === 'KeyO') {
-    if (!['term', 'recent', 'console'].includes(state.sel.kind)) return;
-    if (!window.ACH_PREVIEW?.hasActive()) select(state.sel, state.sel.kind === 'recent' ? 'chat' : 'split');
-    if (!window.ACH_PREVIEW?.hasActive()) return;
-    window.ACH_PREVIEW.togglePanel('refs');
-  } else if (ctrlOnly && e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
-    const navMap = { Digit1: 'home', Digit2: 'calendar', Digit3: 'system', Digit4: 'apps' };
-    const key = navMap[e.code];
-    const btn = key && document.querySelector(`#side .snav-item[data-key="${key}"]`);
-    if (btn) btn.click();
-    else if (key) select({ kind: key });
-  } else if ((altOnly || ctrlOnly) && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) {
+  if (e.altKey !== e.ctrlKey && /^Digit[1-9]$/.test(e.code)) {
     const idx = Number(e.code.slice(5)) - 1;
     const favRows = [...document.querySelectorAll('#side [data-side-favs] .srow[data-key]')];
     if (favRows[idx]) {
@@ -1542,16 +1511,15 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         </select>
         <div id="nRemoteBox" hidden style="display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2, var(--bg-2, transparent));font-size:12px">
           <div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-            <span id="nRemoteStatus" style="color:var(--muted)">호스트 상태를 확인하세요.</span>
+            <span id="nRemoteStatus" role="status" style="color:var(--muted)">호스트 상태를 확인하세요.</span>
             <span class="row" style="gap:4px">
               <button type="button" class="btn-sm" id="nRemoteProbe">상태 확인</button>
               <button type="button" class="btn-sm primary" id="nRemoteInstall" hidden>원격 설치</button>
             </span>
           </div>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:var(--muted)">원격 작업 폴더
-            <input id="nRemoteCwd" list="nRemoteCwdList" style="width:100%;font-weight:400;color:var(--text)" placeholder="폴더명(루트 하위에 자동 생성) 또는 /절대경로">
-            <datalist id="nRemoteCwdList"></datalist>
-          </label>
+          <label for="nRemoteCwd">원격 작업 폴더</label>
+          ${remoteFolderInput('<input id="nRemoteCwd" list="nRemoteCwdList" style="flex:1;min-width:112px" placeholder="폴더명 또는 /절대경로">')}
+          <datalist id="nRemoteCwdList"></datalist>
           <div id="nRemotePolicy" style="font-size:11px;color:var(--muted)">Claude Code · Codex 전용 · Hub 계정·스킬 격리 주입 (원격 계정 미사용)</div>
         </div>
       </div>
@@ -1598,16 +1566,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   const remoteProbeBtn = $('#nRemoteProbe', d);
   const remoteInstallBtn = $('#nRemoteInstall', d);
   const remoteCwdIn = $('#nRemoteCwd', d);
-  const remoteCwdList = $('#nRemoteCwdList', d);
-  const syncRemotePathOptions = (hid) => {
-    const host = remoteHosts.find((h) => h.id === hid);
-    const paths = [...new Set([host?.remoteDir, ...(Array.isArray(host?.remotePaths) ? host.remotePaths : [])].filter(Boolean))];
-    if (remoteCwdList) remoteCwdList.innerHTML = paths.map((p) => `<option value="${esc(p)}">`).join('');
-    if (remoteCwdIn && host) remoteCwdIn.value = remotePaths.get(hid) ?? host.remoteDir ?? paths[0] ?? '';
-  };
   const remoteHosts = [];
   const remoteProbes = new Map();
   const remoteHostId = () => remoteHostSel?.value || '';
+  const chosenHost = () => remoteHosts.find(h=>h.id===remoteHostId());
+  const syncFolders = bindRemoteFolders(d,remoteCwdIn,chosenHost);
   let nativeRemoteApi = false;
   const nativeRemote = () => nativeRemoteApi && !!remoteHostId();
   d.querySelectorAll('input[name=k]').forEach((r) => {
@@ -1719,9 +1682,10 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       }
     });
     if (isRemote && !isRemoteCli(kindOf())) {
-      const fallback = [...d.querySelectorAll('input[name=k]')].find((r) => isRemoteCli(r.value) && !r.disabled);
+      const allowed = [...d.querySelectorAll('input[name=k]:enabled')].filter(r=>isRemoteCli(r.value));
+      const fallback = allowed.find(r=>r.value===preferredKind) || allowed[0];
       if (fallback) fallback.checked = true;
-    }
+    } else if (!isRemote && $('input[name=k]:checked',d).disabled) preferred.checked = true;
   };
   const renderRemoteStatus = () => {
     const hid = remoteHostId();
@@ -1735,6 +1699,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const k = kindOf();
     const p = remoteProbes.get(hid);
     if (!p) {
+      remoteProbeBtn.disabled=false;
       remoteStatus.style.color = 'var(--muted)';
       remoteStatus.textContent = '호스트 상태를 확인하세요.';
       if (remoteInstallBtn) remoteInstallBtn.hidden = true;
@@ -1812,7 +1777,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     $('#nRes', d).hidden = !isRes;
     $('#nRes', d).style.display = isRes ? 'flex' : 'none';
     const remoteRow = $('#nRemoteRow', d);
-    if (remoteRow) remoteRow.style.display = isRes || isGemini || isLocal ? 'none' : 'flex';
+    if (remoteRow) remoteRow.style.display = isRes || windowParent ? 'none' : 'flex';
     $('.new-term-options', d).hidden = !isAgent || structured;
     const skipRow = $('#nSkip', d)?.closest('label');
     if (skipRow) skipRow.hidden = !isAgent || structured || nativeRemote();
@@ -1850,13 +1815,11 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
   $('#nAdmin', d)?.addEventListener('change', syncKindUI);
   $('#nStructured', d)?.addEventListener('change', syncKindUI);
   remoteHostSel?.addEventListener('change', () => {
+    const hid=remoteHostId(), host=chosenHost();
+    remoteCwdIn.value=remotePaths.get(hid) ?? (host?.remoteDir || host?.remotePaths?.[0] || '');
+    syncFolders();
     syncKindUI();
-    const hid = remoteHostId();
-    if (hid) {
-      syncRemotePathOptions(hid);
-      explain();
-      if (!remoteProbes.has(hid)) runRemoteProbe(false);
-    }
+    if (hid && !remoteProbes.has(hid)) runRemoteProbe(false);
   });
   remoteProbeBtn?.addEventListener('click', () => runRemoteProbe(true));
   remoteInstallBtn?.addEventListener('click', async () => {
@@ -1883,7 +1846,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const r=await api('/api/remote-cli/hosts',{requireOk:true});
     if (!d.isConnected || seq!==hostVersion || !Array.isArray(r?.hosts)) return;
     nativeRemoteApi = r.nativeRemote === true;
-    if (nativeRemoteApi) $('#nRemotePolicy',d).textContent = 'Claude Code · Codex 전용 · 원격 서버 로그인 사용 · 로컬 설정 미전송';
+    if (nativeRemoteApi) $('#nRemotePolicy',d).textContent = 'Claude Code · Codex 전용 · SSH 셸 필요 (SFTP 전용 불가) · 원격 서버 로그인 사용 · 로컬 설정 미전송';
     const selected = remoteHostId();
     remoteHosts.splice(0,remoteHosts.length,...r.hosts);
     remoteHostSel.length=1;
@@ -1997,7 +1960,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
         if (!d.isConnected) return;
         d.close();
         return select({ kind:'structured',id:chat.id });
-      } catch(error) { toast(error.message,5000,'danger'); }
+      } catch(error) { return toast(error.message,5000,'danger'); }
       finally { launching = false; explain(); }
     }
     if ($('#nStructured', d)?.checked && agentKind(kind) && !remoteHostId()) {
@@ -2025,6 +1988,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
       const body = windowParent && !p.admin ? { ...p, ...(windowParent.termId && {parentTermId:windowParent.termId}), windowParent } : p;
       t = await api('/api/term/new', { method: 'POST', body, requireOk: true });
       if (t.error) throw new Error(t.error);
+      if (t.id && t.remoteRun === true && t.ok !== false && !t.external && p.remoteCwd) recentRemoteFolders(p.remoteHost,p.remoteCwd);
     }
     catch (error) { launching = okBtn.disabled = false; return toast(error.message, 6000, 'danger'); }
     d.close();
@@ -2041,12 +2005,18 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
 
 // ---------- Sidebar & Global controls ----------
 function setSideCollapsed(on) {
+  if (hubNarrow.matches) return setSidebarOpen(!on);
+  const active = document.activeElement;
   document.body.classList.toggle('side-collapsed', !!on);
+  $('#sidebar').inert = on;
   if (!on) resumeVisibleFeeds();
+  if (on && $('#sidebar').contains(active)) $('#btnSideReopen').focus();
+  else if (!on && active?.id === 'btnSideReopen') $('#btnSideCollapse').focus();
   try { localStorage.setItem('ach-side-collapsed', on ? '1' : ''); } catch {}
   setTimeout(() => window.dispatchEvent(new Event('resize')), 200);
 }
 try { if (localStorage.getItem('ach-side-collapsed') === '1') document.body.classList.add('side-collapsed'); } catch {}
+$('#sidebar').inert = !hubSidebarVisible();
 
 async function toggleLang() {
   const next = (window.__ACH_LANG || (await api('/api/lang').catch(() => ({}))).lang) === 'en' ? 'ko' : 'en';
@@ -2059,7 +2029,7 @@ async function openPhoneDrawer() {
   const d = openDrawer({ title: '다른 기기에서 열기', bodyHTML: '<div class="remote-share" data-remote-share aria-busy="true">확인 중…</div>', width: 380, focus: true });
   d.classList.add('drw-compact', 'remote-share-drawer');
   const body = $('[data-remote-share]', d);
-  const r = await api('/api/remote').catch((e) => ({ error: e.message }));
+  const r = await api('/api/remote',{cache:'no-store'}).catch((e) => ({ error: e.message }));
   if (!d.isConnected) return;
   body.removeAttribute('aria-busy');
   if (window.HUB_PHONE_UI?.renderSimpleDrawer) {
@@ -2068,15 +2038,6 @@ async function openPhoneDrawer() {
       mountRelay: (el) => {
         el.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="ums" style="margin:0">CHBook 고정 URL 릴레이</span><button type="button" class="btn-sm primary" data-open-chbook-relay>열기</button></div>';
         el.querySelector('[data-open-chbook-relay]').onclick = () => { d.close(); window.openCHBookRelayDrawer?.(); };
-      },
-      resolveTarget: (entry) => {
-        if (r.nativeRemote) {
-          const target = r.targets?.[entry.index];
-          if (typeof target !== 'string' || !target.startsWith(entry.origin + '/?t=')) return null;
-          const q = new URL(target);
-          return q.origin === entry.origin && q.pathname === '/' && /^[a-f0-9]{64}$/.test(q.searchParams.get('t')) ? q.href : null;
-        }
-        const u = new URL(entry.url); u.searchParams.set('t', TOKEN); return u.href;
       },
     });
   }
@@ -2448,12 +2409,12 @@ function mountRemoteAccess(box){
 }
 
 function mountProjectMemory(view) {
-  const size = $('[data-memory-size]',view), path = $('[data-memory-path]',view);
-  const refresh = $('[data-memory-refresh]',view);
+  const size = $('[data-memory-size]',view), path = $('[data-memory-path]',view), refresh = $('[data-memory-refresh]',view);
   refresh.onclick = async () => {
     refresh.disabled = true;
     try {
       const data = await api('/api/project-memory',{requireOk:true});
+      if (![data?.bytes, data?.notes].every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error('저장소 정보 누락');
       size.textContent = formatRefBytes(data.bytes)+' · '+data.notes+'개';
       path.textContent = data.root?data.root+' · '+data.bytes.toLocaleString()+' bytes':'기본 저장소 연결 해제됨';
     } catch {
@@ -2631,6 +2592,7 @@ function viewAppearance({ focusSection = '' } = {}) {
           <small data-https></small>
           <div role="status"></div>
           <div id="quickTunnel" class="quick-tunnel" hidden></div>
+          <button type="button" id="gdSettings" class="btn-sm" data-addon-gate="gdrive-settings" hidden>Google Drive 연결 관리</button>
           <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)">
             <span class="ums" style="margin:0">CHBook 고정 URL 릴레이 (QR 페어링)</span>
             <button type="button" class="btn-sm" data-open-remote-relay>고정 URL 릴레이 열기</button>
@@ -2781,12 +2743,7 @@ function viewAppearance({ focusSection = '' } = {}) {
   const vfx = $('#hubVfx', view);
   if (vfx) {
     vfx.value = window.hubVfx?.level() || 'vivid';
-    vfx.onchange = () => {
-      const pad = $('.fx-pad', view);
-      const r = pad.getBoundingClientRect();
-      const visible = r.height && r.top >= 0 && r.bottom <= innerHeight;
-      applyVfx(vfx.value, { user: true, el: visible ? pad : vfx });
-    };
+    vfx.onchange = () => applyVfx(vfx.value, { user: true, el: vfx });
   }
   const motion = $('#motionMode', view);
   motion.value = document.documentElement.dataset.motion;
@@ -2814,16 +2771,17 @@ function viewAppearance({ focusSection = '' } = {}) {
     alertCue.after(combo);
     alertCue.onchange = () => applyAlertCue(alertCue.value, { user: true, el: alertCue });
   }
+  window.HUB_ADDONS?.mountSettings?.(view);
   const topAppSel = $('#hubTopRightApp', view);
   if (topAppSel) {
-    topAppSel.value = window.__hubGetTopRightApp();
+    topAppSel.value = visibleTopApp(window.__hubGetTopRightApp());
     api('/api/apps').then((res) => {
       if (!topAppSel.isConnected) return;
       const curTop = window.__hubGetTopRightApp();
       const list = Array.isArray(res?.apps) ? res.apps : [];
       const seen = new Set(['chbook', 'none']);
       for (const a of list) {
-        if (!a?.id || seen.has(a.id)) continue;
+        if (!a?.id || a.enabled===false || a.installed===false || seen.has(a.id)) continue;
         seen.add(a.id);
         const opt = document.createElement('option');
         opt.value = a.id;
@@ -2836,7 +2794,7 @@ function viewAppearance({ focusSection = '' } = {}) {
         opt.textContent = curTop;
         topAppSel.appendChild(opt);
       }
-      topAppSel.value = curTop;
+      topAppSel.value = visibleTopApp(curTop);
     }).catch(() => {});
     topAppSel.onchange = () => applyTopRightApp(topAppSel.value, { user: true, el: topAppSel });
   }
@@ -2867,20 +2825,11 @@ function viewAppearance({ focusSection = '' } = {}) {
       toast(`유휴 세션 기준을 ${h}시간으로 변경했습니다.`);
     };
   }
-  const budgetSel = $('#dailyTokenBudget', view);
-  if (budgetSel) {
-    let savedBudget = '0';
-    try {
-      const raw = localStorage.getItem('ach-daily-token-budget');
-      if (raw !== null && ['0', '1000000', '5000000', '10000000', '30000000'].includes(raw)) savedBudget = raw;
-    } catch {}
-    budgetSel.value = savedBudget;
-    budgetSel.onchange = () => {
-      try { localStorage.setItem('ach-daily-token-budget', budgetSel.value); } catch {}
-      pushUiPrefs({ dailyTokenBudget: Number(budgetSel.value) });
-      toast(budgetSel.value === '0' ? '일일 토큰 예산 알림을 껐습니다.' : `일일 토큰 예산 기준을 ${Number(budgetSel.value).toLocaleString()} 토큰으로 저장했습니다.`);
-    };
-  }
+  const budgetSel = budgetSelector();
+  if (budgetSel) budgetSel.onchange = () => {
+    savingBudget = budgetSel.disabled = true;
+    pushUiPrefs({ dailyTokenBudget: Number(budgetSel.value) });
+  };
   const localSlot = $('[data-local-server-settings]', view);
   if (typeof mountLocalServerSettings === 'function') void mountLocalServerSettings(localSlot);
   if(focusSection==='chbook')$('#settingsCHBookGroup',view)?.scrollIntoView({block:'start'});
@@ -3147,8 +3096,8 @@ function viewAppearance({ focusSection = '' } = {}) {
       if (nameIn.value === nameIn.defaultValue) nameIn.value = savedName;
       nameIn.defaultValue = savedName;
       nameIn.oninput();
-      if (d.launchUrl) { openLink.href = d.launchUrl; openLink.hidden = false; }
-      else openLink.hidden = true;
+      if (d.launchUrl && d.displayName?.trim() && d.enabled!==false) { openLink.href = d.launchUrl; openLink.hidden = false; }
+      else { openLink.hidden = true; openLink.removeAttribute('href'); }
       if (d.synced) statusEl.textContent = 'CHBook 서버와 연결되었습니다.';
       else if (d.syncError) statusEl.textContent = `연결 확인 필요: ${d.syncError}`;
       else statusEl.textContent = !d.url ? '게시판 주소를 입력해 연결하세요.' : d.displayName ? '접속 확인 버튼으로 서버 연결 상태를 확인할 수 있습니다.' : '접속 명칭을 입력하고 저장하세요.';
@@ -3199,6 +3148,8 @@ function viewAppearance({ focusSection = '' } = {}) {
           requireOk: true,
           body:{...data,displayName:nameIn.value,verifyConnection:true},
         });
+        if (!r || r.ok===false || r.error) throw Error(r?.error || '저장 결과를 확인하지 못했습니다.');
+        window.HUB_ADDONS?.setChbook?.(r);
         paintChb(r);
         toast(r.url?'CHBook 연결 설정을 저장했습니다.':'CHBook 연결을 해제했습니다.');
       } catch (err) { statusEl.textContent = err.message; }
@@ -3788,6 +3739,15 @@ window.hubVfx = hubVfx;
 // Cross-Device (Web / Mobile / PWA) Shared UI Preferences Sync
 // Compare server revisions only with other server revisions. Devices have different clocks.
 let _uiPrefsSyncAt = 0, uiPrefsRead, uiPrefsWriting, pendingUiPrefs, deferredUiPrefs;
+let savingBudget = false;
+function budgetSelector() {
+  const field = $('#dailyTokenBudget');
+  if (!field) return;
+  field.disabled = savingBudget;
+  try { field.value = localStorage.getItem('ach-daily-token-budget') || '0'; } catch {}
+  if (!field.value) field.selectedIndex = 0;
+  return field;
+}
 // Older Hub processes can serve the new UI before their preference whitelist reloads.
 let sharedMatrix = false;
 let sharedNeural = false, pendingNeural = false;
@@ -3821,14 +3781,14 @@ try {
 function pushUiPrefs(patch) {
   if (!patch || typeof patch !== 'object') return;
   uiPrefsRead = null;
-  try { _prefsChan?.postMessage(patch); } catch {}
+  if (patch.dailyTokenBudget == null) try { _prefsChan?.postMessage(patch); } catch {}
   pendingUiPrefs = { ...pendingUiPrefs, ...patch };
   if (!uiPrefsWriting) flushUiPrefs();
 }
 
 // Keep a slow relay from committing older choices over newer ones.
 function flushUiPrefs() {
-  const body = pendingUiPrefs;
+  const body = pendingUiPrefs, budget = body.dailyTokenBudget;
   pendingUiPrefs = null;
   uiPrefsWriting = api('/api/ui-prefs', {
     method: 'POST', body, requireOk: true, signal: AbortSignal.timeout(12000),
@@ -3845,7 +3805,14 @@ function flushUiPrefs() {
       setMatrixPending(false);
       updateStyleHint();
     }
+    if (budget != null) {
+      if (prefs?.dailyTokenBudget !== budget) throw Error();
+      syncSessionPrefs({ dailyTokenBudget: budget });
+      try { _prefsChan?.postMessage({ dailyTokenBudget: budget }); } catch {}
+      toast(!budget ? '일일 토큰 예산 알림을 껐습니다.' : `일일 토큰 예산 기준을 ${budget.toLocaleString()} 토큰으로 저장했습니다.`);
+    }
   }).catch(() => toast('설정을 저장하지 못했습니다.', 4000, 'danger')).finally(() => {
+    if (budget != null) { savingBudget = false; budgetSelector(); }
     uiPrefsWriting = null;
     if (pendingUiPrefs) flushUiPrefs();
     else if (deferredUiPrefs) {
@@ -3924,6 +3891,7 @@ function applyRemoteUiPrefs(prefs, localTab = false, themes) {
     }
     if (ts) _uiPrefsSyncAt = ts;
   }
+  if (!localTab || Object.hasOwn(prefs,'shortcuts')) hubShortcuts.applyRemote(prefs.shortcuts || {});
   const sharedBefore = sharedMatrix, neuralBefore = sharedNeural;
   if (Array.isArray(themes)) sharedNeural = themes.includes('neural');
   if (Array.isArray(themes)) sharedMatrix = themes.includes('matrix') || prefs.theme === 'matrix';
@@ -4010,11 +3978,17 @@ function getTopRightApp() {
   return 'chbook';
 }
 
+function visibleTopApp(id) {
+  const option = $('#hubTopRightApp option[value="chbook"]');
+  if (option) option.hidden = !window.HUB_ADDONS?.isChbookConfigured?.();
+  return id === 'chbook' && option?.hidden ? 'none' : id;
+}
+
 function applyTopRightApp(appId, opts = {}) {
   const id = (typeof appId === 'string' && /^[a-z0-9._-]{1,64}$/i.test(appId)) ? appId : 'chbook';
   try { localStorage.setItem(TOP_RIGHT_APP_KEY, id); } catch {}
   const sel = $('#hubTopRightApp');
-  if (sel && sel.value !== id) sel.value = id;
+  if (sel) sel.value = visibleTopApp(id);
   window.__hubSyncTopRightApp?.(id);
   if (opts.user) pushUiPrefs({ topRightApp: id });
 }
@@ -4081,7 +4055,7 @@ function applyTopRightApp(appId, opts = {}) {
       btn.hidden = true;
       return;
     }
-    btn.hidden = false;
+    btn.hidden = currentId === 'chbook' && !window.HUB_ADDONS?.isChbookConfigured?.();
     const next = anchor.parentElement.querySelector('#pkFloat') || anchor;
     if (next.previousElementSibling !== btn) next.before(btn);
     const lbl = labelFor(currentId);
@@ -4113,7 +4087,7 @@ function applyTopRightApp(appId, opts = {}) {
   }
 
   async function openPopup() {
-    if (currentId === 'none') return;
+    if (btn.hidden || currentId === 'none') return;
     if (open || opening) { setOpen(false); return; }
     const request = opening = resolveUrl(currentId);
     btn.setAttribute('aria-busy', 'true');
@@ -4136,7 +4110,17 @@ function applyTopRightApp(appId, opts = {}) {
     setOpen(true);
   }
 
-  const syncGate = () => { btn.hidden = currentId === 'none' || (currentId === 'chbook' && window.HUB_ADDONS && !window.HUB_ADDONS.isChbookConfigured()); };
+  const syncGate = () => {
+    const sel = $('#hubTopRightApp');
+    if (sel) sel.value = visibleTopApp(currentId);
+    if (currentId !== 'chbook') return;
+    placeBtn();
+    if (btn.hidden || (frame.dataset.loadedUrl && frame.dataset.loadedUrl !== window.HUB_ADDONS.getState().chbook?.launchUrl)) {
+      setOpen(false);
+      delete frame.dataset.loadedUrl;
+      frame.removeAttribute('src');
+    }
+  };
   window.addEventListener('hub:addons-updated', syncGate); syncGate();
   btn.onclick = (e) => { e.stopPropagation(); void openPopup(); };
   closeBtn.onclick = () => setOpen(false);
@@ -5056,8 +5040,6 @@ window.playHubSplash = playHubSplash;
       spawnRipple(e.clientX, e.clientY);
     }
     if (t.id === 'btnTheme' || t.id === 'brandHome' || t.id === 'mBrandHome') pulseClass(t.querySelector('.ico, svg, img') || t, 'hub-icon-morph', 360);
-    else if (t.id === 'mBtnNew' || t.id === 'btnSideNew') pulseClass(t.querySelector('svg') || t, 'hub-plus-spin', 440);
-    else if (t.matches('.fav-btn, [data-fav]')) pulseClass(t.querySelector('svg') || t, 'hub-star-pop', 360);
     else if (!t.querySelector('[data-hub-icon=copy]') && t.matches('.copy-btn, [data-copy], button[title*="복사"], button[aria-label*="복사"]')) pulseClass(t.querySelector('svg, .ico') || t, 'hub-copy-pop', 360);
     else if (t.closest('.session-views .seg')) requestAnimationFrame(() => syncSegPill(t.closest('.session-views .seg')));
   }, { passive: true });
@@ -5094,6 +5076,7 @@ function setSidebarOpen(open) {
     document.body.classList.remove('drawer-entering');
   }
   document.body.classList.toggle('drawer', open);
+  $('#sidebar').inert = !hubSidebarVisible();
   button.setAttribute('aria-expanded', String(open));
   button.setAttribute('aria-label',open?'목록 닫기':'목록 열기');
   if (open) {
@@ -5194,6 +5177,7 @@ $('#btnSideMore').onclick = (e) => {
     { heading: '원격 · 기기' },
     { label: '원격 기기 관리', icon: ICO.gpu, onClick: () => { state.gpuTab = 'devices'; select({ kind: 'gpu' }); } },
     { heading: '보기 · 알림' },
+    { label: '미니 허브 · 메모', icon: ICO.edit, onClick: () => window.openMiniHub() },
     window.HUB_OPS?.openSessionPush && {
       label: '세션 푸시 알림', icon: ICO.phone, onClick: window.HUB_OPS.openSessionPush,
     },
@@ -5213,7 +5197,7 @@ $('#btnSideMore').onclick = (e) => {
     },
     { divider: true },
     { label: '언어 전환 (KO / EN)', icon: ICO.settings, onClick: () => toggleLang() },
-    { label: '단축키 · 레이아웃 프리셋 (?)', icon: ICO.clock || ICO.settings, onClick: () => window.HUB_OPS?.openShortcutsModal?.() },
+    { label: '단축키 · 레이아웃 프리셋' + hubShortcuts.hint('shortcutsModal'), icon: ICO.clock || ICO.settings, onClick: () => window.HUB_OPS?.openShortcutsModal?.() },
   ]);
 };
 
@@ -5532,15 +5516,16 @@ function initialSelection(previous) {
       clearTimeout(disconnectTimer);
       state.transcriptEvents = !!event?.transcript;
       void window.ChatProgress?.refresh();
+      void window.HUB_OPS?.syncDelegationApprovals?.();
       wakeVisibleView(true,true);
     },
     overview: () => refreshChangedFeed('overview'),
     gpu: () => refreshChangedFeed('gpu'),
     recent: () => refreshChangedFeed('recent'),
     transcript: event => {
-      if (!document.hidden && event.sessionId && event.sessionId === currentSessionId()) {
-        $('.chat-scroll')?._notifyOutput?.();
-      }
+      if (document.hidden || !event.sessionId || event.sessionId !== currentSessionId()) return;
+      $('.chat-scroll')?._notifyOutput?.();
+      if ($('.smart-switch[aria-checked=true]')) window.ChatProgress?.refresh(event);
     },
     'project-reply': event => {
       for (const host of document.querySelectorAll('[data-project-reply]')) host.onProjectReply?.(event);

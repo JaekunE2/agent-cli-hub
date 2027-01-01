@@ -2,10 +2,15 @@ use super::*;
 use tokio::{sync::Notify,time::{sleep,Duration}};
 static CHANGE:Notify=Notify::const_new();
 pub fn changed(){CHANGE.notify_one()}
+pub(super) fn enabled(s:&V)->bool{
+    s["state"]=="active"&&s["nativeTimer"]==true&&!view::needs_review(s)
+}
 fn earliest(data:&V)->Option<(i64,usize)>{
     data["schedules"].as_array()?.iter().enumerate().filter_map(|(i,s)|{
-        if s["state"]!="active"||s["nativeTimer"]!=true||!bound::live(&s["target"])&&s["nativeFolder"]!=true&&s["nativeAppKey"].is_null(){return None}
-        Some((ms(&s["nextRunAt"])?,i))
+        let timer=enabled(s)&&
+            (bound::live(&s["target"])||s["nativeFolder"]==true||s["nativeAppKey"].is_string());
+        let next=if timer{ms(&s["nextRunAt"])}else{None};
+        Some((next.into_iter().chain(hold_end(s)).min()?,i))
     }).min()
 }
 pub fn start(h:Hub){
@@ -41,3 +46,23 @@ async fn fire(h:&Hub)->Result<()>{
     Ok(())
 }
 mod due;
+
+#[cfg(test)]
+#[test]
+fn review_blocks_dispatch_but_preserves_hold_expiry(){
+    let valid=json!({"state":"active","nativeTimer":true,"nativeFolder":true,
+        "target":{"cli":"codex"},"nextRunAt":iso(9000).unwrap()});
+    let mut old=valid.clone();
+    old["nextRunAt"]=json!(iso(1000).unwrap());
+    old["target"]["fallbackAccountId"]=json!("former");
+    assert_eq!(earliest(&json!({"schedules":[old,valid]})),Some((9000,1)));
+    old["held"]=json!(true);
+    old["holdUntil"]=json!(iso(5000).unwrap());
+    assert_eq!(earliest(&json!({"schedules":[old,valid]})),Some((5000,0)));
+    old["trigger"]=json!({"kind":"event","event":"file"});
+    assert!(!enabled(&old));
+    old["target"]["fallbackAccountId"]=V::Null;
+    assert!(enabled(&old));
+    old["verification"]=json!({"path":"old.test.js"});
+    assert!(!enabled(&old));
+}

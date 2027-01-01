@@ -11,12 +11,11 @@ const {chromium} = require('playwright');
       p.setDefaultTimeout(6000);
       await p.goto(app.url+'/?open=appearance');
       await p.selectOption('#hubTheme','matrix');
-      const input = p.locator('.sk-compose-demo textarea');
-      await input.fill('한글 12% / git diff');
-      assert.equal(await input.inputValue(),'한글 12% / git diff');
+      await p.locator('#hubVfx').evaluate(el=>hubAscii.samples(el.closest('section')));
       assert(await p.locator('.ax-samples b').evaluateAll(items=>
-        items.length>0 && items.every(e=>/^[0-9\s]+$/.test(e.textContent))));
-      await p.goto(app.url+'/#home');
+        items.length===8 && items.every(e=>/^[0-9\s]+$/.test(e.textContent))));
+      await require('./motion-composer.cjs')(p);
+      await p.evaluate(()=>select({kind:'home'}));
       await p.waitForSelector('.ax-land');
       const checks = await p.evaluate(()=>{
         const $ = s=>document.querySelector(s);

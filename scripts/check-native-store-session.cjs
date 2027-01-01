@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),a=require('node:assert/str
 const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'app-session-'));
 const sid=require('node:crypto').randomUUID(),key=require('node:crypto').randomUUID();
 const wait=async fn=>{
-  for(let i=0;i<80;i++){if(await fn())return;await new Promise(r=>setTimeout(r,50))}
+  for(let i=0;i<320;i++){if(await fn())return;await new Promise(r=>setTimeout(r,50))}
   throw Error('Test CLI did not finish');
 };
 async function run(){
@@ -16,7 +16,11 @@ async function run(){
   ].map(row=>JSON.stringify(row)).join('\n')+'\n');
   fs.writeFileSync(dir+'/data/apps.json',JSON.stringify({apps:[{id:'pinned',cwd:dir,name:'Test',session:{pinnedSessionId:sid}}]}));
   // Only the temporary mock is discoverable on the test server's PATH.
-  fs.writeFileSync(dir+'/codex.cmd','@echo off\r\necho %1 %2>>calls.log\r\n"'+process.execPath+'" -e "setTimeout(()=>{},1200)"\r\n');
+  fs.writeFileSync(dir+'/mock.cjs',`
+    const t=setInterval(()=>{if(require('node:fs').existsSync(__dirname+'/finish'))clearInterval(t)},30);
+    setTimeout(()=>clearInterval(t),15000).unref();
+  `);
+  fs.writeFileSync(dir+'/codex.cmd','@echo off\r\necho %1 %2>>calls.log\r\n"'+process.execPath+'" "%~dp0mock.cjs"\r\n');
   const old=process.env.PATH;
   let h;
   try{
@@ -29,14 +33,16 @@ async function run(){
     const data=await r.json();a.equal(r.status,200,data.error);return data;
   };
   try{
-    const resume=async()=>{
-      const r=await h.api('term/new',{method:'POST',headers:{'x-token':key,'content-type':'application/json'},
-        body:JSON.stringify({kind:'codex',resume:sid,cwd:dir})});
-      const t=await r.json();a.equal(r.status,200,t.error);return t;
+    const send=async(url,body,status)=>{
+      const r=await h.api(url,{method:'POST',headers:{'x-token':key,'content-type':'application/json'},body:JSON.stringify(body)});
+      const t=await r.json();a.equal(r.status,status,url+' '+t.code);return t;
     };
-    const [first,direct]=await Promise.all([open(),resume()]);
+    const req={kind:'codex',resume:sid,cwd:dir};
+    const [first,direct]=await Promise.all([open(),send('term/new',req,200)]);
     a.equal(first.term.id,direct.id);
-    a.notEqual(first.existing,direct.existing);
+    a.deepEqual([first.existing,direct.existing].sort(),[false,true]);
+    a.equal((await send('term/new',{...req,kind:'claude'},409)).code,'TERMINAL_CHANGED');
+    await send('recent/hide',{id:sid},409);
     const again=await open();
     a.equal(again.existing,true);
     a.equal(first.term.id,again.term.id);
@@ -45,8 +51,9 @@ async function run(){
     await wait(()=>fs.existsSync(work+'/calls.log'));
     a.equal(fs.readFileSync(work+'/calls.log','utf8').trim(),'resume '+sid);
     a.ok(!fs.existsSync(dir+'/calls.log'));
-    console.log('PASS simultaneous pinned and direct resume, original folder and single terminal');
+    console.log('PASS pinned and direct resume, original folder, single PTY, wrong agent and active deletion blocked');
   }finally{
+    fs.writeFileSync(dir+'/finish','');
     await wait(async()=>!(await (await h.api('overview')).json()).terms.some(t=>t.exited===null));
     await h.stop(true);
   }

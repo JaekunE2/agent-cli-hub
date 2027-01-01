@@ -1,0 +1,48 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({page,q,pane,hit,child,calls,reload})=>{
+  await hit(pane('duet'));
+  const duet=s=>child('Claude Duet').locator('#duetPanel '+s);
+  const text=duet('textarea');
+  await duet('form button:enabled').waitFor();
+  await text.fill('합성 메모');
+  await text.press('Enter');
+  await duet('small:has-text("미접수")').waitFor();
+  a.equal(await text.inputValue(),'합성 메모');
+  a.ok(await duet('form button').isDisabled());
+  await hit(duet('header button'));
+  await duet('form button:enabled').waitFor();
+  await hit(duet('form button'));
+  await duet('[role=log]:has-text("합성 응답")').waitFor();
+  a.equal(await text.inputValue(),'');
+  a.equal(calls.filter(c=>c.value.op==='send').length,2);
+  await pane('duet').press('ArrowRight');
+  await child('Grok Bot').locator('#grokPanel form').waitFor();
+  await pane('grok').press('ArrowRight');
+  await child('네이버 버드').locator('#birdPanel form').waitFor();
+  await hit(q('#dotsFloat [data-df-full]'));
+  const full=page.frameLocator('#view iframe[data-hub-frame]'),el=s=>full.locator(s);
+  await el('#birdPanel form').waitFor();
+  a.equal(await el('nav [aria-selected=true]').getAttribute('id'),'birdTab');
+  await el('#birdTab').press('ArrowRight');
+  await el('#flowForm').waitFor();
+  a.ok(await el('#integratedTab').evaluate(t=>t.matches(':focus-visible')));
+  a.ok(await el('nav').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await el('#integratedTab').press('Home');
+  await el('#duetPanel form').waitFor();
+  await el('#duetTab').press('End');
+  await hit(el('details:has(>#assistantTabs)>summary'));
+  for(const name of ['duet','grok','bird']){
+    await hit(el('#'+name+'Toggle'));
+    a.ok(await el('#'+name+'Tab').isHidden());
+  }
+  await reload(full,1);
+  a.equal(await el('nav [aria-selected=true]').getAttribute('id'),'integratedTab');
+  await hit(q('#bar [data-relay-float]'));
+  await q('#dotsFloat [data-pane=integrated][aria-pressed=true]').waitFor();
+  for(const name of ['duet','grok','bird'])await pane(name).waitFor({state:'hidden'});
+  const frame=child('통합 AI 사용');
+  await reload(frame,1);
+  await pane('integrated').press('Escape');
+  await q('#dotsFloat .df-panel').waitFor({state:'hidden'});
+};

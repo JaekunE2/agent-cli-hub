@@ -27,9 +27,14 @@ module.exports=async(test,{seed,skipLive=false}={})=>{
     server=await start(cwd,key,host,undefined,true);
     assert.equal(server.id.ptyPid,host.ptyPid);
   };
-  const code="process.stdin.setRawMode(true);let text='';process.stdin.on('data',b=>{text+=b;if(text.includes('END-TEST'))process.exit(0);if(text.includes('\\x1b[201~')){require('node:fs').appendFileSync('input-count','1'.repeat(text.split('\\x1b[201~').length-1));console.log('received');if(text.includes('Task: Login]')&&text.includes('verify-card')&&text.includes('context-fixture')&&text.includes('reference-check'))console.log('context-ok');text=''}});console.log('ready');setTimeout(()=>process.exit(4),50000)";
+  // Repeated server restarts can outlive 50s. Only expire an abandoned test terminal.
+  const live=path.join(cwd,'.fixture-live');
+  let pulse;
+  const code="process.stdin.setRawMode(true);let text='';process.stdin.on('data',b=>{text+=b;if(text.includes('END-TEST'))process.exit(0);if(text.includes('\\x1b[201~')){require('node:fs').appendFileSync('input-count','1'.repeat(text.split('\\x1b[201~').length-1));console.log('received');if(text.includes('Task: Login]')&&text.includes('verify-card')&&text.includes('context-fixture')&&text.includes('reference-check'))console.log('context-ok');text=''}});console.log('ready');setInterval(()=>{if(Date.now()-require('node:fs').statSync('.fixture-live').mtimeMs>50000)process.exit(4)},5000)";
   try{
     if(skipLive)return await test({cwd,pty,until});
+    fs.writeFileSync(live,'',{flag:'wx'});
+    pulse=setInterval(()=>{const now=new Date();fs.utimesSync(live,now,now)},15000).unref();
     await pty('/spawn',{cmd:process.execPath,args:['-e',code],cwd,
       env:{Path:process.env.Path,SystemRoot:process.env.SystemRoot},
       meta:{agent:'codex',sessionId:'sample',status:'idle',cwd}});
@@ -43,6 +48,7 @@ module.exports=async(test,{seed,skipLive=false}={})=>{
     const preview=body=>server.api('preview',{method:'POST',headers:{'x-token':key,'content-type':'application/json'},body:JSON.stringify(body)});
     await test({post,get,stream,chat,preview,port:server.port,patch:(route,body)=>post(route,body,'PATCH'),pty,buf,restart,until,cwd});
   }finally{
+    clearInterval(pulse);
     const info=async()=> (await pty('/info')).terms.find(t=>t.id===id);
     if((await info())?.exited===null){
       await pty('/write',{data:'END-TEST'});

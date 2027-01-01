@@ -830,6 +830,12 @@ impl DriveService {
         folder_name: &str,
         title: &str,
     ) -> Result<V, DriveError> {
+        self.upload_checked(file_path, folder_name, title, None).await
+    }
+
+    async fn upload_checked(
+        &self, file_path: &str, folder_name: &str, title: &str, expected: Option<&str>,
+    ) -> Result<V, DriveError> {
         if !self.has_refresh_token() {
             return Err(DriveError::not_connected());
         }
@@ -849,13 +855,6 @@ impl DriveService {
             ));
         }
 
-        let root_id = self.ensure_root_folder().await?;
-        let clean_folder = clean_folder_name(folder_name);
-        let parent_id = if clean_folder.is_empty() {
-            root_id
-        } else {
-            self.ensure_folder(&clean_folder, Some(&root_id)).await?
-        };
         let ext = abs
             .extension()
             .and_then(|s| s.to_str())
@@ -875,6 +874,19 @@ impl DriveService {
             .map_err(|_| DriveError::failed("파일을 읽지 못했습니다."))?
             .map_err(|e| DriveError::failed(format!("파일을 읽지 못했습니다: {e}")))?;
 
+        if let Some(expected) = expected {
+            use sha2::{Digest, Sha256};
+            if crate::hex(&Sha256::digest(&buf)) != expected {
+                return Err(DriveError::invalid("백업이 변경되었습니다. 요약을 다시 확인하세요."));
+            }
+        }
+        let root_id = self.ensure_root_folder().await?;
+        let clean_folder = clean_folder_name(folder_name);
+        let parent_id = if clean_folder.is_empty() {
+            root_id
+        } else {
+            self.ensure_folder(&clean_folder, Some(&root_id)).await?
+        };
         let key = abs.to_string_lossy().into_owned();
         let mut sync_map = read_json(&self.sync_path)
             .and_then(|v| v.as_object().cloned())
@@ -1112,7 +1124,21 @@ async fn upload_handler(headers: HeaderMap, body: Bytes) -> Reply {
     let path = str_field(&map, "path");
     let folder_name = str_field(&map, "folderName");
     let title = str_field(&map, "title");
-    match SERVICE.upload_artifact(path, folder_name, title).await {
+    let result = if let Some(backup) = map.get("backup") {
+        let sha = backup["verifiedSha256"].as_str().unwrap_or_default();
+        if backup["confirmed"] != true || sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return err_reply(StatusCode::BAD_REQUEST, "백업 파일과 업로드 동의를 확인하세요.");
+        }
+        let b = backup.clone();
+        let file = match tokio::task::spawn_blocking(move || sessions::backup::drive_file(&b)).await {
+            Ok(Ok(file)) => file,
+            _ => return err_reply(StatusCode::BAD_REQUEST, "선택한 백업 파일을 확인하세요."),
+        };
+        SERVICE.upload_checked(&file.to_string_lossy(), "Hub Session Backups", "", Some(sha)).await
+    } else {
+        SERVICE.upload_artifact(path, folder_name, title).await
+    };
+    match result {
         Ok(res) => (StatusCode::OK, Json(res)),
         Err(err) => (
             err.reply_status(),
@@ -1438,9 +1464,16 @@ mod tests {
         assert_eq!(svc.status()["account"], "tester@example.com");
         assert!(svc.token_path.exists());
 
+        // A changed backup must fail before any remote folder or file is created.
+        let file = note_path.to_str().unwrap();
+        let stale = "0".repeat(64);
+        assert!(svc.upload_checked(file, "Backups", "", Some(&stale)).await.is_err());
+        assert!(!svc.sync_path.exists());
+        let digest = crate::hex(&<sha2::Sha256 as sha2::Digest>::digest(fs::read(file).unwrap()));
+
         // First upload creates root folder and uploads multipart payload
         let first = svc
-            .upload_artifact(note_path.to_str().unwrap(), "Sub/Dir", "note.md")
+            .upload_checked(file, "Sub/Dir", "note.md", Some(&digest))
             .await
             .unwrap();
         assert_eq!(first["ok"], true);

@@ -107,7 +107,10 @@ fn current_state(t:&V)->Option<(Group,&'static str)>{
     if !stall_label.is_empty()&&!matches!(stall_code,"aborted"|"test_fail"){
         return Some((Group::Wait,"상태 확인"));
     }
-    if t["directBusy"]==true||t["status"]=="busy"{return Some((Group::Busy,"진행 중"))}
+    if t["directBusy"]==true||t["status"]=="busy"||t["turnActive"]==true||
+        t["status"]=="unknown"&&t["observedTurn"]=="busy"&&t["restoring"]!=true{
+        return Some((Group::Busy,"진행 중"))
+    }
     if t["unreadDone"]==true{return Some((Group::Reply,"새 답변"))}
     None
 }
@@ -588,6 +591,22 @@ pub(crate) async fn run(client:&Client)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn unknown_with_live_turn_is_busy_until_input_or_exit(){
+        let mut t=json!({"status":"unknown","appReady":false,"observedTurn":"busy",
+            "stallReason":{"code":"aborted","label":"중단됨"}});
+        assert!(matches!(current_state(&t),Some((Group::Busy,_))));
+        t["needsInput"]=true.into();
+        assert!(matches!(current_state(&t),Some((Group::Wait,_))));
+        t["needsInput"]=false.into();
+        t["observedTurn"]="done".into();
+        assert!(current_state(&t).is_none());
+        t["turnActive"]=true.into();
+        assert!(matches!(current_state(&t),Some((Group::Busy,_))));
+        t["exited"]=0.into();
+        assert!(current_state(&t).is_none());
+    }
 
     #[test]
     fn daily_uses_kst_boundary_and_counts_states(){

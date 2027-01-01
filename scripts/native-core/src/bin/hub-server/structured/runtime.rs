@@ -14,6 +14,7 @@ pub struct Live {
     pub partial: String,
     pub units: usize,
     pub tools: Vec<V>,
+    pub provider_report:V,
     pub seq: u64,
     pub phase: &'static str,
 }
@@ -26,17 +27,37 @@ pub struct Job {
     tracker: std::sync::OnceLock<crate::history::smart::Tracker>,
     pub changed: watch::Sender<u64>,
     stop: watch::Sender<bool>,
+    changes: watch::Sender<()>,
 }
 pub fn active(id: &str) -> Result<Option<Arc<Job>>> {
     Ok(ACTIVE.lock().map_err(|_| IO)?.get(id).cloned())
+}
+// Snapshot identities first. Never hold the registry lock while reading a job.
+pub(crate) fn project_states() -> Vec<(String, String, String, &'static str)> {
+    let jobs = match ACTIVE.lock() {
+        Ok(map) => map.values().filter(|job| !job.remote).cloned().collect::<Vec<_>>(),
+        Err(_) => return vec![],
+    };
+    jobs.into_iter().filter_map(|job| {
+        let live = job.live.lock().ok()?;
+        let doc = &live.doc;
+        if !doc["projectReceipt"].is_string() || doc["projectReadOnly"] != true { return None }
+        let state = if *job.stop.borrow() { "stopping" }
+            else if live.question.is_some() { "waiting" } else { "working" };
+        let pair = (doc["projectId"].as_str()?.to_owned(), doc["taskId"].as_str()?.to_owned());
+        drop(live);
+        disk::check(&job.id).ok()?;
+        Arc::ptr_eq(&job, &active(&job.id).ok()??)
+            .then(|| (pair.0, pair.1, job.id.clone(), state))
+    }).collect()
 }
 pub(super) fn detached(doc: V,remote: bool,explicit: bool) -> Result<Arc<Job>> {
     let id = text(&doc["id"]).to_owned();
     let cli = doc["agent"] != "local";
     if cli && (!explicit || remote) {return Err(cli::DENIED)}
-    let live = Live{doc,question:None,raw:String::new(),partial:String::new(),units:0,tools:vec![],seq:0,phase:""};
+    let live = Live{doc,question:None,raw:String::new(),partial:String::new(),units:0,tools:vec![],provider_report:V::Null,seq:0,phase:""};
     let job = Arc::new(Job{id,remote,cli,interactive:explicit&&!remote,tracker:Default::default(),live:Mutex::new(live),changed:watch::channel(0).0,
-        stop:watch::channel(false).0});
+        stop:watch::channel(false).0,changes:watch::channel(()).0});
     Ok(job)
 }
 fn register(doc: V,remote: bool,explicit: bool) -> Result<Arc<Job>> {
@@ -68,6 +89,9 @@ async fn drive(h: Hub,mut job: Arc<Job>) {
                 r = provider::call(&h,&job) => r,
             }
         };
+        // Dropping a local provider future does not cancel its blocking task.
+        // Persist only after this job's approved changes have recorded their outcome.
+        job.changes.closed().await;
         let ok=result.is_ok();
         let current = job.clone();
         let stopped = *cancelled.borrow() || *shutdown.borrow();

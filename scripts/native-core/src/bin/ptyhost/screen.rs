@@ -17,11 +17,17 @@ impl Viewer{
         if initial||diff>0{
             let limit=if self.preview{24576}else{400000};
             let reset=diff>if self.preview{limit}else{1_000_000};
-            let mut data=t.buf.last(if initial||reset{limit}else{diff});
-            if (initial||reset)&&diff>limit{
+            let delta=self.resume.take().and_then(|c|t.since(&self.host,&c));
+            let resumed=delta.is_some();
+            let mut data=delta.unwrap_or_else(||t.buf.last(if initial||reset{limit}else{diff}));
+            if !resumed&&(initial||reset)&&diff>limit{
                 if let Some(i)=data.find('\n').filter(|&i|i<512){data.drain(..=i);}
             }
             let mut frame=json!({"type":"data","replay":self.deferred});
+            if self.ack{
+                frame["cursor"]=t.output_cursor(&self.host).into();
+                if initial{frame["resumed"]=resumed.into();}
+            }
             if !self.preview&&(initial||reset||self.deferred){
                 let sizes=t.buf.sizes(&data);
                 if !sizes.is_empty(){frame["sizes"]=json!(sizes)}

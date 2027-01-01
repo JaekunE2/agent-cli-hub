@@ -214,7 +214,7 @@ export function tabs(view,status,quick,file,bind,sourceBar){
         ? tr('Open Jellykit 미설치 · 내장 도구로 대체 가능','Open Jellykit not installed · fallback available')
         : (b.disabled?tr('현재 선택으로 사용할 수 없습니다.','Unavailable for this selection'):b.textContent);
     }
-    const port=bind?.(kind,files);
+    const port=bind?.(kind,files,status);
     body.replaceChildren();
     if(buttons[active].disabled){
       body.textContent=tr('32MB 이하로 선택하세요.','Select up to 32MB.');

@@ -7,14 +7,24 @@ const {chromium}=require('playwright');
   try {
     for(const width of [1280,360]){
       const app=await require('./wiki-fixture')();
-      const p=await browser.newPage({viewport:{width,height:780},hasTouch:width<500});
+      let p;
       try{
+        p=await browser.newPage({viewport:{width,height:780},hasTouch:width<500});
         const errors=[];
         p.on('pageerror',e=>errors.push(e.message));
+        p.on('console',m=>{if(m.type()==='error')errors.push(m.text().split('?')[0])});
         p.setDefaultTimeout(5000);
         await p.goto(app.url+'/?open=t:1&tab=chat');
         const q=s=>p.locator(s).first();
         const click=s=>q(s).click();
+        const option=async s=>{
+          if(await q('.wk-options').isHidden())await click('[data-more]');
+          await click(s);
+        };
+        const command=async name=>{
+          if(await q('.wiki-tools').isHidden())await option('[data-style]');
+          await click('[data-cmd='+name+']');
+        };
         const open=async()=>{
           await click('[data-chat-tools]');
           await p.getByRole('menuitem',{name:'그룹 위키'}).click();
@@ -44,20 +54,21 @@ const {chromium}=require('playwright');
         const field=q('.group-note-editor');
         await field.fill('text');
         await field.selectText();
-        await click('[data-cmd=bold]');
+        await command('bold');
         assert.equal(await field.inputValue(),'**text**');
-        await click('[data-cmd=undo]');
+        await command('undo');
         assert.equal(await field.inputValue(),'text');
-        await click('[data-cmd=redo]');
+        await command('redo');
         assert.equal(await field.inputValue(),'**text**');
+        await click('[data-more]');
         await q('[data-format]').selectOption('html');
-        await click(source);
+        await option(source);
         await q('.group-note-editor').fill('<h2>Alpha</h2><p><b>First</b></p><table><tr><td>Cell</td></tr></table><script>bad()</script><img src="no"><a href="javascript:bad()" data-page="home">Test</a>');
         await click('[data-preview]');
         assert.equal(await q('.wiki-preview td').innerText(),'Cell');
         assert.equal(await p.locator('.wiki-preview :is(script,img,a[href],[data-page])').count(),0);
         await click('[data-preview]');
-        await click(source);
+        await option(source);
         assert.equal(await q('.wiki-rich b').innerText(),'First');
         const rich=q('.wiki-rich');
         const original=await rich.innerText();
@@ -68,11 +79,11 @@ const {chromium}=require('playwright');
         assert.notEqual(edited,original);
         await click('[data-preview]');
         await click('[data-preview]');
-        await click('[data-cmd=undo]');
+        await command('undo');
         assert.equal(await rich.innerText(),original);
-        await click('[data-cmd=redo]');
+        await command('redo');
         assert.equal(await rich.innerText(),edited);
-        await click('[data-cmd=undo]');
+        await command('undo');
         await click(save);
         await waitText('Alpha');
         await click(edit);
@@ -111,6 +122,16 @@ const {chromium}=require('playwright');
         await q('[data-undo-delete]').waitFor();
         await p.keyboard.press('Escape');
         await open();
+        await q('[data-bin]').waitFor();
+        const filters=await p.locator('.wiki-filters button').evaluateAll(buttons=>buttons.map(b=>{
+          const text=document.createRange();
+          text.selectNodeContents(b);
+          return [b.offsetHeight,new Set([...text.getClientRects()].map(r=>r.top)).size];
+        }));
+        assert.equal(filters.length,3);
+        assert.ok(filters.every(([h,lines])=>lines===1&&h===filters[0][0]&&(width>500||h>=44)));
+        assert.ok(await q('[data-bin]').evaluate(b=>b.getBoundingClientRect().left>=
+          b.closest('details').querySelector('input').getBoundingClientRect().right));
         await click('[data-bin]');
         await click('[data-purge]');
         await confirm(false);
@@ -123,7 +144,7 @@ const {chromium}=require('playwright');
         assert.doesNotMatch(input,/bad\(|<h2>/);
         assert.deepEqual(errors,[]);
         console.log('PASS',width);
-      }finally{await p.close();await app.close()}
+      }finally{try{await p?.close()}finally{await app.close()}}
     }
   }finally{await browser.close()}
-})()
+})().catch(e=>{console.error(e.message.split('?')[0],e.stack?.match(/wiki-recovery-browser\.cjs:\d+/)?.[0]);process.exitCode=1})

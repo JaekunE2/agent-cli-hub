@@ -23,6 +23,8 @@ const {chromium} = require('playwright');
       const cards=p.locator('.chat-result-card');
       await cards.nth(4).waitFor();
       assert.equal(await cards.count(),5);
+      assert.equal(await p.locator('.chat-result-html').count(),0);
+      await cards.first().locator('summary').press('Enter');
       await p.frameLocator('.chat-result-html').getByText('DFC preview').waitFor();
       assert.equal(await p.locator('.chat-result-html').getAttribute('sandbox'),'');
       for(const [i,it] of data.items.slice(0,5).entries()){
@@ -48,6 +50,8 @@ const {chromium} = require('playwright');
       assert.equal(await cards.locator('[download]').count(),0);
       for(const [i,selector,route] of [[0,'.chat-result-open','artifacts/open-native'],
         [0,'[data-result-folder]','fs/open-dir'],[4,'.chat-result-open','fs/open-dir']]){
+        if(selector==='[data-result-folder]'&&!await cards.nth(i).evaluate(el=>el.open))
+          await cards.nth(i).locator('summary').press('Enter');
         await Promise.all([p.waitForResponse('**/api/'+route),cards.nth(i).locator(selector).click()]);
         assert.deepEqual(calls.at(-1),[route,data.items[i].path]);
       }

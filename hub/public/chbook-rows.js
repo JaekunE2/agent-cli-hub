@@ -29,7 +29,8 @@ function setCHBookOptions(form,opts) {
 function renderCHBookRows(host,data,run) {
   host.replaceChildren();
   const rows = [...data.issues,...data.inbox].sort((a,b) => Number(!!b.unread)-Number(!!a.unread) || b.at-a.at);
-  if(!rows.length&&!data.error)host.textContent='담화를 작성하거나 후속 작업을 요청해 보세요.';
+  if(!rows.length&&!data.error)host.textContent=window.HUB_ADDONS?.isChbookConfigured?.()
+    ? '담화를 작성하거나 후속 작업을 요청해 보세요.' : '확인할 로컬 오류가 없습니다.';
   const links=new Map(rows.filter(r=>r.postId && r.card && r.type!=='reply').map(r=>[r.postId,r.card]));
   for (const row of rows) {
     const el = document.createElement('article');
@@ -48,15 +49,15 @@ function renderCHBookRows(host,data,run) {
       b.onclick = fn;
       bar.append(b);
     };
-    const id = row.id;
+    const id = row.id, linked = window.HUB_ADDONS?.isChbookConfigured?.();
     if (row.resolved) bar.append('해결 완료');
-    else if (row.pendingReply && row.attempts >= 3 && row.missing >= 2 && data.options.report && data.options.receive) {
+    else if (linked && row.pendingReply && row.attempts >= 3 && row.missing >= 2 && data.options.report && data.options.receive) {
       add('답글 확인 후 재시도', () => run({action:'retry-reply',id}));
-    } else if (row.uncertain || row.pendingReply) bar.append('게시 여부 확인 필요');
-    else if (row.draft && !row.pending && (row.recoveredAt ? row.postId && !row.replied : !row.postId)) {
+    } else if (linked && (row.uncertain || row.pendingReply)) bar.append('게시 여부 확인 필요');
+    else if (linked && row.draft && !row.pending && (row.recoveredAt ? row.postId && !row.replied : !row.postId)) {
       add(row.postId ? '복구 알림' : '오류 공유', async () => await confirmHubMessage('외부 CHBook에 공유할까요?') && run({action:'share',id}));
     }
-    if (row.postId && !row.resolved) add('답글',() => chbookCompose('reply',run,row.postId));
+    if (linked && row.postId && !row.resolved) add('답글',() => chbookCompose('reply',run,row.postId));
     const card=row.card || links.get(row.postId);
     if(card) add('연결된 카드 열기',async()=>{
       try {

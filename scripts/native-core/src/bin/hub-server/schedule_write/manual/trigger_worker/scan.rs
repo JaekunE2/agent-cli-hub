@@ -11,15 +11,7 @@ pub fn next(previous:Known,terms:Option<Vec<V>>,port:u16)->Result<(Vec<Stamp>,bo
     let busy=prepare::busy(data["runs"].as_array().ok_or(BUSY)?);
     for (index,s) in items.iter().enumerate(){
         if !active(s){continue}
-        if s["held"]==true{
-            let mut item=s.clone();
-            if held_skip(&mut item,now()){
-                if item.get("holdUntil").and_then(ms).is_some(){retry=true}
-                continue
-            }
-            data["schedules"][index]=item;
-            return Ok((dirs,true,Some(Job{data,version,index,result:V::Null}),known,ids))
-        }
+        if s["held"]==true{continue}
         if triggers::feeds::forge(s){retry=true}
         if s["trigger"]["event"]=="agent"&&terms.is_none(){continue}
         if let Ok(paths)=triggers::feeds::watch(s,port){
@@ -37,8 +29,13 @@ pub fn next(previous:Known,terms:Option<Vec<V>>,port:u16)->Result<(Vec<Stamp>,bo
             }else{retry=true}
         }
         let mut item=s.clone();
-        let result=match triggers::poll(&data,s,false,terms.as_deref().unwrap_or_default(),port){
-            Ok(v)=>{triggers::update(&mut item,&v);v},
+        let baseline=s["eventBaselineRequired"]==true;
+        let result=match triggers::poll(&data,s,baseline,terms.as_deref().unwrap_or_default(),port){
+            Ok(v)=>{
+                if baseline&&v["waiting"]==true{retry=true;continue}
+                triggers::update(&mut item,&v);
+                if baseline{V::Null}else{v}
+            },
             Err(_)=>{
                 item["eventError"]=json!("이벤트 대상을 읽지 못했습니다. 설정을 확인하세요.");
                 retry=true;

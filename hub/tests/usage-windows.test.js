@@ -5,8 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { claudeLimits } = require('../../ai-usage/claude-limits');
-const { translateJs } = require('../i18n');
+const { translateJs } = require('../../scripts/usage-translate.cjs');
+const target = process.env.HUB_NATIVE_DEV === '1' ? 'debug' : 'release';
+const moduleHandle = { exports: {} };
+process.dlopen(moduleHandle, path.resolve(__dirname, '../../dist/native-target', target, 'hub_core.dll'));
+const labels = ['5시간 세션','주간 (전체 모델)','주간 (Fable)','주간 (Opus)','주간 (Sonnet)','주간 ('];
+const claudeLimits = value => JSON.parse(moduleHandle.exports.claudeLimits(JSON.stringify(value), labels));
 
 const modernClaude = {
   limits: [

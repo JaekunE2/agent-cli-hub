@@ -15,14 +15,22 @@ pub(super) fn revise(t:&mut V,e:&V)->Result<()>{
     let tasks=t["blueprint"]["tasks"].as_array_mut().ok_or_else(bad)?;
     if tasks.iter().any(|r|r["id"]!=e["id"]&&text(&r["title"]).to_lowercase()==title.to_lowercase()){return Err(bad())}
     let r=tasks.iter_mut().find(|r|r["id"]==e["id"]).ok_or_else(bad)?;
+    if r["checks"].is_array(){
+        let invalid=||fail(StatusCode::BAD_REQUEST,"세부 검증 항목은 카드당 1~12개, 각 항목은 한 줄 240자 이내로 작성하세요.");
+        let checks=rows(&e["checks"]);
+        if !(1..=12).contains(&checks.len()){return Err(invalid())}
+        let mut clean=Vec::new();
+        for item in checks{
+            let s=text(item).trim_matches(|c:char|c=='\u{feff}'||(c!='\u{85}'&&c.is_whitespace()));
+            if s.is_empty()||s.encode_utf16().count()>240||s.contains(['\r','\n']){return Err(invalid())}
+            if clean.contains(&s){return Err(fail(StatusCode::BAD_REQUEST,"중복된 세부 검증 항목이 있습니다."))}
+            clean.push(s)
+        }
+        r["checks"]=json!(clean)
+    }
     r["title"]=json!(title);
     r["detail"]=json!(detail);
     r.as_object_mut().ok_or_else(bad)?.remove("aiChoice");
-    if r["checks"].is_array(){
-        let checks=e["checks"].as_array().filter(|a|!a.is_empty()&&a.len()<=12).ok_or_else(bad)?;
-        if checks.iter().any(|c|text(c).trim().is_empty()||text(c).encode_utf16().count()>240){return Err(bad())}
-        r["checks"]=e["checks"].clone()
-    }
     t["planRevision"]=json!(t["planRevision"].as_u64().unwrap_or_default().saturating_add(1));
     proposals(t);
     Ok(())

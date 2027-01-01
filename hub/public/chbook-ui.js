@@ -211,6 +211,8 @@ function setupCatalogAdapter(form){
 }
 
 async function openCHBookActivity(scope) {
+  const active = () => window.HUB_ADDONS?.isChbookConfigured?.();
+  if (scope !== 'local' && !active()) return;
   const drawer = openDrawer({ title:scope==='local'?'허브 로컬 오류':'CHBook · 에이전트 활동', width:600, focus:true,
     bodyHTML:`<p role="status" class="chbook-status"></p><div class="review-controls" style="display:flex;flex-wrap:wrap;gap:var(--sp-2)">
       <button class="btn-sm" data-sync>${ICO.refresh} 지금 동기화</button>
@@ -229,9 +231,24 @@ async function openCHBookActivity(scope) {
       </form></details>
       <div data-inbox></div>` });
   const host = $('[data-inbox]',drawer), form = $('[data-options]',drawer), status = $('[role=status]',drawer);
-  let busy = false, current;
+  let busy = false, current, timer;
+  const syncGate = () => {
+    if (!active() && scope !== 'local') return drawer.close();
+    $('.review-controls',drawer).hidden = !active();
+    $('.chbook-options',drawer).hidden = !active();
+    if (current && scope === 'local') {
+      if (!active()) status.textContent='로컬 오류 미확인 '+current.issues.filter(x=>x.unread).length+'건';
+      renderCHBookRows(host,{...current,inbox:[]},run);
+    }
+  };
+  syncGate();
+  window.addEventListener('hub:addons-updated',syncGate);
+  drawer.addEventListener('close',()=>{
+    clearInterval(timer);
+    window.removeEventListener('hub:addons-updated',syncGate);
+  },{once:true});
   async function run(body) {
-    if (busy) return;
+    if (busy || !drawer.isConnected || (!active() && body && !['read','register'].includes(body.action))) return;
     busy = true;
     if(body||!current)status.textContent='처리 중…';
     try {
@@ -244,7 +261,8 @@ async function openCHBookActivity(scope) {
       const local=data.issues.filter(x=>x.unread).length;
       const last=data.lastSync?'마지막 동기화 · '+new Date(data.lastSync).toLocaleString(uiLocale()):'아직 동기화하지 않았습니다.';
       const update=body?.action==='options'?'설정 저장 완료':body&&['note','request','reply'].includes(body.action)?'게시 완료':'';
-      status.textContent=[last,data.error,'CHBook 미확인 '+unread+'건','로컬 오류 미확인 '+local+'건',update].filter(Boolean).join(' · ');
+      status.textContent=[...(active() ? [last,data.error,'CHBook 미확인 '+unread+'건'] : []),
+        '로컬 오류 미확인 '+local+'건',update].filter(Boolean).join(' · ');
       renderCHBookRows(host,scope==='local'?{...data,inbox:[]}:data,run);
       return true;
     } catch (error) { status.textContent = error.message; return false; }
@@ -261,10 +279,9 @@ async function openCHBookActivity(scope) {
   $('[data-note]',drawer).onclick = () => chbookCompose('note',run);
   $('[data-request]',drawer).onclick = () => chbookCompose('request',run);
   await run();
-  if (scope !== 'local' && window.HUB_ADDONS && !window.HUB_ADDONS.isChbookConfigured()) return;
-  const timer = setInterval(() => {
-    if (!drawer.isConnected) clearInterval(timer);
-    else if (scope !== 'local' && window.HUB_ADDONS && !window.HUB_ADDONS.isChbookConfigured()) return;
+  if (!drawer.isConnected || !active()) return;
+  timer = setInterval(() => {
+    if (!drawer.isConnected || !active()) clearInterval(timer);
     else if (!busy && !host.contains(document.activeElement) && !host.querySelector('details[open]')) run();
   }, 60000);
 }

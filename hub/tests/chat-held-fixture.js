@@ -36,7 +36,7 @@ module.exports=async function heldFixture({uncertain=false}={}){
       probed=true;
     });
     p.on('response',res=>{if(res.request()===first)answered=true;});
-    await p.goto(app.url+'/?open=t:2&tab=chat');
+    await p.goto(app.url+'/?open=t:2&tab=chat',{waitUntil:'domcontentloaded',timeout:15000});
     return p;
   };
   const start=async()=>{

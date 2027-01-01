@@ -26,6 +26,7 @@ pub(crate) fn removed(id:&str){view::notify(id.to_owned())}
 mod delivery;
 mod images;
 mod runtime;
+pub(crate) use runtime::project_states;
 pub(crate) mod notice;
 mod provider;
 mod tools;
@@ -44,9 +45,9 @@ mod project;
 pub(crate) use project::{project_chat,project_receipt,held};
 mod questions;
 pub(crate) use activity::project_activity;
-mod search;
+pub(crate) mod search;
 pub(crate) mod handoff;
-pub(crate) use direct::{sidechat,add_direct_status,meeting,cooperate};
+pub(crate) use direct::{sidechat,add_direct_status,attach_direct,meeting,cooperate};
 
 type Params = HashMap<String,String>;
 type Reply = (Code,Json<V>);
@@ -67,6 +68,8 @@ pub(crate) fn routes() -> Router<Hub> {
     Router::new().merge(sandbox::routes()).merge(direct::routes()).route("/api/search",get(search::get))
         .route("/api/git/cross-review",axum::routing::post(cross_review::post))
         .route("/api/chat/handoff",axum::routing::post(handoff::post))
+        .route("/api/structured-chat/code-mode",axum::routing::post(tools::code_mode::post)
+            .layer(axum::extract::DefaultBodyLimit::max(tools::risk::DEFAULT_MAX_REQUEST_BYTES)))
         .route("/api/structured-chat",get(
         |State(h): State<Hub>,Query(q): Query<Params>,headers:HeaderMap|
             run(h,q,None,!crate::sessions::local(&headers)))

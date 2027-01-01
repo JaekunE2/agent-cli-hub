@@ -12,6 +12,8 @@
     checkedAt: 0,
   };
   let inflight = null;
+  const remote = () => window.HUB_RELAY_NATIVE || window.HUB_RELAY_READONLY ||
+    (typeof IS_REMOTE !== 'undefined' && IS_REMOTE);
 
   async function reqJson(url) {
     if (typeof window.api === 'function') {
@@ -24,11 +26,12 @@
 
   function isChbookConfigured() {
     const cfg = addonState.chbook;
-    return Boolean(cfg?.displayName?.trim() && (cfg?.launchUrl || cfg?.url || cfg?.enabled));
+    return cfg?.enabled !== false && typeof cfg?.displayName === 'string' &&
+      !!cfg.displayName.trim() && Boolean(cfg.launchUrl || cfg.url || cfg.enabled === true);
   }
 
   function isDriveConnected() {
-    return Boolean(addonState.drive?.connected);
+    return addonState.drive?.connected === true;
   }
 
   function isAddonEnabled(id) {
@@ -36,11 +39,12 @@
     if (!key) return false;
     if (key === 'convert' || key === 'f-converter' || key === 'f_converter') return true;
     if (key === 'chbook') return isChbookConfigured();
+    if (key === 'gdrive-settings') return !remote() && (isDriveConnected() || addonState.drive?.configured === true);
     if (key === 'gdrive' || key === 'drive' || key === 'google-drive') return isDriveConnected();
     const apps = window.state?.apps || window.state?.plugins || [];
     if (Array.isArray(apps)) {
       const found = apps.find((a) => String(a?.id || a?.key || '').toLowerCase() === key);
-      if (found) return Boolean(found.enabled ?? found.installed ?? found.connected ?? true);
+      if (found) return found.enabled !== false && found.installed !== false && found.connected !== false;
     }
     const catalog = window.state?.addonCatalog || window.state?.pluginCatalog;
     if (catalog && typeof catalog === 'object' && key in catalog) {
@@ -71,7 +75,7 @@
 
   async function refresh() {
     if (inflight) return inflight;
-    if (window.HUB_RELAY_NATIVE || window.HUB_RELAY_READONLY || (typeof IS_REMOTE !== 'undefined' && IS_REMOTE)) {
+    if (remote()) {
       addonState.chbook = null;
       addonState.drive = null;
       addonState.loaded = true;
@@ -80,12 +84,14 @@
       return getState();
     }
     inflight = (async () => {
+      const { chbook, drive } = addonState;
       const [chbRes, drvRes] = await Promise.allSettled([
         reqJson('/api/chbook/config'),
         reqJson('/api/drive/status'),
       ]);
-      addonState.chbook = chbRes.status === 'fulfilled' ? chbRes.value : null;
-      addonState.drive = drvRes.status === 'fulfilled' ? drvRes.value : null;
+      // A settings save can finish while the initial status calls are pending.
+      if (addonState.chbook === chbook) addonState.chbook = chbRes.status === 'fulfilled' ? chbRes.value : null;
+      if (addonState.drive === drive) addonState.drive = drvRes.status === 'fulfilled' ? drvRes.value : null;
       addonState.loaded = true;
       addonState.checkedAt = Date.now();
       applyDomGates();
@@ -96,8 +102,98 @@
     return inflight;
   }
 
+  function update(key, value) {
+    if (remote()) return;
+    addonState[key] = value;
+    addonState.checkedAt = Date.now();
+    applyDomGates();
+  }
+
+  async function uploadDrive(body, selected, current) {
+    const changed = 'Drive 연결이나 파일 선택이 바뀌어 전송하지 않았습니다. 다시 확인하세요.';
+    if (!selected || remote() || !isDriveConnected() || selected !== addonState.drive || !current()) throw Error(changed);
+    const status = await reqJson('/api/drive/status').catch(() => null);
+    if (selected !== addonState.drive || !current()) throw Error(changed);
+    if (!status) throw Error('Drive 연결을 확인하지 못해 전송하지 않았습니다.');
+    if (status.connected !== true || status.account !== selected.account) {
+      update('drive',status);
+      throw Error(changed);
+    }
+    const response = await actionFetch('/api/drive/upload', {
+      method: 'POST', headers: { 'x-token': TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    const result = await response?.json().catch(() => null);
+    if (response?.ok && result?.ok === true) return result;
+    if (result?.code === 'NOT_CONNECTED' || result?.code === 'NOT_CONFIGURED') {
+      if (addonState.drive === selected) update('drive', {connected:false,configured:result.code === 'NOT_CONNECTED'});
+      throw Error(result.code === 'NOT_CONNECTED' ? '설정의 연결 메뉴에서 Google Drive를 다시 연결하세요.' :
+        '이 PC에서 Google Drive 연결 설정을 확인하세요.');
+    }
+    if (response?.status >= 400 && response.status < 500) throw Error(result?.error || 'Drive 업로드 요청이 거부되었습니다.');
+    throw Error('업로드 완료 여부를 확인할 수 없습니다. 재시도 전에 Google Drive에서 파일을 확인하세요.');
+  }
+
+  function mountSettings(view) {
+    const button = view.querySelector('#gdSettings');
+    if (!button) return;
+    button.hidden = !isAddonEnabled('gdrive-settings');
+    button.onclick = () => {
+      if (!isAddonEnabled('gdrive-settings')) return;
+      const d = openDrawer({
+        title: 'Google Drive 연결 관리', width: 440, focus: true,
+        bodyHTML: `<p>허브가 만든 파일과 허브에서 연 파일만 관리할 수 있도록 허용합니다. 업로드할 때마다 동의를 요청합니다.</p>
+          <p role="status"></p>
+          <a id="gdAuthBtn" class="btnlike primary" target="_blank" rel="noopener noreferrer" hidden>Google 로그인 열기 ↗</a>`,
+        footerHTML: '<button id="gdCheck">연결 확인</button><button id="gdAction"></button>',
+      });
+      const login = d.querySelector('#gdAuthBtn'), status = d.querySelector('[role=status]');
+      const action = d.querySelector('#gdAction'), check = d.querySelector('#gdCheck');
+      const paint = () => {
+        const connected = isDriveConnected();
+        login.hidden = true;
+        login.removeAttribute('href');
+        status.textContent = connected ? '연결됨' : '미연결';
+        action.textContent = connected ? '연결 해제' : '로그인 링크 받기';
+        action.hidden = !isAddonEnabled('gdrive-settings');
+      };
+      paint();
+      action.onclick = check.onclick = async e => {
+        if (remote() || action.disabled) return;
+        action.disabled = check.disabled = true;
+        try {
+          if (e.currentTarget === action) {
+            if (!isDriveConnected()) {
+              status.textContent = '로그인 링크를 준비하고 있습니다…';
+              const { url } = await reqJson('/api/drive/auth');
+              if (new URL(url).origin !== 'https://accounts.google.com') throw Error();
+              login.href = url;
+              login.hidden = false;
+              status.textContent = 'Google에 로그인한 뒤 돌아와 연결 확인을 누르세요.';
+              login.focus();
+              return;
+            }
+            if (!await confirmHubMessage('이 PC에서 Google Drive 연결을 해제할까요? 업로드한 파일은 그대로 유지됩니다.') || !d.isConnected) return;
+            await api('/api/drive/disconnect', {method:'POST',requireOk:true,body:{}});
+            update('drive', {configured:true,connected:false});
+          }
+          const result = await reqJson('/api/drive/status');
+          update('drive', result);
+          if (isDriveConnected() || login.hidden) paint();
+          else status.textContent = '아직 연결되지 않았습니다. Google 로그인을 완료하세요.';
+        } catch {
+          status.textContent = 'Google Drive 연결 상태를 확인할 수 없습니다. 다시 시도하세요.';
+        } finally {
+          action.disabled = check.disabled = false;
+        }
+      };
+    };
+  }
+
   window.HUB_ADDONS = {
-    refresh,
+    refresh, mountSettings, uploadDrive,
+    setChbook: cfg => update('chbook', cfg),
+    setDrive: status => update('drive', status),
     isChbookConfigured,
     isDriveConnected,
     isAddonEnabled,
@@ -119,7 +215,7 @@
     if (!rawUrl || typeof rawUrl !== 'string') return null;
     let parsed;
     try {
-      parsed = new URL(rawUrl, location.origin);
+      parsed = new URL(rawUrl);
     } catch {
       return null;
     }
@@ -160,11 +256,11 @@
     const list = Array.isArray(urls) ? urls : [];
     const seen = new Set();
     const ranked = [];
-    for (const item of list) {
+    for (const [index,item] of list.entries()) {
       const info = classifyUrl(item);
       if (!info || seen.has(info.url)) continue;
       seen.add(info.url);
-      ranked.push(info);
+      ranked.push({ ...info, index });
     }
     ranked.sort((a, b) => a.priority - b.priority);
     if (!ranked.length) return null;
@@ -197,11 +293,22 @@
       void window.copyText(text, btn);
       return;
     }
-    navigator.clipboard?.writeText(text).then(() => {
+    if (!navigator.clipboard?.writeText) return window.toast?.('주소를 복사할 수 없습니다. QR 코드를 사용하세요.', 4000, 'danger');
+    navigator.clipboard.writeText(text).then(() => {
       window.toast?.('주소를 복사했습니다.');
     }).catch(() => {
       window.toast?.('복사하지 못했습니다. 주소를 직접 선택하세요.', 4000, 'danger');
     });
+  }
+
+  function approvedRelay(data) {
+    const r = data.relayFallback;
+    if (data.nativeRemote !== true || data.enabled === false || r?.enabled !== true || r.connected !== true) return null;
+    const link = classifyUrl({url:r.fixedUrl, kind:'relay', label:'CHBook Relay'});
+    if (!link || link.protocol !== 'https:') return null;
+    const { origin, pathname } = new URL(link.url);
+    if (link.url !== origin + pathname || !/\/h\/chb-[a-z0-9-]{4,32}\/$/i.test(pathname)) return null;
+    return { ...link, fixed: true };
   }
 
   function renderSimpleDrawer(container, data = {}, helpers = {}) {
@@ -213,29 +320,46 @@
       ...(data.quickUrl ? [{ url: data.quickUrl, kind: 'tunnel', label: 'Quick Tunnel' }] : []),
       ...(data.relayUrl && isChbookConfigured() ? [{ url: data.relayUrl, kind: 'relay', label: 'CHBook Relay' }] : []),
     ];
-    const picked = pickBestUrl(candidates);
+    const resolve = entry => {
+      if (entry.fixed || !data.nativeRemote) return entry.url;
+      const ttl = data.validForSeconds;
+      if (data.enabled === false || data.listening === false || !Number.isFinite(ttl) || ttl <= 0 || ttl > 300) return null;
+      const target = data.targets?.[entry.index], prefix = entry.origin + '/?t=';
+      return typeof target === 'string' && target.startsWith(prefix) && /^[a-f0-9]{64}$/.test(target.slice(prefix.length))
+        ? target : null;
+    };
+    const picked = pickBestUrl(candidates)?.ranked.filter(resolve) || [];
+    if (!picked.length) {
+      const relay = approvedRelay(data);
+      if (relay) picked.push(relay);
+    }
     const chbookReady = isChbookConfigured();
 
-    if (!picked) {
+    if (!picked?.length) {
       container.innerHTML = `<div class="hp-simple">
         <div class="hp-primary" role="status">
           <span class="badge warn">⚠ 연결 주소 없음</span>
           <p class="ums" style="margin:0">${hEsc(data.error || 'Tailscale 또는 내부 네트워크에 연결된 뒤 다시 확인하세요.')}</p>
         </div>
+        <div class="quick-tunnel" data-hp-quick-slot></div>
         ${chbookReady ? `<details class="hp-details"><summary>다른 주소 · 릴레이 설정</summary><div class="hp-alt-list" data-hp-relay-slot></div></details>` : ''}
       </div>`;
+      helpers.mountQuickTunnel?.(container.querySelector('[data-hp-quick-slot]'));
       if (chbookReady && typeof helpers.mountRelay === 'function') {
         helpers.mountRelay(container.querySelector('[data-hp-relay-slot]'));
       }
       return null;
     }
 
-    const best = picked;
-    const secondary = picked.ranked.slice(1);
-    const targetUrl = typeof helpers.resolveTarget === 'function' ? (helpers.resolveTarget(best) || best.url) : best.url;
-    const qrContent = typeof helpers.renderQr === 'function'
-      ? helpers.renderQr(targetUrl, best)
-      : (data.qr ? (String(data.qr).trim().startsWith('<svg') ? data.qr : `<img src="${hEsc(data.qr)}" alt="접속 QR 코드">`) : '');
+    const [best,...secondary] = picked;
+    const canExpire = data.nativeRemote && !best.fixed;
+    const deadline = canExpire ? Date.now()+data.validForSeconds*1000 : Infinity;
+    const qr = best.fixed ? String(data.relayFallback.qr || '').trim()
+      : data.nativeRemote && best.index!==(data.qrIndex??0) ? '' : String(data.qr||'').trim();
+    const src = qr.startsWith('<svg') ? 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(qr)
+      : /^data:image\/(?:png|svg\+xml);base64,/.test(qr) ? qr : '';
+    const qrContent = helpers.renderQr?.(resolve(best), best)
+      ?? (src ? `<img src="${hEsc(src)}" alt="접속 QR 코드">` : '');
     const copyLabel = helpers.copyLabel || '주소 복사';
     const showDetails = secondary.length > 0 || Boolean(data.quickUrl) || typeof helpers.mountQuickTunnel === 'function' || (chbookReady && typeof helpers.mountRelay === 'function');
 
@@ -248,6 +372,8 @@
         ${qrContent ? `<div class="hp-qr" role="img" aria-label="모바일 접속 QR 코드">${qrContent}</div>` : '<span class="badge dormant">QR 미제공</span>'}
         <p class="hp-url"><code>${hEsc(best.host)}</code> · ${best.protocol === 'https:' ? 'HTTPS' : 'HTTP'}</p>
         <button type="button" class="primary" data-hp-copy-best style="min-height:40px;width:100%;max-width:260px">${window.ICO?.copy || '⧉'} ${hEsc(copyLabel)}</button>
+        <output class="ums" data-hp-expiry ${canExpire ? '' : 'hidden'}>${canExpire ? '접속 링크 유효 시간 '+Math.ceil(data.validForSeconds/60)+'분' : ''}</output>
+        ${best.fixed ? '<p class="ums" style="margin:0">승인된 기기에서만 열 수 있습니다.</p>' : ''}
         ${data.note ? `<p class="ums" style="margin:0">${hEsc(data.note)}</p>` : ''}
       </section>
       ${showDetails ? `<details class="hp-details">
@@ -260,25 +386,29 @@
             </div>
             <button type="button" class="btn-sm ghost" data-hp-copy-alt="${i}">복사</button>
           </div>`).join('')}
-          <div data-hp-quick-slot></div>
+          <div class="quick-tunnel" data-hp-quick-slot></div>
           ${chbookReady ? '<div data-hp-relay-slot></div>' : ''}
         </div>
       </details>` : ''}
     </div>`;
 
-    container.querySelector('[data-hp-copy-best]')?.addEventListener('click', (ev) => {
-      const btn = ev.currentTarget;
-      const resolved = typeof helpers.resolveTarget === 'function' ? (helpers.resolveTarget(best) || best.url) : best.url;
-      copyLink(resolved, btn);
-    });
-    container.querySelectorAll('[data-hp-copy-alt]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const item = secondary[Number(btn.dataset.hpCopyAlt)];
-        if (!item) return;
-        const resolved = typeof helpers.resolveTarget === 'function' ? (helpers.resolveTarget(item) || item.url) : item.url;
-        copyLink(resolved, btn);
-      });
-    });
+    const expire = () => {
+      container.querySelector('.hp-qr')?.remove();
+      container.querySelector('.hp-primary .badge.ok').textContent='주소 만료';
+      container.querySelector('[data-hp-expiry]').textContent='새 링크를 받으려면 이 창을 다시 여세요.';
+      container.querySelectorAll('[data-hp-copy-best],[data-hp-copy-alt]').forEach(b=>{b.disabled=true});
+    };
+    if (canExpire) {
+      const timer=setTimeout(expire,deadline-Date.now());
+      container.closest('.drw-backdrop')?.addEventListener('close',()=>clearTimeout(timer),{once:true});
+    }
+    const copy=(item,btn)=>{
+      if(Date.now()>=deadline)return expire();
+      const link=resolve(item);
+      if(link)copyLink(link,btn);
+    };
+    container.querySelector('[data-hp-copy-best]').onclick=e=>copy(best,e.currentTarget);
+    container.querySelectorAll('[data-hp-copy-alt]').forEach((btn,i)=>{btn.onclick=()=>copy(secondary[i],btn)});
     const quickSlot = container.querySelector('[data-hp-quick-slot]');
     if (quickSlot && typeof helpers.mountQuickTunnel === 'function') helpers.mountQuickTunnel(quickSlot);
     const relaySlot = container.querySelector('[data-hp-relay-slot]');

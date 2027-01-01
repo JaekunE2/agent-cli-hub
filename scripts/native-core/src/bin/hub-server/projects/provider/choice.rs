@@ -19,5 +19,9 @@ pub(super) fn apply(cmd:&mut Command,target:&V)->Option<()>{
         if agent=="codex"{cmd.arg("-c").arg(format!("model_reasoning_effort=\"{e}\""));}
         else{cmd.args(["--effort",&e]);}
     }
+    if !crate::projects::settings::tier::supported(target){return None}
+    if let Some(tier)=target["serviceTier"].as_str(){
+        cmd.arg("-c").arg(format!("service_tier=\"{tier}\""));
+    }
     Some(())
 }

@@ -1,16 +1,24 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd})=>{
+require('./native-schedule-terminal.cjs')(async({post,get,pty,buf,restart,until,cwd})=>{
   const spec={name:'test',prompt:'scheduled',target:{sessionId:'sample'},activate:true,
     trigger:{kind:'interval',everyMinutes:1}};
   const created=await post('',spec);
   assert.equal(created.status,201);
   const {item}=await created.json();
   assert.equal(item.state,'active');
-  assert.equal((await post('/'+item.id+'/pause',{revision:1})).status,200);
-  assert.equal((await post('/'+item.id+'/resume',{revision:2})).status,200);
+  const route='/'+item.id;
+  const hold=(revision,held,holdUntil)=>post(route+'/hold',{revision,held,holdUntil});
+  const manual=revision=>post(route+'/run',{requestId:require('node:crypto').randomUUID(),revision});
+  assert.equal((await hold(1,true)).status,200);
+  assert.equal((await manual(2)).status,409);
+  assert.equal((await hold(2,false)).status,200);
+  assert.equal((await post(route+'/pause',{revision:3})).status,200);
+  assert.equal((await post(route+'/resume',{revision:4})).status,200);
   const file=path.join(cwd,'data/schedules.json');
   const read=()=>JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.deepEqual((await get(route+'/runs')).stateHistory.map(e=>e.action),['resume','pause','release','hold']);
+  assert.equal((await get(route+'/runs',true)).stateHistory,undefined);
   const state=read();
   const timer=state.schedules[0];
   const slot=Date.now()-5000;
@@ -18,6 +26,8 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   timer.nextRunAt=new Date(slot-120000).toISOString();
   fs.writeFileSync(file,JSON.stringify(state));
   await restart();
+  const racers=await Promise.all([manual(5),manual(5)]);
+  assert.deepEqual(racers.map(r=>r.status),[409,409]);
   await until(async()=> (await buf()).includes('received'));
   await until(()=>read().runs[0].status==='running');
   const {runs,schedules}=read();
@@ -25,6 +35,8 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   assert.equal(runs[0].trigger,'timer');
   assert.equal(Date.parse(runs[0].slotAt),slot);
   assert.equal(runs[1].reason,'MISFIRE_SKIPPED');
+  assert.equal(Date.parse(runs[1].missedFromAt),slot-120000);
+  assert.equal(Date.parse(runs[1].missedThroughAt),slot-60000);
   assert.equal(Date.parse(schedules[0].nextRunAt),slot+60000);
   await pty('/meta',{meta:{turnEndedAt:Date.now()}});
   await until(()=>read().runs[0].status==='succeeded');
@@ -32,5 +44,19 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   assert.equal((await buf()).match(/received/g).length,1);
   assert.equal(read().runs.length,2);
   assert.equal((await pty('/info')).terms.length,1);
-  console.log('PASS resume, missed slot, timer dispatch, no duplication across restarts');
+  assert.equal((await hold(5,true)).status,200);
+  await restart(()=>{
+    const db=read(), s=db.schedules[0];
+    const now=Date.now();
+    s.trigger.anchorAt=new Date(now-65000).toISOString();
+    s.nextRunAt=new Date(now-5000).toISOString();
+    s.holdUntil=new Date(now-1000).toISOString();
+    fs.writeFileSync(file,JSON.stringify(db));
+  });
+  await until(()=>read().schedules[0].held===false);
+  const history=await get(route+'/runs');
+  assert.equal(history.items[0].reason,'HELD');
+  assert.equal(history.stateHistory[0].action,'release');
+  assert.equal(fs.readFileSync(path.join(cwd,'input-count'),'utf8'),'1');
+  console.log('PASS hold, expiry, missed range, manual/timer race, one delivery across restarts');
 }).catch(e=>{console.error(e);process.exitCode=1});

@@ -35,7 +35,62 @@ function seedGroups(dir) {
   }));
   const assign = {};
   for (let i = 0; i < 44; i++) assign[`sid:11111111-1111-4111-8111-${String(i).padStart(12, '0')}`] = `grp-${i % 22}`;
-  fs.writeFileSync(path.join(dir, 'data', 'session-groups.json'), JSON.stringify({ groups, assign, notes: { 'grp-0': { content: '# 테스트 위키\n\n본문입니다.', updatedAt: Date.now() } } }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'session-groups.json'), JSON.stringify({ version: 1, groups, assignments: assign, groupOrders: {} }), 'utf8');
+}
+
+async function measureStability() {
+  let cls = 0;
+  const shifts = [], mutations = [];
+  const identify = node => {
+    const el = node?.nodeType === 1 ? node : node?.parentElement;
+    if (!el) return '(detached)';
+    const name = n => n.localName + (n.id ? '#' + n.id : [...n.classList].slice(0,3).map(c => '.' + c).join(''));
+    return (el.parentElement ? name(el.parentElement) + ' > ' : '') + name(el);
+  };
+  const box = ({x,y,width,height}) => [x,y,width,height];
+  const collect = entries => {
+    for (const e of entries) if (!e.hadRecentInput) {
+      cls += e.value;
+      if (shifts.length < 12) shifts.push({
+        atMs: Math.round(e.startTime - since), tick: ticks, value: e.value,
+        sources: e.sources.map(s => ({ node: identify(s.node), from: box(s.previousRect), to: box(s.currentRect) }))
+      });
+    }
+  };
+  const obs = new PerformanceObserver(list => collect(list.getEntries()));
+  obs.observe({ type: 'layout-shift', buffered: false });
+  const brand = document.querySelector('#brandHome .brand-name');
+  const brandState = () => ({
+    prefix: getComputedStyle(brand.querySelector('.brand-prefix')).display,
+    version: !!brand.querySelector('[data-hub-version]').textContent,
+  });
+  const headerBefore = brandState();
+  const side = document.querySelector('#side');
+  const beforeRows = [...side.querySelectorAll('.srow[data-key]')];
+  const focused = side.querySelector('.sgrp-block [data-sec-fold]');
+  focused.focus({preventScroll:true});
+  let muts = 0;
+  const mo = new MutationObserver(recs => {
+    for (const r of recs) if (r.addedNodes.length || r.removedNodes.length) {
+      muts++;
+      if (mutations.length < 12) mutations.push({atMs: Math.round(performance.now()-since), node: identify(r.target)});
+    }
+  });
+  mo.observe(side, { childList: true, subtree: true });
+  const since = performance.now();
+  let ticks = 0;
+  do {
+    renderSide(false);
+    ticks++;
+    await new Promise((r) => setTimeout(r, 1000));
+  } while (performance.now() - since < 30000);
+  mo.disconnect();
+  collect(obs.takeRecords());
+  obs.disconnect();
+  const afterRows = [...side.querySelectorAll('.srow[data-key]')];
+  const sameIdentity = beforeRows.length > 0 && beforeRows.length === afterRows.length && beforeRows.every((el, i) => el === afterRows[i]);
+  const tabular = getComputedStyle(document.querySelector('#side .srow-s') || document.body).fontVariantNumeric;
+  return { cls, shifts, headerBefore, headerAfter: brandState(), childMuts: muts, mutations, sameIdentity, tabular, ticks, focus: document.activeElement === focused };
 }
 
 async function main() {
@@ -73,17 +128,19 @@ async function main() {
     // API Check #2: /api/recent timing & P95
     const times = [];
     let lastRecent = null;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 40; i++) {
       const t0 = performance.now();
       const res = await server.api('recent?n=100&branches=1', { headers });
       assert.equal(res.status, 200, 'recent status');
       lastRecent = await res.json();
       times.push(performance.now() - t0);
     }
+    const firstMs = Math.round(times[0]);
     times.sort((a, b) => a - b);
-    const p95 = times[Math.min(times.length - 1, Math.floor(times.length * 0.95))];
+    const p95 = times[Math.min(times.length - 1, Math.ceil(times.length * 0.95) - 1)];
     assert.ok(lastRecent?.timing && typeof lastRecent.timing.totalMs === 'number', 'recent timing missing');
-    results.recentApi = { p95Ms: Math.round(p95 * 10) / 10, timing: lastRecent.timing };
+    assert.ok(lastRecent.sessions.length >= 50);
+    results.recentApi = { firstMs, p95Ms: Math.round(p95 * 10) / 10, timing: lastRecent.timing };
 
     // API Check #2: /api/overview timing
     const ov = await (await server.api('overview', { headers })).json();
@@ -144,7 +201,7 @@ async function main() {
     results.sharedWikiAutoLearning = { defaultAgent: libList2.defaultAgent, defaultIncludeRequests: libList2.defaultIncludeRequests };
 
     // Browser QA (Playwright K10 / L3)
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ['--disable-gpu'] });
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 860 } });
     const page = await ctx.newPage();
     const consoleErrors = [];
@@ -200,45 +257,31 @@ async function main() {
     results.hoverUnderline = textDeco;
 
     // #51: Group collapse latency < 50ms
-    const foldBtn = page.locator('#side .sgrp-block [data-sec-fold]').first();
-    if (await foldBtn.count()) {
+    assert.ok(await page.locator('#side .sgrp-block').count() >= 20);
+    {
       const foldMs = await page.evaluate(async () => {
         const btn = document.querySelector('#side .sgrp-block [data-sec-fold]');
         const blk = btn.closest('.sgrp-block');
         const body = blk.querySelector('.sgrp-body');
         const t0 = performance.now();
         btn.click();
-        await new Promise((r) => requestAnimationFrame(r));
         const ms = performance.now() - t0;
         return { ms: Math.round(ms * 10) / 10, expanded: btn.getAttribute('aria-expanded'), hidden: body ? body.hidden : null };
       });
-      assert.ok(foldMs.ms < 100, 'Group fold too slow: ' + JSON.stringify(foldMs));
+      assert.ok(foldMs.ms < 50, 'Group fold too slow: ' + JSON.stringify(foldMs));
       assert.equal(foldMs.expanded, 'false');
       results.groupFold = foldMs;
     }
 
     // #10 & #46: Poll stability (CLS & DOM node identity)
-    const stability = await page.evaluate(async () => {
-      let cls = 0;
-      const obs = new PerformanceObserver((list) => { for (const e of list.getEntries()) if (!e.hadRecentInput) cls += e.value; });
-      try { obs.observe({ type: 'layout-shift', buffered: false }); } catch {}
-      const side = document.querySelector('#side');
-      const beforeRows = [...side.querySelectorAll('.srow[data-key]')];
-      let muts = 0;
-      const mo = new MutationObserver((recs) => { muts += recs.filter((r) => r.addedNodes.length || r.removedNodes.length).length; });
-      mo.observe(side, { childList: true, subtree: true });
-      if (typeof renderSide === 'function') renderSide(false);
-      await new Promise((r) => setTimeout(r, 150));
-      mo.disconnect();
-      obs.disconnect();
-      const afterRows = [...side.querySelectorAll('.srow[data-key]')];
-      const sameIdentity = beforeRows.length > 0 && beforeRows.length === afterRows.length && beforeRows.every((el, i) => el === afterRows[i]);
-      const tabular = getComputedStyle(document.querySelector('#side .srow-s') || document.body).fontVariantNumeric;
-      return { cls: Math.round(cls * 10000) / 10000, childMuts: muts, sameIdentity, tabular };
-    });
+    await page.waitForTimeout(650);
+    const stability = await page.evaluate(measureStability);
+    if (stability.cls || stability.childMuts) console.error('POLL_DIAG', JSON.stringify(stability));
     assert.equal(stability.cls, 0, 'Unexpected CLS: ' + stability.cls);
+    assert.equal(stability.headerAfter.prefix, stability.headerBefore.prefix, 'Header prefix shifted during update');
     assert.equal(stability.childMuts, 0, 'Unchanged renderSide mutated childList: ' + stability.childMuts);
     assert.equal(stability.sameIdentity, true, 'Row DOM identity lost on unchanged renderSide');
+    assert.ok(stability.focus, 'Focus lost during polling');
     results.pollStability = stability;
 
     // #47: Open sessions filter flat (no branch ancestor nesting)
@@ -293,6 +336,8 @@ async function main() {
     results.consoleErrors = consoleErrors;
     results.pageErrors = pageErrors.length;
 
+    assert.ok(p95 < 100, 'recent P95 over 100ms: '+JSON.stringify(results.recentApi));
+    assert.deepEqual(consoleErrors, []);
     console.log('WAVE1_K10_L3_OK', JSON.stringify(results));
   } finally {
     if (browser) await browser.close();

@@ -9,7 +9,7 @@ pub async fn pair(State(h):State<Hub>,headers:HeaderMap,Json(input):Json<Value>)
     let _guard=lock(&h,&headers)?;
     let c=enabled(&h)?;
     let role=match input.get("role"){
-        None=>"full",Some(v) if v=="full"=>"full",Some(v) if v=="readonly"=>"readonly",
+        None=>"readonly",Some(v) if v=="full"=>"full",Some(v) if v=="readonly"=>"readonly",
         _=>return Err(invalid()),
     };
     let label:String=input["label"].as_str().map(str::trim).filter(|s|!s.is_empty())
@@ -32,5 +32,6 @@ pub async fn revoke(State(h):State<Hub>,headers:HeaderMap,Query(q):Query<Params>
     let c=enabled(&h)?;
     let id=q.get("id").filter(|v|remote::device_id(v)).ok_or_else(invalid)?;
     remote::fetch(&c,Method::DELETE,&format!("devices/{}/{id}",c.id),None).await.ok_or_else(failed)?;
+    crate::push::revoke_replies(Some(id));
     Ok(Json(json!({"ok":true})))
 }

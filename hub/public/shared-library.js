@@ -1,13 +1,15 @@
 'use strict';
-function openSharedLibrary({stage,draft,learn=false,settings=false}={}){
+function openSharedLibrary({stage,draft,learn=false,settings=false,selected,binding,editDraft=false}={}){
   const call=(action,extra={})=>api('/api/shared-library',{method:'POST',requireOk:true,body:{action,...extra}});
   let snapshot;
   const options={
-    draft,stage,call,learn,settings,cache:new Map(),
+    draft,stage,call,learn,settings,selected,editDraft,cache:new Map(),
     async read(){
       const prior=snapshot;
       const update=await call('list',{since:prior?.version});
       const state=update.unchanged?{...prior,...update}:update;
+      if(selected&&(state.binding!==binding||!state.recall||!state.pages.some(p=>p.id===selected)))throw Error('위키 원문이 변경되었습니다. 다시 검색하세요.');
+      selected=undefined;
       snapshot=state;
       options.call=(action,extra)=>call(action,{...extra,binding:state.binding});
       if(options.binding!==state.binding)options.cache.clear();
@@ -264,6 +266,7 @@ function sharedSettings(host,data,shared,reload){
     b.className=label==='자료 학습'?'primary':'btn-sm';b.textContent=label;b.onclick=fn;row.append(b);
     if(hint){
       b.title=hint;
+      b.setAttribute('aria-description',hint);
       const note=document.createElement('small');
       note.textContent=hint;row.append(note);
     }
@@ -275,7 +278,7 @@ function sharedSettings(host,data,shared,reload){
       queueMicrotask(()=>{if(host.isConnected)wikiWork('자료 학습',shared,reload)});
     }
     add('자료 학습',()=>wikiWork('자료 학습',shared,reload),'파일이나 글을 넣으면 AI가 주제별 문서로 정리합니다.');
-    add('새 문서',()=>sharedEditor(shared.call,reload),'직접 작성한 내용을 이 허브의 사용자와 공유합니다.');
+    add('새 문서',()=>sharedEditor(shared.call,reload,null,{},data.pages),'직접 작성한 내용을 이 허브의 사용자와 공유합니다.');
     if(data.pages.length){
       add('위키 질문',()=>wikiWork('위키 질문',shared,reload),'저장된 문서에서 답과 근거를 찾습니다.');
       add('지식 점검',()=>wikiWork('지식 점검',shared,reload),'누락된 출처와 서로 다른 주장을 확인합니다.');
@@ -284,7 +287,15 @@ function sharedSettings(host,data,shared,reload){
     if(pending.length)add('변경 원문 '+pending.length+'개 재학습',()=>wikiWork('자료 학습',shared,reload,
       pending.map(p=>({title:p.id.slice(4,-3),text:p.text}))));
   }
-  if(!data.external&&!offline&&shared.draft?.text)add('현재 내용 공유',()=>sharedEditor(shared.call,reload,null,{category:'raw',...shared.draft}));
+  if(shared.draft?.text){
+    const edit=()=>sharedEditor(shared.call,reload,null,{category:'raw',...shared.draft},data.pages);
+    if(!data.external&&!offline)add('현재 내용 공유',edit);
+    if(shared.editDraft){
+      shared.editDraft=false;
+      if(!data.local||data.external||offline)toast('현재 공용 위키에 저장할 수 없습니다.');
+      else queueMicrotask(()=>{if(host.isConnected)edit()});
+    }
+  }
   if(data.external){
     const label=document.createElement('span');
     label.textContent=data.available?'기존 LLM 위키 · 읽기 전용':'위키 검사 실패 · 폴더와 문서 형식을 확인하세요.';
@@ -300,7 +311,7 @@ function sharedSettings(host,data,shared,reload){
   tools.className='mw-settings';
   tools.innerHTML=`<h2>문서 저장 위치</h2>
     <p></p>
-    <details><summary tabindex="0">저장소 변경 및 외부 위키 연결</summary>
+    <details><summary>저장소 변경 및 외부 위키 연결</summary>
     <small>Obsidian 없이도 허브에 저장됩니다. 보관함을 연결하면 그 안의 Hub Wiki 폴더로 전환합니다. 기존 문서는 이동하지 않습니다.</small>
     <button data-discover>Obsidian 보관함 찾기</button><div data-vaults role="status"></div>
     <button data-bind>보관함 선택</button><button data-default>허브 기본 저장소로 전환</button>
@@ -364,6 +375,7 @@ function sharedSettings(host,data,shared,reload){
   tools.querySelector('[data-discover]').onclick=async e=>{
     const button=e.currentTarget, list=tools.querySelector('[data-vaults]');
     button.disabled=true;
+    list.textContent='보관함을 찾고 있습니다…';
     try{
       const {vaults}=await shared.call('vaults');
       list.textContent=vaults.length?'':'사용 가능한 보관함이 없습니다. 폴더를 직접 선택하세요.';

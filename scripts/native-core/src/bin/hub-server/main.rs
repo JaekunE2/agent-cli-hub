@@ -56,6 +56,7 @@ mod lifecycle;
 mod project_memory;
 mod local_llm;
 mod snippets;
+mod mini;
 mod code;
 mod structured;
 mod backup;
@@ -133,6 +134,7 @@ async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         .merge(project_memory::routes())
         .merge(local_llm::routes())
         .merge(snippets::routes())
+        .route("/api/mini-note",axum::routing::post(mini::sync))
         .merge(code::routes())
         .merge(workspace::routes())
         .merge(structured::routes())
@@ -147,6 +149,8 @@ async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         .route("/api/diagnostics/report",post(diagnostics::report::handler)
             .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
         .route("/api/upload",post(upload::local))
+        .route("/api/wiki-media",get(upload::wiki::read).post(upload::wiki::save)
+            .layer(axum::extract::DefaultBodyLimit::max(16*1024*1024)))
         .route("/api/git/target",get(git_review::get).post(git_review::set))
         .route("/api/git/workspace",get(git_review::get))
         .route("/api/git/review",get(git_review::get))
@@ -240,6 +244,7 @@ async fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         .route("/api/artifact-reviews",get(store::artifacts::reviews::get).post(store::artifacts::reviews::post))
         .route("/api/artifacts",get(store::artifacts::list))
         .route("/api/artifacts/add",post(store::artifacts::add))
+        .route("/api/artifacts/converted",post(store::artifacts::converted).layer(axum::extract::DefaultBodyLimit::max(20*1024*1024)))
         .route("/api/artifacts/check",post(store::artifacts::check))
         .route("/api/artifacts/hide",post(store::artifacts::hide))
         .route("/api/artifacts/open-native",post(store::artifacts::open_native))

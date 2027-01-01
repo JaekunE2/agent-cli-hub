@@ -14,8 +14,19 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
    await p.goto(app.url+'/#projects');
    const board=p.locator('.pj-board');
    await board.waitFor();
-   if(width<=390) assert.ok((await board.boundingBox()).y<400);
-   if(width===1440) assert.equal(await board.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+   if(width<=390){
+    const initial=await p.getAttribute('html','data-theme')||'system';
+    for(const theme of ['light','dark','black','neural','matrix']){
+     await p.evaluate(t=>applyTheme(t,{remote:true}),theme);
+     await p.evaluate(()=>document.fonts.ready.then(()=>true));
+     assert.equal(await p.getAttribute('html','data-theme'),theme);
+     const y=(await board.boundingBox()).y;
+     assert.ok(y<400,theme+' '+width+' board top '+y);
+     assert.ok(await p.locator('#view').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    }
+    await p.evaluate(t=>applyTheme(t,{remote:true}),initial);
+   }
+   if(width>=1280) assert.equal(await board.evaluate(e=>e.scrollWidth-e.clientWidth),0);
    await p.press('[data-pjtab=board]','ArrowRight');await p.keyboard.press('Enter');
    const active=p.locator('[data-flow-reader] select');
    await p.waitForSelector('.flow-node[data-reading]');

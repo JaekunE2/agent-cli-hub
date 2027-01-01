@@ -39,10 +39,15 @@ async function wikiIngest({pages,call,ask,status,schema},title,text,tools={wikiD
   await call('compile',{raw,sourceHash:source.sourceHash,items:updates});
   return updates.map(u=>u.category+'/'+u.title+'.md');
 }
-function sharedEditor(call,reload,page,draft={}){
+async function sharedEditor(call,reload,page,draft={},catalog){
+  const topDrawer=()=>Array.from(document.querySelectorAll('.drw-backdrop')).at(-1);
+  const owner=topDrawer();
+  const {wikiEditor,editorHTML}=await import('./wiki-editor.js');
+  if(topDrawer()!==owner)return;
+  const marker='<!-- hub-format:html -->\n';
   let dirty=!!draft.text,saving=false;
   const d=openDrawer({title:page?'공용 문서 편집':'공용 문서 만들기',width:760,focus:true,
-    beforeClose:()=>!saving&&(!dirty||confirmHubMessage('작성 중인 공용 문서를 닫을까요?')),
+    beforeClose:()=>!saving&&(!dirty||confirmHubMessage('저장하지 않은 변경 사항을 버릴까요?')),
     bodyHTML:`<div class="shared-editor">
       <small>이 허브의 사용자가 함께 읽고 편집합니다. 개인 정보와 인증 정보는 제외하세요.</small>
       <label>문서 이름<input maxlength="100" placeholder="예: 배포 기준"></label>
@@ -51,44 +56,47 @@ function sharedEditor(call,reload,page,draft={}){
         <option value="comparisons">비교</option><option value="queries">질문 · 답변</option>
         <option value="raw">원문 보관 · 저장 후 읽기 전용</option>
       </select></label>
-      <label>본문<textarea rows="12" placeholder="내용을 작성하세요. Markdown을 사용할 수 있습니다."></textarea></label>
-      <small>다른 위키 문서를 연결하려면 [[문서 이름]]을 입력하세요.</small>
-      <select hidden aria-label="이전 버전 불러오기"></select><p role="status"></p></div>`,
+      ${editorHTML}
+      <p role="status"></p></div>`,
     footerHTML:'<button data-drw-close>취소</button><button class="primary" data-publish>공용으로 저장</button>'});
-  const q=s=>d.querySelector(s),name=q('input'),text=q('textarea'),versions=q('[aria-label="이전 버전 불러오기"]'),msg=q('[role=status]');
+  const q=s=>d.querySelector(s),name=q('input'),text=q('textarea'),msg=q('[role=status]');
   name.value=page?.id.slice(0,-3)||draft.title||'';
   name.disabled=!!page;
   q('[data-category]').hidden=!!page;
   q('[data-category] select').value=draft.category||'concepts';
-  text.value=draft.text??page?.text??'';
-  name.oninput=text.oninput=()=>{dirty=true};
-  const history=version=>call('history',{id:page.id,version});
-  if(page)history().then(data=>{
-    if(!data.versions.length)return;
-    versions.hidden=false;
-    versions.add(new Option('이전 버전 불러오기',''));
-    for(const id of data.versions)versions.add(new Option(new Date(+id.slice(0,13)).toLocaleString(),id));
-  }).catch(e=>msg.textContent=e.message);
-  versions.onchange=async()=>{
-    const id=versions.value;
-    versions.value='';
-    if(!id||saving||dirty&&!await confirmHubMessage('작성 중인 본문을 이전 버전으로 바꿀까요?'))return;
-    const before=text.value;
-    try{
-      const result=await history(id);
-      if(text.value!==before||saving)return;
-      text.value=result.text;dirty=true;
-      msg.textContent='이전 버전을 불러왔습니다. 저장하면 반영됩니다.';
-    }catch(e){msg.textContent=e.message}
-  };
+  text.removeAttribute('maxlength');
+  const category=q('[data-category] select');
+  const content=()=>(q('[data-format]').value==='html'?marker:'')+text.value;
+  const change=()=>{dirty=true;msg.textContent='저장 안 됨'};
+  const editor=wikiEditor(q,change,()=>{
+    if(!page||dirty)return toast('현재 문서를 저장한 뒤 연결 문서를 추가하세요.');
+    sharedEditor(call,reload,null,{text:'상위 문서: '+wikiLink(page.id)+'\n\n'});
+  });
+  const load=value=>editor.load(value.startsWith(marker)?
+    {body:value.slice(marker.length),format:'html'}:{body:value,format:'markdown'});
+  load(draft.text??page?.text??'');
+  name.oninput=category.onchange=change;
+  const links=q('[data-crosslink]');
+  links.add(new Option('문서 연결',''));
+  (catalog?Promise.resolve({pages:catalog}):call('list')).then(({pages})=>{
+    if(!links.isConnected)return;
+    for(const item of pages||[])if(item.id!==page?.id)links.add(new Option(item.title||item.id,item.id.slice(0,-3)));
+  }).catch(()=>{links.disabled=true});
+  d.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){
+      e.preventDefault();q('[data-publish]').click();
+    }
+  });
   q('[data-publish]').onclick=async()=>{
+    if(q('.wk-editor').ariaBusy==='true')return toast('첨부가 끝나면 저장하세요.');
+    q('.shared-editor').inert=true;
     saving=text.readOnly=q('[data-publish]').disabled=true;
     msg.textContent='저장 중…';
     try{
-      const result=await call('save',{title:name.value,text:text.value,id:page?.id,revision:page?.revision,category:q('[data-category] select').value});
+      const result=await call('save',{title:name.value,text:content(),id:page?.id,revision:page?.revision,category:q('[data-category] select').value});
       if(result.warning)toast(result.warning);
       d.close(true);await reload(result.id);
     }catch(e){msg.textContent=e.message}
-    finally{saving=text.readOnly=q('[data-publish]').disabled=false}
+    finally{q('.shared-editor').inert=false;saving=text.readOnly=q('[data-publish]').disabled=false}
   };
 }

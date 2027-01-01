@@ -26,5 +26,6 @@ const examples=JSON.parse(fs.readFileSync(path.join(dir,'examples.json'),'utf8')
   }
   fs.writeFileSync(path.join(dir,'thumbs.json'),JSON.stringify(thumbs))
   console.log(Object.keys(thumbs).length,'samples',errors.slice(0,3))
+  if(errors.length)process.exitCode=1
  }finally{await b.close()}
 })()

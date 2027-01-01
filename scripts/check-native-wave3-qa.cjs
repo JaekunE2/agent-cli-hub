@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const startServer = require('./native-server-fixture.cjs');
@@ -21,25 +20,10 @@ async function main() {
   fs.writeFileSync(path.join(dir, '.token'), key, { flag: 'wx' });
   seedUi(dir, true);
 
-  // Mock local Discord webhook receiver
-  let discordHits = 0;
-  let discordContentType = '';
-  let discordBodyBytes = 0;
-  const mockDiscord = http.createServer((req, res) => {
-    discordHits++;
-    discordContentType = req.headers['content-type'] || '';
-    let n = 0;
-    req.on('data', (c) => { n += c.length; });
-    req.on('end', () => {
-      discordBodyBytes = n;
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end('{"id":"mock-msg"}');
-    });
-  });
-  await new Promise((r) => mockDiscord.listen(0, '127.0.0.1', r));
-  const discordPort = mockDiscord.address().port;
-
+  const mock=await require('./native-diagnostics-mock.cjs')(dir,key);
   const prevEnv = {
+    NO_PROXY: process.env.NO_PROXY,
+    no_proxy: process.env.no_proxy,
     USERPROFILE: process.env.USERPROFILE,
     HOME: process.env.HOME,
     APPDATA: process.env.APPDATA,
@@ -47,6 +31,8 @@ async function main() {
     HUB_DISCORD_WEBHOOK_ALLOW_LOCAL: process.env.HUB_DISCORD_WEBHOOK_ALLOW_LOCAL,
   };
   Object.assign(process.env, {
+    NO_PROXY:'127.0.0.1,localhost',
+    no_proxy:'127.0.0.1,localhost',
     USERPROFILE: dir,
     HOME: dir,
     APPDATA: dir,
@@ -58,7 +44,7 @@ async function main() {
   let browser = null;
   const results = {};
   try {
-    server = await startServer(dir, key, null, null, true);
+    server = await startServer(dir, key, null, null, 'side');
     const headers = { 'x-token': key, 'content-type': 'application/json' };
 
     // #61 + K5: /api/system/verify-integrity
@@ -68,6 +54,8 @@ async function main() {
     assert.ok(['dev', 'installed'].includes(intJson.mode), 'mode valid: ' + JSON.stringify(intJson));
     assert.equal(typeof intJson.restartPending, 'boolean', 'restartPending boolean');
     assert.ok(intJson.audit && intJson.audit.checkedAt, 'audit summary present');
+    assert.equal(intJson.ok,true,'unexpected missing or changed files: '+[...intJson.missing,...intJson.modified].join(','));
+    assert.ok(intJson.checked >= 3 && intJson.checked===intJson.okCount);
     results.integrity = { mode: intJson.mode, checked: intJson.checked, okCount: intJson.okCount, restartPending: intJson.restartPending };
 
     // #29: /api/system/update exposes live progress & restartPending
@@ -79,39 +67,10 @@ async function main() {
     assert.ok(updJson.local && typeof updJson.local.isGitRepo === 'boolean', 'update local.isGitRepo');
     results.updateApi = { restartPending: updJson.restartPending, isGitRepo: updJson.local.isGitRepo, hasPreflight: Boolean(updJson.preflight) };
 
-    // #33: forged image rejected with 400
-    const forgedRes = await server.api('diagnostics/report', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        note: 'forged test',
-        attachments: [{ name: 'fake.png', mime: 'image/png', dataBase64: Buffer.from('not a real png!').toString('base64') }],
-      }),
+    // #33: real Rust report generation with isolated CHBook and Discord receivers.
+    results.diagnosticsReport=await require('./native-diagnostics-check.cjs')({
+      server,headers,dir,key,mock,png:TINY_PNG_B64,
     });
-    assert.equal(forgedRes.status, 400, 'forged png must return 400');
-
-    // #33: valid PNG + secret scrubbing + CHBook staging + mock Discord multipart
-    const repRes = await server.api('diagnostics/report', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        note: `error check Bearer secret-token-12345 ${key}`,
-        attachments: [{ name: 'ok.png', mime: 'image/png', dataBase64: TINY_PNG_B64 }],
-        stageChbook: true,
-        sendDiscord: true,
-        webhookUrl: `http://127.0.0.1:${discordPort}/api/webhooks/123/abc`,
-      }),
-    });
-    const repJson = await repRes.json();
-    assert.equal(repRes.status, 200, 'diagnostics/report status: ' + JSON.stringify(repJson));
-    assert.equal(repJson.ok, true);
-    assert.ok(repJson.zipBytes > 0, 'zipBytes > 0');
-    assert.equal(repJson.attachmentCount, 1);
-    assert.ok(repJson.scrubbedCount >= 1, 'secrets scrubbed');
-    assert.equal(repJson.chbook?.staged, true, 'chbook staged');
-    assert.ok(discordHits === 1 && discordContentType.startsWith('multipart/form-data; boundary='), 'discord multipart sent');
-    assert.ok(discordBodyBytes > repJson.zipBytes, 'multipart includes zip');
-    results.diagnosticsReport = { zipBytes: repJson.zipBytes, scrubbedCount: repJson.scrubbedCount, discordHits, chbookStaged: repJson.chbook?.staged };
 
     // #15: /api/session/backup validate & traversal reject
     const valOk = await (await server.api('session/backup', {
@@ -134,18 +93,22 @@ async function main() {
     results.remoteLsInjectionRejected = true;
 
     // Playwright UI checks (1280px & 390px)
-    browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    browser = await chromium.launch({ headless: true, args:['--disable-gpu'] });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, serviceWorkers:'block' });
+    page.setDefaultTimeout(10000);
+    await page.route('**/*',r=>new URL(r.request().url()).origin==='http://127.0.0.1:'+server.port?r.continue():r.abort());
     const consoleErrors = [];
     const pageErrors = [];
-    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(new URL(m.location().url || page.url()).pathname.split('/').slice(0,4).join('/') + ':' + m.location().lineNumber); });
     page.on('pageerror', (e) => pageErrors.push(String(e)));
 
     await page.goto(`http://127.0.0.1:${server.port}/?t=${encodeURIComponent(key)}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#side', { timeout: 10000 });
     await page.waitForTimeout(450);
 
-    // #61 & #33 buttons visible & open drawers
+    // #61 & #33 live in Settings > System.
+    await page.evaluate(() => select({ kind: 'appearance', focusSection: 'system' }));
+    await page.locator('#sgSystem').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#btnBugReport').isVisible(), true, '#btnBugReport visible');
     assert.equal(await page.locator('#btnHubCheck').isVisible(), true, '#btnHubCheck visible');
 
@@ -157,10 +120,9 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
 
-    await page.locator('#btnBugReport').click();
-    await page.waitForSelector('.drw-backdrop', { timeout: 5000 });
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(150);
+    for(const width of [1280,390]){
+      await require('./native-diagnostics-ui.cjs')(page,width,mock,TINY_PNG_B64);
+    }
     results.integrityAndBugDrawersOk = true;
 
     // #8 & #28: addon-gate & F_Converter built-in
@@ -187,13 +149,16 @@ async function main() {
 
     assert.equal(pageErrors.length, 0, 'Page errors: ' + JSON.stringify(pageErrors));
     results.pageErrors = pageErrors.length;
+    assert.deepEqual(consoleErrors, [], 'Console errors: ' + JSON.stringify(consoleErrors));
     results.consoleErrors = consoleErrors;
     console.log('WAVE3_QA_OK', JSON.stringify(results));
   } finally {
     if (browser) await browser.close();
     if (server) await server.stop(true);
-    mockDiscord.close();
-    Object.assign(process.env, prevEnv);
+    await mock.close();
+    for (const [name,value] of Object.entries(prevEnv)) {
+      if (value===undefined) delete process.env[name]; else process.env[name]=value;
+    }
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

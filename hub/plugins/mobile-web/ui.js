@@ -62,13 +62,14 @@ async function connectNotificationWorker() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return; // plain http (e.g. a Tailscale IP): no SW, no share target
   // Direct connections share app-core's worker. Relay registration is on demand.
   navigator.serviceWorker.addEventListener('message', async e => {
-    if (e.data?.type !== 'hub-push-open' || e.source !== navigator.serviceWorker.controller) return;
+    if (e.data?.type !== 'hub-push-open' || !e.source || e.source !== navigator.serviceWorker.controller) return;
     const match = /^(term|structured|gemini|recent):([\w.-]{1,200})$/.exec(e.data.target);
     if (!match) return;
     const [,kind,id] = match;
     if (kind==='term' && !terminalExists(id)) await refreshOverview();
     if (kind==='term' && !terminalExists(id)) return toast('종료된 터미널입니다.');
     if (state.sel.kind !== kind || String(state.sel.id) !== id || state.tab !== 'chat') select({kind,id},'chat');
+    if (kind==='term' && e.data.replyId) window.HubSessionPush?.openReply?.(e.data);
   });
   // Android Chrome refuses `new Notification()` in a page ("use ServiceWorkerRegistration.showNotification"):
   // the hub's completion notifications go through the service worker there

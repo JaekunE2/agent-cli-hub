@@ -1,15 +1,17 @@
 'use strict';
 const fs=require('node:fs'),a=require('node:assert/strict');
+const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 module.exports=async({cwd,req,id})=>{
   const file=cwd+'/data/projects.json',data=JSON.parse(fs.readFileSync(file));
   const content='이전 대화'.repeat(3500);
   const chat={id:'q1',agent:'codex',account:'fixture-owner',title:'저장 대화',
     messages:[{role:'user',text:'자료 확인',ts:40},{role:'assistant',text:content,ts:45}]};
   const raw=JSON.stringify(chat.messages.map(m=>m.text));
-  chat.bodyRef=require('node:crypto').createHash('sha256').update(raw).digest('hex');
+  chat.bodyRef=sha(raw);
   chat.messages=chat.messages.map(({text,...meta})=>meta);
   fs.mkdirSync(file+'.chats',{recursive:true});
-  fs.writeFileSync(file+'.chats/'+chat.bodyRef+'.json',raw);
+  const body=file+'.chats/'+chat.bodyRef+'.json';
+  fs.writeFileSync(body,raw);
   a(chat.bodyRef);
   data.hidden=['hidden-session'];
   data.links[id]={ids:[],leaderTurns:[{id:'one',prompt:'검토',reply:'확인',taskIds:['first']}],
@@ -18,7 +20,9 @@ module.exports=async({cwd,req,id})=>{
   fs.writeFileSync(file,JSON.stringify(data));
   const proof={id:'v1',project:id,task:'first',status:'pass',group:'proof',kind:'behavior',
     path:cwd,workspace:cwd,criteria:{behavior:'카드 열기'},createdAt:100};
-  fs.writeFileSync(cwd+'/data/verification-runs.json',JSON.stringify([proof,{...proof,status:'fail',createdAt:80}]));
+  const save=()=>fs.writeFileSync(cwd+'/data/verification-runs.json',
+    JSON.stringify([proof,{...proof,id:'v0',status:'fail',createdAt:80}]));
+  save();
   const api=(op,suffix='',status=200,role='full')=>req('/api/projects/'+op+'?projectId='+id+'&taskId=first'+suffix,null,status,role);
   const v=await api('task-chat');
   a.equal(v.chats.length,1);
@@ -26,13 +30,28 @@ module.exports=async({cwd,req,id})=>{
   a((await api('task-chat','&since='+v.tag)).unchanged);
   a.equal((await api('task-chat-status')).states[0].state,'reply');
   a.equal((await api('leader')).turns[0].prompt,'검토');
-  a.equal((await api('behavior-verification')).behavior,'pass');
+  const status=async expected=>a.equal((await api('behavior-verification')).behavior,expected);
+  await status('unknown');
+  const st=fs.statSync(cwd,{bigint:true});
+  const binding={path:cwd,source:cwd,key:process.platform==='win32'?cwd.toLowerCase():cwd,identity:st.dev+':'+st.ino};
+  fs.writeFileSync(cwd+'/data/workspace-contexts.json',JSON.stringify({schemaVersion:1,
+    trustedFolders:[{id:'trusted',binding}],sessionFolders:{},trustRevision:1}),{flag:'wx'});
+  const src='require("node:test")("card",()=>{})';
+  proof.path='card.test.cjs';
+  const test=cwd+'/'+proof.path;
+  fs.writeFileSync(test,src,{flag:'wx'});
+  proof.version=sha(src);
+  save();
+  await status('pass');
+  fs.writeFileSync(test,src.replace('card','edit'));
+  await status('unknown');
+  fs.writeFileSync(test,src);
+  await status('pass');
   a.equal((await api('task-result')).output,'완료 기록');
   a.equal((await api('task-reply')).canSend,false);
   await api('task-chat','',403,'readonly');
-  const body=file+'.chats/'+chat.bodyRef+'.json',original=fs.readFileSync(body);
   fs.writeFileSync(body,'[]');
   await api('task-chat','',503);
-  fs.writeFileSync(body,original);
-  console.log('PASS saved chat, hidden session, file integrity, result, checks and leader');
+  fs.writeFileSync(body,raw);
+  console.log('PASS card history, privacy and evidence');
 };

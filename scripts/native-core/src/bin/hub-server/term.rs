@@ -11,6 +11,17 @@ pub(crate) fn keep_fast(source:&Value,dest:&mut Value){
     }
 }
 
+// Expose a match, never the app's private launch arguments. A rebind invalidates the pin.
+fn app_pinned(meta:&Value,sid:&Value)->bool{
+    if !meta["appId"].as_str().is_some_and(|s|!s.is_empty())||
+        !sid.as_str().is_some_and(|s|!s.is_empty()){return false}
+    if let Some(pin)=meta.get("appPinnedSessionId"){return pin==sid}
+    let flag=match meta["agent"].as_str(){
+        Some("agy")=>"--conversation",Some("claude")=>"--resume",Some("codex")=>"resume",_=>return false
+    };
+    meta["args"].as_array().is_some_and(|args|args.windows(2).any(|v|v[0]==flag&&v[1]==*sid))
+}
+
 pub fn display(term:&Value,meta:&Value)->Value {
     let mut out=json!({
         "id":term["id"],"pid":term["pid"],"cols":term["cols"],"rows":term["rows"],
@@ -72,6 +83,7 @@ pub fn display(term:&Value,meta:&Value)->Value {
         out["sessionId"]=json!(sid);
         out["hibernation"]=json!(true);
     }
+    if app_pinned(meta,&out["sessionId"]){out["appPinned"]=json!(true)}
     out["appReady"]=json!(term["exited"].is_null()&&term["pid"].as_u64().is_some_and(|p|p>0)
         &&meta["projectTask"].is_null()&&meta["operator"]!=true&&meta["remoteRun"].is_null()&&meta["hibernation"].is_null()
         &&matches!(meta["agent"].as_str(),Some("codex"|"claude"|"agy"))
@@ -79,6 +91,22 @@ pub fn display(term:&Value,meta:&Value)->Value {
         &&(meta["queuedChat"].is_null()||meta["queuedChat"].as_array().is_some_and(Vec::is_empty))
         &&out["status"]=="idle"&&(recent||out["lastInputAt"]==0));
     out
+}
+
+#[test]
+fn app_pin_follows_only_the_linked_conversation(){
+    for (agent,flag) in [("agy","--conversation"),("claude","--resume"),("codex","resume")]{
+        let mut meta=json!({"appId":"demo","agent":agent,"sessionId":"s1","args":[flag,"s1","private"]});
+        let row=display(&Value::Null,&meta);
+        assert_eq!(row["appPinned"],true);
+        assert!(!row.to_string().contains("private"));
+        meta["sessionId"]=json!("s2");
+        assert!(display(&Value::Null,&meta)["appPinned"].is_null());
+        meta["appPinnedSessionId"]=json!("s2");
+        assert_eq!(display(&Value::Null,&meta)["appPinned"],true);
+        meta["sessionId"]=json!("s1");
+        assert!(display(&Value::Null,&meta)["appPinned"].is_null());
+    }
 }
 
 #[test]

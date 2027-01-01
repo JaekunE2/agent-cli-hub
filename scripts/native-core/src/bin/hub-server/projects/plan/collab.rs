@@ -6,6 +6,7 @@ mod members;
 mod messages;
 mod threads;
 mod claims;
+mod board;
 mod notices;
 mod events;
 mod reviews;

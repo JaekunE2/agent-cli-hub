@@ -75,16 +75,7 @@ Function CheckDirectory
   StrCpy $3 $INSTDIR
   IfFileExists "$INSTDIR\agent-cli-hub.exe" 0 +2
   StrCpy $Updating 1
-  !insertmacro Available "agent-cli-hub.exe"
-  !insertmacro Available "runtime\node.exe"
-  !insertmacro Available "runtime\ai-usage.exe"
-  !insertmacro Available "runtime\ptyhost.exe"
-  !insertmacro Available "runtime\hub-import.exe"
-  !insertmacro Available "runtime\hub-server.exe"
-  !insertmacro Available "runtime\hub-native.node"
-  !insertmacro Available "runtime\research-hook.exe"
-  !insertmacro Available "runtime\verify-bib.exe"
-  !insertmacro Available "runtime\paper-review.exe"
+  !insertmacro CheckHubFilesAvailable
   System::Call 'shlwapi::PathIsRelativeW(w r3)i.r0'
   StrCmp $0 0 0 invalid
   System::Call 'shlwapi::PathIsRootW(w r3)i.r0'

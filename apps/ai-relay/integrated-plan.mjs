@@ -1,13 +1,10 @@
 import {round,discussionPrompt} from './discussion.mjs'
 import {reviewInstruction} from './integrated-review.mjs'
-import {createRequire} from 'node:module'
-import {join} from 'node:path'
-import {hubDir} from './config.mjs'
-const {sanitizeShareText}=createRequire(import.meta.url)(join(hubDir,'session-share.js'))
+import {hasSecrets} from './workflow-guard.mjs'
 export function clean(value,max){
   if(typeof value!=='string'||!value.trim()||value.length>max)throw Error('내용이 없거나 길이 제한을 넘었습니다.')
   const s=value.trim()
-  if(sanitizeShareText(s,{maskPaths:false})!==s||/hub-(dispatch|pickle|read|artifact|schedule)|@(?:dots|muse|F\d+)|\[AI Relay /i.test(s))
+  if(hasSecrets(s)||/hub-(dispatch|pickle|read|artifact|schedule)|@(?:dots|muse|F\d+)|\[AI Relay /i.test(s))
     throw Error('민감 정보나 자동 실행 명령이 포함되어 중단했습니다.')
   return s
 }

@@ -29,6 +29,7 @@ pub(super) fn entries(key:&str,details:bool)->Result<V,Fail>{
         }
         linked::add(key,&e,&mut items);
         items.sort_by_key(|v|(v["source"]!="pinned",std::cmp::Reverse(v["mtime"].as_u64())));
+        if details{crate::projects::details::verification::artifact::describe(key,&mut items)}
         let mut result=json!({"session":key,"items":items});
         if details{result["missing"]=V::Array(missing)}
         Ok(result)
@@ -49,6 +50,6 @@ pub async fn download(h:HeaderMap,State(hub):State<Hub>,Query(q):Query<Params>)-
         if dl&&!pinned{
             let _=storage::change(&key,|entry|pins::put(entry,&key,&json!({"path":path,"via":"download"}),false));
         }
-        stream::reply(file,&info,&h,dl)
+        stream::artifact(file,&info,&h,&q)
     }).await.map_err(|_|error())?
 }

@@ -100,6 +100,7 @@ async function main() {
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     const pageErrors = [];
+    page.on('console',m=>{if(m.type()==='error') pageErrors.push(new URL(m.location().url || page.url()).pathname.split('/').slice(0,4).join('/'))});
     page.on('pageerror', (e) => pageErrors.push(String(e)));
     await page.goto(`http://127.0.0.1:${server.port}/?t=${encodeURIComponent(key)}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#side', { timeout: 10000 });

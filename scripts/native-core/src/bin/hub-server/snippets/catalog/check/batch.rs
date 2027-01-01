@@ -41,14 +41,11 @@ fn execute(root:&Path)->R<()>{
         return Err((Code::SERVICE_UNAVAILABLE,
             "SkillEvaluator(uvx)가 준비되지 않았습니다. `npm --prefix hub run skill:setup`을 실행하거나 검사기를 '자동'/'로컬 정적 규칙'으로 전환하세요."));
     }
-    if matches!(configured,"cli"|"api"){
-        return Err((Code::NOT_IMPLEMENTED,
-            "선택한 CLI/API 스킬 검사기는 아직 연결되지 않았습니다. '자동' 또는 '로컬 정적 규칙'을 선택하세요."));
-    }
-    let effective=if configured=="creator"{"creator"}else if configured=="skillevaluator"||configured=="auto"&&ready{"skillevaluator"}else{"local"};
+    let effective=if configured=="merged"{"merged"}else if configured=="creator"{"creator"}else if configured=="skillevaluator"||configured=="auto"&&ready{"skillevaluator"}else{"local"};
     let fallback_reason=if configured=="auto"&&!ready{s(&probe,"reason")}else{""};
     update(|v|{
         v["runner"]=json!(effective);
+        v["reviewRequired"]=json!(matches!(configured,"cli"|"api"));
         if !fallback_reason.is_empty(){v["fallbackReason"]=json!(fallback_reason)}
     })?;
     let path=root.join("skills");

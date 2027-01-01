@@ -1,110 +1,16 @@
 use regex::Regex;
-use serde_json::{json, Value as V};
+use serde_json::Value as V;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        LazyLock,
-    },
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::{BTreeMap, HashMap},sync::LazyLock};
 
-pub const DEFAULT_SPILL_THRESHOLD: usize = 16_000;
-pub const DEFAULT_SPILL_PREVIEW: usize = 1_200;
 pub const DEFAULT_PROMPT_CHAR_BUDGET: usize = 120_000;
 pub const MIN_PROMPT_CHAR_BUDGET: usize = 4_000;
 pub const MAX_PROMPT_CHAR_BUDGET: usize = 400_000;
 
-static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
 static NORM_HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b0x[0-9a-fA-F]+\b").unwrap());
 static NORM_LONG_HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9a-fA-F]{16,}\b").unwrap());
 static NORM_NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b\d+\b").unwrap());
 static NORM_WS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub struct SpillPolicy {
-    pub threshold_chars: usize,
-    pub preview_chars: usize,
-}
-
-impl Default for SpillPolicy {
-    fn default() -> Self {
-        Self {
-            threshold_chars: DEFAULT_SPILL_THRESHOLD,
-            preview_chars: DEFAULT_SPILL_PREVIEW,
-        }
-    }
-}
-
-pub fn default_spill_dir() -> PathBuf {
-    std::env::temp_dir().join("agent-cli-hub-spill")
-}
-
-fn preview_slice(raw: &str, max_chars: usize) -> String {
-    raw.chars().take(max_chars).collect()
-}
-
-fn spill_file_name(raw: &str) -> String {
-    let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let pid = std::process::id();
-    let mut hasher = Sha256::new();
-    hasher.update(pid.to_le_bytes());
-    hasher.update(seq.to_le_bytes());
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(raw.len().to_le_bytes());
-    hasher.update(raw.as_bytes());
-    let digest = crate::hex(&hasher.finalize());
-    format!("spill-{}.txt", &digest[..16])
-}
-
-#[allow(dead_code)]
-pub fn prune_with_policy(raw: &str, policy: &SpillPolicy, spill_dir: &Path) -> V {
-    if raw.len() <= policy.threshold_chars {
-        return json!({
-            "spilled": false,
-            "content": raw,
-        });
-    }
-    let preview_cap = policy.preview_chars.min(policy.threshold_chars.max(1));
-    let preview = preview_slice(raw, preview_cap);
-    if std::fs::create_dir_all(spill_dir).is_err() {
-        return json!({
-            "spilled": false,
-            "bytes": raw.len(),
-            "content": format!("{preview}\n[readback] spill directory unavailable"),
-        });
-    }
-    let file_path = spill_dir.join(spill_file_name(raw));
-    if std::fs::write(&file_path, raw.as_bytes()).is_err() {
-        return json!({
-            "spilled": false,
-            "bytes": raw.len(),
-            "content": format!("{preview}\n[readback] spill write failed"),
-        });
-    }
-    let path_str = file_path.to_string_lossy().into_owned();
-    json!({
-        "spilled": true,
-        "path": path_str,
-        "bytes": raw.len(),
-        "content": format!("{preview}\n[readback] full output saved to {path_str}"),
-    })
-}
-
-pub fn prune_tool_result(raw: &str, threshold_chars: usize, spill_dir: &Path) -> V {
-    let policy = SpillPolicy {
-        threshold_chars,
-        preview_chars: DEFAULT_SPILL_PREVIEW.min(threshold_chars.max(1)),
-    };
-    prune_with_policy(raw, &policy, spill_dir)
-}
 
 fn canonicalize_json(value: &V) -> V {
     match value {
@@ -252,6 +158,7 @@ impl FailureMender {
 pub struct FailureCluster {
     pub key: String,
     pub count: usize,
+    pub kind: Option<&'static str>,
     pub sample_label: String,
 }
 
@@ -259,16 +166,31 @@ pub struct FailureCluster {
 #[allow(dead_code)]
 pub struct FailureClusterMatrix {
     clusters: BTreeMap<String, FailureCluster>,
+    build_groups: usize,
 }
 
 #[allow(dead_code)]
 impl FailureClusterMatrix {
     pub fn record(&mut self, raw_error: &str, hub_token: &str) -> &FailureCluster {
         let key = FailureMender::correlation_key(raw_error, hub_token);
+        self.increment(key, None, || FailureMender::safe_label(raw_error, hub_token, 120))
+    }
+
+    pub fn record_build(&mut self, key: String, kind: &'static str) -> Option<&FailureCluster> {
+        // Keep counting known causes even when a build produces too many distinct errors.
+        if !self.clusters.contains_key(&key) {
+            if self.build_groups >= 64 { return None }
+            self.build_groups += 1;
+        }
+        Some(self.increment(key, Some(kind), String::new))
+    }
+
+    fn increment(&mut self, key: String, kind: Option<&'static str>, label: impl FnOnce() -> String) -> &FailureCluster {
         let entry = self.clusters.entry(key.clone()).or_insert_with(|| FailureCluster {
             key,
             count: 0,
-            sample_label: FailureMender::safe_label(raw_error, hub_token, 120),
+            kind,
+            sample_label: label(),
         });
         entry.count = entry.count.saturating_add(1);
         entry
@@ -363,27 +285,6 @@ pub fn extract_system_prompt(messages: &[V]) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn spill_pruner_respects_threshold_and_writes_readback() {
-        let temp = tempfile::tempdir().unwrap();
-        let short = prune_tool_result("hello world", 32, temp.path());
-        assert_eq!(short["spilled"], false);
-        assert_eq!(short["content"], "hello world");
-
-        let long_raw = "A".repeat(200);
-        let spilled = prune_tool_result(&long_raw, 40, temp.path());
-        assert_eq!(spilled["spilled"], true);
-        assert_eq!(spilled["bytes"], 200);
-        let saved_path = spilled["path"].as_str().unwrap();
-        let content = spilled["content"].as_str().unwrap();
-        assert!(content.contains("[readback]"));
-        assert!(content.contains(saved_path));
-        let disk = std::fs::read_to_string(saved_path).unwrap();
-        assert_eq!(disk, long_raw);
-        let fname = Path::new(saved_path).file_name().unwrap().to_str().unwrap();
-        assert!(fname.starts_with("spill-") && fname.ends_with(".txt"));
-    }
 
     #[test]
     fn repeat_tool_tracker_fires_at_3_5_8_with_canonical_args() {

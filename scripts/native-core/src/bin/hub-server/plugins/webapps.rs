@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 mod entry;
 mod frame;
 mod bridge;
+mod hud;
+mod team;
 static APPS:OnceLock<Vec<V>>=OnceLock::new();
 pub(super) fn init(config:&V){
     let items=if config["webApps"].is_array(){rows(&config["webApps"])}else{rows(&config["apps"])};
@@ -40,4 +42,6 @@ pub(super) fn routes()->Router<Hub>{
         .route("/api/webapps/{id}/view/",get(frame::show))
         .route("/api/webapps/{id}/view/{*path}",get(frame::show))
         .route("/api/webapps/{id}/bridge/{op}",get(bridge::models).post(bridge::send))
+        .route("/api/webapps/ai-relay/team",post(team::call).layer(DefaultBodyLimit::max(60_000)))
+        .merge(hud::routes())
 }

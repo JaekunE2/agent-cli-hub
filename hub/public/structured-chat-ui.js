@@ -538,21 +538,53 @@ function mountLocalCompatibility(host, servers, perf) {
     <label class="chat-me-field">모델 <select data-check-model></select></label>
     <button type="button" class="ghost btn-sm" data-check-tools>호환성 검사</button>
   </div><div class="ums">선택한 서버의 모델에 예제만 보냅니다. 실제 파일 변경이나 명령 실행은 없습니다.</div>
-  <div role="status" class="ums"></div>`;
+  <div role="status" class="ums"></div>
+  <div class="chat-me-bar">
+    <label class="chat-me-field">서버 컨텍스트 한도 <select data-context-limit></select></label>
+    <button type="button" class="ghost btn-sm" data-context-apply>한도 저장</button>
+  </div><p class="ums" data-context-note role="status"></p>`;
   const server = $('[data-check-server]', box), model = $('[data-check-model]', box);
   const button = $('button', box), output = $('[role=status]', box);
   server.replaceChildren(...servers.map(s => new Option(s.label, s.id)));
-  model.onchange = () => { output.textContent = ''; };
+  const limit = $('[data-context-limit]', box), save = $('[data-context-apply]', box);
+  const note = $('[data-context-note]', box);
+  const describe = () => {
+    const entry = servers[server.selectedIndex], detected = entry.contextLengths?.[model.value];
+    const source = Number.isSafeInteger(detected) ? `모델 한도 ${detected.toLocaleString()}토큰 · ` : '';
+    const scope = entry.protocol === 'openai' ? '대화 기록 분량을 조정합니다.' : '대화 기록과 모델 요청의 num_ctx에 적용합니다.';
+    note.textContent = source + '서버의 모든 모델에 적용 · ' + scope;
+    save.disabled = server.disabled || Number(limit.value) === (perf[entry.id]?.maxContextTokens || 0);
+  };
+  limit.onchange = describe;
+  model.onchange = () => { output.textContent = ''; describe(); };
+  save.onclick = async () => {
+    const body = { action:'perf', id:server.value, maxContextTokens:Number(limit.value) || null };
+    server.disabled = model.disabled = button.disabled = limit.disabled = save.disabled = true;
+    note.textContent = '한도 저장 중…';
+    let error;
+    try {
+      const result = await api(localServerApi, { method:'POST', body, requireOk:true });
+      perf = result.perf;
+    } catch (e) { error = e.message; }
+    server.disabled = model.disabled = button.disabled = limit.disabled = false;
+    describe();
+    note.textContent = error || ('저장 완료 · ' + note.textContent);
+  };
   server.onchange = () => {
     const { models, id } = servers[server.selectedIndex];
     model.replaceChildren(...models.map(name => new Option(name, name)));
     if (models.includes(perf[id]?.model)) model.value = perf[id].model;
+    const selected = perf[id]?.maxContextTokens || 0;
+    const choices = [...new Set([4096, 8192, 16384, 32768, 65536, 131072, selected])].filter(Boolean).sort((a, b) => a - b);
+    limit.replaceChildren(new Option('서버 기본값', '0'), ...choices.map(n => new Option(
+      (n === 4096 ? '경량 · ' : '') + n.toLocaleString() + '토큰', String(n))));
+    limit.value = String(selected);
     model.onchange();
   };
   server.onchange();
   button.onclick = async () => {
     const body = { action: 'compatibility', id: server.value, model: model.value };
-    server.disabled = model.disabled = button.disabled = true;
+    server.disabled = model.disabled = button.disabled = limit.disabled = save.disabled = true;
     output.textContent = '도구 호출 검사 중… 단계당 15초, 전체 최대 60초';
     try {
       const { steps } = await api(localServerApi, { method: 'POST', body, requireOk: true, signal: AbortSignal.timeout(65000) });
@@ -566,7 +598,7 @@ function mountLocalCompatibility(host, servers, perf) {
       output.textContent = steps.map(s => labels[s.name] + ' ' + states[s.status] + (s.http ? ' ' + s.http : '')).join(' / ');
     } catch (error) {
       output.textContent = error.name === 'TimeoutError' ? '검사 시간 초과' : error.message;
-    } finally { server.disabled = model.disabled = button.disabled = false; }
+    } finally { server.disabled = model.disabled = button.disabled = limit.disabled = false; describe(); }
   };
 }
 
@@ -720,6 +752,11 @@ function mountStructuredChat(view, gen, chat) {
       <div class="chat-conn-bar"><span class="chat-conn-pill" title="${esc(chat.cwd)}">${agentIcon(chat.agent)}<span data-structured-model>${esc(chatName())}</span></span>
         ${chat.agent === 'local' ? '<label><span>추론 성능</span> <select aria-label="추론 성능" data-local-effort></select></label>' : ''}</div>
       <div class="chat-me-bar" role="status" data-structured-status></div>
+      <div class="chat-me-bar" data-structured-pending hidden>
+        <span role="status">전송 미확인 · 자동 재전송을 보류했습니다.</span>
+        <button type="button" class="btn-sm" data-check-delivery>접수 확인</button>
+        <button type="button" class="ghost btn-sm" data-dismiss-delivery>대기 해제</button>
+      </div>
       <div class="chat-me-bar" data-structured-prompt hidden></div>
       <div class="chat-queue-panel" data-structured-queue aria-label="메시지 전송 대기열" hidden></div>
       <div class="att-strip" data-structured-files hidden></div>
@@ -728,7 +765,7 @@ function mountStructuredChat(view, gen, chat) {
         <button type="button" class="ghost icon-btn btn-sm" data-structured-quote-clear aria-label="참조 해제">${ICO.close}</button>
       </div>
       <form class="chat-reply-in chat-comp-host">
-        <label class="ghost icon-btn btn-sm filebtn" title="파일 첨부">${ICO.clip}<input type="file" class="fpick sr-only" aria-label="파일 첨부" multiple></label>
+        ${HUB_TOOLS_MENU.attachmentButton()}
         <textarea rows="1" aria-label="메시지" placeholder="메시지 입력" maxlength="100000"></textarea>
         <button class="danger btn-sm" type="button" data-structured-stop hidden>중단</button>
         <button class="primary chat-send-btn" aria-label="대화 전송">${ICO.send || '전송'}</button>
@@ -879,7 +916,7 @@ function mountStructuredChat(view, gen, chat) {
     finally { pendingReferences.delete(key); draftParts.updateDraft?.(); }
   };
   attachFileInput($('.chat-shell', view), null, chat.cwd, { onFiles: attached.addFiles, onPaths: attached.addPaths });
-  bindFilePick(form, null, chat.cwd, { onFiles: attached.addFiles });
+  HUB_TOOLS_MENU.bindAttachments(form, chat.cwd, () => attached);
   const working = () => ['working', 'waiting', 'stopping'].includes(chat.status);
   const settingsVersion = () => ({ settingsRevision: chat.settingsRevision || 0 });
   const cursor = () => ({ compact: 1, ...settingsVersion(), after: chat.revision, offset: chat.partial.length, status: chat.status, phase: chat.phase || '', prompt: chat.prompt?.id || '', toolSeq: chat.toolSeq || 0, queue: (chat.queue || []).map(item => item.id).join(',') });
@@ -977,6 +1014,15 @@ function mountStructuredChat(view, gen, chat) {
   const lifetime = new AbortController();
   const delivery=chat.deliveryReceipts && typeof structuredDelivery==='function'
     ? structuredDelivery(id,body=>structuredPost(body,cursor(),AbortSignal.timeout(body.action==='receipt'?10000:45000))) : null;
+  const pendingBar=$('[data-structured-pending]',view);
+  $('[data-dismiss-delivery]',pendingBar).onclick=async()=>{
+    const item=delivery?.check();
+    if (!item || posting || !await confirmHubMessage('대화와 작업 결과를 직접 확인했나요? 대기를 해제해도 원래 요청은 취소되지 않습니다. 같은 내용을 다시 보내면 중복 실행될 수 있습니다.')) return;
+    if (gen!==viewGen || posting || delivery.check()!==item) return;
+    delivery.clear(item);
+    render();
+    input.focus({preventScroll:true});
+  };
   const reconnect=()=>{
     if(document.hidden || gen!==viewGen || posting)return;
     stopReceiving();
@@ -984,6 +1030,7 @@ function mountStructuredChat(view, gen, chat) {
     if(!item)return void listen(true);
     void request('receipt',item,item.draft,item.attachments,item.reference);
   };
+  $('[data-check-delivery]',pendingBar).onclick=reconnect;
   const visibilityChanged = () => document.hidden ? stopReceiving() : reconnect();
   const events = {signal:lifetime.signal};
   window.addEventListener('offline',stopReceiving,events);
@@ -1017,7 +1064,7 @@ function mountStructuredChat(view, gen, chat) {
       const next=action==='receipt'?await delivery.recover(params)
         : message && delivery?await delivery.send(body,{draft,attachments,reference,draftParts}):await structuredPost(body,cursor());
       if (message || action==='receipt') {
-        inputHistory?.sent(draft, { preserveNewerDraft: true });
+        if (draft) inputHistory?.sent(draft, { preserveNewerDraft: true });
         const source = message ? draftParts : params.draftParts;
         if (attachments.length) source.attached.discard(attachments);
         if (reference && source.quote===reference) {
@@ -1029,7 +1076,13 @@ function mountStructuredChat(view, gen, chat) {
       if (action === 'stop') window.hubStyleFx?.feedback?.(stop,'stop');
       applyUpdate(next);
       if (message || action==='receipt') {
+        const job=next.deliveryReceipt?.jobId;
+        if (action==='receipt' && !draft && job) {
+          const message=chat.messages.find(m=>m.role==='user'&&m.id===job)||chat.queue?.find(m=>m.id===job);
+          if (message && !quoted && !attached.hasItems()) draft=message.text;
+        }
         if (input.value.trim() === draft) ChatFeed.clearSent(input, host);
+        if (action==='receipt') toast('이전 메시지 · ' + (structuredStatus[next.deliveryReceipt?.state] || (next.deliveryReceipt?.state==='queued' ? '대기 중' : '접수 확인')));
         void refreshOverview();
       }
     } catch (error) {
@@ -1052,7 +1105,10 @@ function mountStructuredChat(view, gen, chat) {
     suggestComparison?.(input.value);
     const busy = working();
     const canQueue = chat.agent === 'local' && Number.isInteger(chat.toolSeq);
-    const disabled = posting || (busy && !canQueue) || pendingReferences.size > 0
+    const pending=delivery?.check();
+    pendingBar.hidden=!pending||Boolean(pending.sending);
+    for (const button of pendingBar.querySelectorAll('button')) button.disabled=posting;
+    const disabled = posting || !!pending || (busy && !canQueue) || pendingReferences.size > 0
       || attachmentLoading || attachmentFailed || (!input.value.trim() && !attachmentReady);
     if (send.disabled !== disabled) send.disabled = disabled;
   }
@@ -1226,7 +1282,10 @@ function mountStructuredChat(view, gen, chat) {
     stop.disabled = posting || chat.status === 'stopping';
     $('[data-local-run-settings]', view)?._syncRunSettings?.();
     if (effort) effort.disabled = posting || working() || effort.options.length < 2;
-    if (lastPrompt === chat.prompt?.id) return;
+    if (lastPrompt === chat.prompt?.id) {
+      if (chat.prompt?.localOnly) for (const b of prompt.querySelectorAll('button')) b.disabled = posting;
+      return;
+    }
     lastPrompt = chat.prompt?.id;
     prompt.replaceChildren();
     prompt.hidden = !chat.prompt;
@@ -1239,6 +1298,9 @@ function mountStructuredChat(view, gen, chat) {
       caption.style.maxHeight = '30dvh';
       caption.style.overflow = 'auto';
       caption.style.flexBasis = '100%';
+      caption.style.whiteSpace = 'pre-wrap';
+      caption.style.overflowWrap = 'anywhere';
+      if (chat.prompt.expiresAt) caption.textContent += '\n승인 기한 ' + new Date(chat.prompt.expiresAt).toLocaleTimeString();
     }
     prompt.append(caption);
     if (chat.prompt.persisted) {
@@ -1253,10 +1315,11 @@ function mountStructuredChat(view, gen, chat) {
     for (const { label, value } of [...buttons, ...(suggestions || [])]) {
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'ghost btn-sm'; button.textContent = chat.prompt.queued ? '답장 취소' : label;
+      button.disabled = posting && !!chat.prompt.localOnly;
       button.onclick = () => reply(value);
       prompt.append(button);
     }
-    if (suggestions) {
+    if (suggestions && !chat.prompt.localOnly) {
       const field = document.createElement('input'), button = document.createElement('button');
       field.type = secret ? 'password' : 'text';
       field.setAttribute('aria-label', '직접 답변');

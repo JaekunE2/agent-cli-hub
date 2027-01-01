@@ -1,4 +1,5 @@
 function render(append=false){
+ if(tab===4)return showScreens()
  const mode=$('mode').value,kind=$('kind').value,area=$('area').value
  const q=$('query').value.trim().toLowerCase()
  const match=s=>s.toLowerCase().includes(q)

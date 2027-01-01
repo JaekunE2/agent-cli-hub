@@ -49,7 +49,17 @@ module.exports=async({dir,work,h,key,terms,wait,post,one,multi,ide,bad,auto,root
   a.equal(missing.code,'MISSING_SOURCE');a.equal(missing.delivery,'not-sent');
   a.match(missing.error,/원래 CLI 계정/);a.equal((await terms()).length,0);
   a.equal(fs.existsSync(dir+'/data/project-prompts'),false);
+  // A cached display state cannot authorize a missing CLI store or block its restoration.
+  const record=root(dir)+'/conversations/'+one+'.db';
+  const original=fs.readFileSync(record);
+  a.ok(!(await view(one)).ideOnly);
+  fs.unlinkSync(record);
+  await resume(one,409);
+  a.equal(fs.existsSync(work+'/reopen.log'),false);
+  a.equal((await view(one)).ideOnly,true);
+  fs.writeFileSync(record,original,{flag:'wx'});
   const started=await resume(one);
+  a.ok(!(await view(one)).ideOnly);
   a.equal((await resume(one)).id,started.id);
   a.equal((await post('new',{kind:'agy',account:'agy-cli',resume:one,launchId:randomUUID()})).id,started.id);
   await quota.check(dir,api,one,true);

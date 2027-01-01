@@ -1,71 +1,59 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { chromium } = require('playwright');
-const { createWorkspacePrefs } = require('../routes-workspace-prefs');
-
-(async () => {
-  const store = createWorkspacePrefs({});
-  let shared = false;
-  const app = await require('./browser-fixture')({list:()=>[], hidden:()=>new Set()}, async (url, req, res) => {
-    if (url.pathname !== '/api/ui-prefs') return;
-    const read = async () => {
-      let data = '';
-      for await (const chunk of req) data += chunk;
-      return JSON.parse(data);
-    };
-    if (!shared) {
-      res.end(JSON.stringify({ prefs:{style:'default',theme:'light'} }));
-      return true;
-    }
-    return store.handle(url.pathname, url, req, res, read, (_, status, data) => {
-      res.writeHead(status, {'Content-Type':'application/json'});
-      res.end(JSON.stringify(data));
-    });
-  });
-  const browser = await chromium.launch({args:['--disable-gpu']});
-  try {
-    const errors = [];
-    for (const width of [320, 390, 760, 768, 1320]) {
-      const p = await browser.newPage({viewport:{width,height:820},isMobile:width<500,hasTouch:width<500});
-      p.setDefaultTimeout(6000);
-      p.on('pageerror', e=>errors.push(e.message));
-      await p.goto(app.url+'/?open=appearance');
-      const select = p.locator('#hubTheme');
-      if (!shared) {
+require('./phase-fixture.cjs')(dir=>require('../../scripts/native-history-data.cjs')(dir,true),async ({open,post,server})=>{
+  assert.equal((await post('ui-prefs',{theme:'light',style:'default'})).status,200);
+  const theme=async()=> (await (await server.api('ui-prefs')).json()).prefs.theme;
+  for (const width of [320,390,760,768,1280,1320]) {
+    const p=await open(width,null,width<500);
+    await p.goto(new URL('/?open=appearance',p.url()).href);
+    await p.waitForFunction(()=>booted&&!uiPrefsRead);
+    const select=p.locator('#hubTheme');
+    if (width===320) {
+      // Interrupt the first save, then let the new page sync with the real server.
+      const gate=Promise.withResolvers();
+      await p.route('**/api/ui-prefs',async r=>{await gate.promise;await r.abort();},{times:1});
+      try {
+        assert.equal(await select.inputValue(),'light');
+        const save=p.waitForRequest(r=>r.url().endsWith('/api/ui-prefs')&&r.method()==='POST');
         await select.selectOption('matrix');
+        assert.equal((await save).postDataJSON().theme,'matrix');
         await p.waitForFunction(()=>localStorage.getItem('ach-matrix-pending'));
+        assert.equal(await theme(),'light');
         await p.reload();
-        await p.waitForSelector('#hubTheme');
-        assert.equal(await select.inputValue(),'matrix');
-        shared = true;
-        await p.evaluate(()=>window.__hubSyncUiPrefs());
-        await p.waitForFunction(()=>!localStorage.getItem('ach-matrix-pending'));
-        assert.equal(store.saveUiPrefs({theme:'invalid'}).theme,'matrix');
-      }
-      await p.waitForFunction(()=>document.documentElement.dataset.theme==='matrix');
+      } finally {gate.resolve();}
       assert.equal(await select.inputValue(),'matrix');
-      assert(await p.getByRole('switch',{name:'버튼과 전송 효과'}).isVisible());
-      assert(await p.locator('#hubStyle').isHidden());
-      assert(await p.getByRole('combobox',{name:'숫자 비'}).isVisible());
-      assert(await p.locator('.settings-index').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-      await p.goto(app.url+'/#home');
-      await p.waitForSelector('.ax-land');
-      assert.equal(await p.locator('canvas.ax-land:visible').count(),1);
-      assert(await p.locator('.ax-land').evaluate(el=>{
-        const hero=el.parentElement.getBoundingClientRect();
-        const word=el.parentElement.querySelector('.ax-word').getBoundingClientRect();
-        const btn=el.parentElement.querySelector('button').getBoundingClientRect();
-        const hit=document.elementFromPoint(btn.x+btn.width/2,btn.y+btn.height/2);
-        return word.bottom<=btn.top && word.right<hero.right && btn.bottom<=hero.bottom &&
-          hit?.closest('button')===el.parentElement.querySelector('button') && getComputedStyle(el).pointerEvents==='none';
-      }));
-      assert.equal(await p.locator('.ax-rain').count(),1);
-      for (const view of ['home','calendar','apps','gpu','projects','usage','vault','search']) {
-        await p.evaluate(kind=>select({kind}),view);
-        assert(await p.locator('#view').evaluate(el=>el.scrollWidth<=el.clientWidth+1),view+' '+width);
-      }
+      await p.evaluate(()=>window.__hubSyncUiPrefs());
+      await p.waitForFunction(()=>!localStorage.getItem('ach-matrix-pending'));
+      assert.equal(await theme(),'matrix');
+      const invalid=await post('ui-prefs',{theme:'invalid'});
+      assert.equal(invalid.status,200);
+      assert.equal((await invalid.json()).prefs.theme,'matrix');
     }
-    assert.deepEqual(errors,[]);
-    console.log('ASCII preferences and responsive layouts OK');
-  } finally { await browser.close(); await app.close(); }
-})().catch(e=>{console.error(e);process.exitCode=1;});
+    await p.waitForFunction(()=>document.documentElement.dataset.theme==='matrix');
+    assert.equal(await select.inputValue(),'matrix');
+    assert(await p.getByRole('switch',{name:'버튼과 전송 효과'}).isVisible());
+    assert(await p.locator('#hubStyle').isHidden());
+    assert(await p.getByRole('combobox',{name:'숫자 비'}).isVisible());
+    assert(await p.locator('.settings-index').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await p.evaluate(()=>select({kind:'home'}));
+    await p.locator('.h-hero [data-hopen-new]').waitFor();
+    await p.waitForSelector('.ax-land');
+    assert.equal(await p.locator('canvas.ax-land:visible').count(),1);
+    assert(await p.locator('.ax-land').evaluate(el=>{
+      const hero=el.parentElement.getBoundingClientRect();
+      const word=el.parentElement.querySelector('.ax-word').getBoundingClientRect();
+      const btn=el.parentElement.querySelector('button').getBoundingClientRect();
+      const hit=document.elementFromPoint(btn.x+btn.width/2,btn.y+btn.height/2);
+      return word.bottom<=btn.top && word.right<hero.right && btn.bottom<=hero.bottom &&
+        hit?.closest('button')===el.parentElement.querySelector('button') && getComputedStyle(el).pointerEvents==='none';
+    }));
+    assert.equal(await p.locator('.ax-rain').count(),1);
+    for (const view of ['home','calendar','apps','gpu','projects','usage','vault','search']) {
+      await p.evaluate(kind=>select({kind}),view);
+      assert(await p.locator('#view').evaluate((el,kind)=>state.sel.kind===kind && el.childElementCount>0 && el.scrollWidth<=el.clientWidth+1,view),view+' '+width);
+    }
+    console.log('PASS Matrix', width);
+    await p.close();
+  }
+  console.log('PASS Matrix sync, validation and responsive layouts');
+}).catch(e=>{console.error(e);process.exitCode=1;});

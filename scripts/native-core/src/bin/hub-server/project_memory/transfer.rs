@@ -4,7 +4,7 @@ fn names(dir:&Path)->Result<Vec<String>,String>{
 }
 pub(super) fn copy(src:&Path,dest:&Path,key:&str)->Result<usize,String>{
     let project=regex::Regex::new(r"^[\p{L}\p{N}_-]+-[0-9a-f]{16}$").unwrap();
-    let flag=regex::Regex::new(r"^\.(auto-on|session-[0-9a-f]{16})$").unwrap();
+    let flag=regex::Regex::new(r"^\.(auto-on|session-[0-9a-f]{16}|context-[0-9a-f]{16}\.json|memory-uses\.json|daily-on|daily-\d{4}-\d\d-\d\d\.json)$").unwrap();
     let mut pending=vec![];
     let mut count=0;
     let folders=if key=="default"{names(src)?}else{vec![key.into()]};

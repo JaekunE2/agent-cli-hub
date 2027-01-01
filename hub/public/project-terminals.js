@@ -20,8 +20,8 @@ function effectiveTaskConfig(p, task) {
   const sameAsRole = !task?.agent && !p?.agent && !parent?.agent && rolePreset?.agent;
   const sameAsProject = agent === projAgent;
   const account = task?.account ?? (sameAsParent ? parent.account : null) ?? (sameAsRole && rolePreset?.account ? rolePreset.account : null) ?? (sameAsProject ? p.account : '');
-  const model = task?.model || (sameAsParent ? parent.model : '') || (sameAsRole ? rolePreset?.model : '') || (sameAsProject ? p.model : '') || '';
-  const effort = task?.effort || (sameAsParent ? parent.effort : '') || (sameAsRole ? rolePreset?.effort : '') || (sameAsProject ? p.effort : '') || '';
+  const model = task?.model || (sameAsParent ? parent.model : '') || (sameAsRole ? rolePreset?.model : '') || (sameAsProject && !p.autoModel ? p.model : '') || '';
+  const effort = task?.effort || (sameAsParent ? parent.effort : '') || (sameAsRole ? rolePreset?.effort : '') || (sameAsProject && !p.autoModel ? p.effort : '') || '';
   const autoModel = p?.autoModel && sameAsProject && (p.account || '') === (account || '') &&
     !task?.apiExecution && !task?.model && !task?.effort && !(sameAsParent && (parent.model || parent.effort));
   const choice = autoModel && (task?.lastRun?.autoModel && !task.lastRun.selectionStale ? task.lastRun : task?.aiChoice);
@@ -164,7 +164,12 @@ function projectReviewBadgeHTML(task, showHandoff = true) {
   } else if (st === 'rejected') rev = `<span class="badge lim"${tip}>⚠ 검토 반려</span>`;
   else if (st === 'error') rev = `<span class="badge lim"${tip}>⚠ 검토 오류</span>`;
   const target = task.reviewExecution;
-  const reviewer = target ? `<span class="badge" title="${esc(target.account || target.serverId || 'CLI 로그인')}">검토 실행 ${esc(projectApiName(target.agent))}${target.model ? ` · ${esc(target.model)}` : ''}</span>` : '';
+  const reasons = { configured:'직접 지정', role:'검토 역할', task:'카드 설정', 'low-quota':'잔여량 5% 이하',
+    unavailable:'모델 없음', 'rate-limit':'요청 한도', quota:'사용량 소진', auth:'인증 오류' };
+  const why = target && Object.hasOwn(reasons, target.selectionReason) ? reasons[target.selectionReason] : '';
+  const reviewer = target ? [`검토 실행 ${projectApiName(target.agent)}`, target.model, target.effort,
+    why && (target.fallbackCount > 0 ? `${why}로 대체 ${target.fallbackCount}회` : why)]
+    .filter(Boolean).map(label => `<span class="badge">${esc(String(label))}</span>`).join('') : '';
   const pausedLabel = task.stage === 'review' ? '검토 대기' : '수정 대기';
   return `${versionBadge}${rev}${reviewer}${task.reviewPaused && !st.startsWith('merge-') ? `<span class="badge warn">${pausedLabel}</span>` : ''}${wtBadge}`;
 }

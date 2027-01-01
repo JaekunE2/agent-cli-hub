@@ -15,12 +15,18 @@ module.exports=async({dir,h})=>{
     a.equal(r.status,200);return r.json();
   };
   const week=await read('week&account=sample');
-  const ref=require('../hub/codex-token-report').reportTokens({events,windows},{account:'sample',week:true});
+  a.deepEqual(week.groups,[{account:owner,model:entry.model,effort:'high',events:2,input_tokens:2000,
+    cached_input_tokens:400,cache_write_input_tokens:0,output_tokens:100,reasoning_output_tokens:10,
+    uncached_input_tokens:1600,total_tokens:2100}]);
+  a.deepEqual(week.periods,[{account:owner,startAt:(reset-604800)*1000,resetAt:reset*1000}]);
+  a.deepEqual(week.observations,[{account:owner,reset,from:45,to:49,fromAt:now,toAt:now+1000,changePoints:4}]);
   a.equal(week.estimates.length,1);
-  a.deepEqual(week.groups,ref.groups);a.deepEqual(week.periods,ref.periods);a.deepEqual(week.observations,ref.observations);
-  for(const field of ['costUsd','accountUsed','percent','basisUsd','anchorAt','observedLocalPercent']){
-    a.ok(Math.abs(week.estimates[0][field]-ref.estimates[0][field])<1e-10,field);
+  const estimate=week.estimates[0],costUsd=(1600*2+400*0.1+100*10)/1e6,percent=100*costUsd/50;
+  for(const [field,value] of Object.entries({costUsd,accountUsed:49,percent,basisUsd:50,anchorAt:now+1000,observedLocalPercent:percent})){
+    a.ok(Math.abs(estimate[field]-value)<1e-10,field);
   }
+  a.equal(estimate.costSource,'model-rate');
+  a.equal(estimate.tokenSource,'cli-log');
   a.equal((await read('week')).groups.find(r=>!r.account).events,1);
   a.equal((await read('account=unknown')).groups.length,0);
   a.deepEqual(JSON.parse(fs.readFileSync(root+'.json')),current);

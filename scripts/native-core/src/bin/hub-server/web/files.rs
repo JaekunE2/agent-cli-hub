@@ -61,7 +61,7 @@ pub fn read(url:&str)->Option<Asset>{
     let mime=match url.rsplit('.').next()?{
         "js"=>"text/javascript; charset=utf-8","css"=>"text/css; charset=utf-8",
         "png"=>"image/png","woff2"=>"font/woff2","svg"=>"image/svg+xml",
-        "json"=>"application/manifest+json","/"=>"text/html; charset=utf-8",_=>return None
+        "json"=>"application/manifest+json","/"|"html"=>"text/html; charset=utf-8",_=>return None
     };
     let mut file=Asset::new(body,mime);
     file.stamp=stamp;

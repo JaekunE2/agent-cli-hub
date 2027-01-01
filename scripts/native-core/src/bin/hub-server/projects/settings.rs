@@ -1,6 +1,7 @@
 use super::*;
 mod target;
-pub(super) use target::{api,choice};
+pub(super) mod tier;
+pub(super) use target::{api,choice,cli_fields};
 fn text(v:&V)->&str{v.as_str().unwrap_or("")}
 pub(super) fn clean_target(t:&V,cursor:bool)->Option<V>{
     match text(&t["agent"]){

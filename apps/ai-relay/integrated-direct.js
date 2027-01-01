@@ -1,4 +1,4 @@
-import {names} from './integrated-form.js'
+import {names,teamRequest} from './integrated-form.js'
 const birdPrompt=`버드야, 내가 전달한 AI Relay 전용 주소를 일반 웹페이지로 지금 한 번만 새로 열어 줘. 주소를 반복 일정에 저장하지 마. 주소와 인증 정보는 답변에 노출하지 마.
 대기 요청이 없으면 없다고 알려 줘. 요청이 있으면 내용을 읽고 답변 칸에 한국어로 6,000자 이내로 작성해 줘. 이전 의견은 참고만 하고 결제, 계정 변경, 파일 수정 등 다른 작업은 하지 마.
 반드시 내 승인을 받은 뒤에만 ‘승인받은 답변 전송’을 한 번 눌러 줘. 요청 등록 후 24시간 안에 전송해야 해. 전송 완료가 확인되지 않으면 재전송하지 말고 알려 줘.`
@@ -38,7 +38,7 @@ async function writeBird(value,settings,active){
   return false
 }
 
-export function mount(panel,key,name){
+export function mount(panel,access,name){
   panel.innerHTML='<header><strong></strong><button>연결</button></header><small role="status"></small><section role="log"></section><form><textarea required maxlength="6000" rows="2" aria-label="메시지" placeholder="메시지 입력"></textarea><button disabled>전송</button></form>'
   const [connect,send]=panel.querySelectorAll('button')
   const status=panel.querySelector('small'),log=panel.querySelector('section')
@@ -162,12 +162,8 @@ export function mount(panel,key,name){
       retry.focus()
     }
   }
-  async function request(op,text){
-    const res=await fetch('./api',{method:'POST',headers:{'x-token':key,'x-ai-relay':'1','x-ai-workflow':'1','content-type':'application/json'},
-      body:JSON.stringify({action:'direct',value:{name,op,text:op==='send'?text:undefined}}),signal:AbortSignal.timeout(12000)})
-    const data=await res.json()
-    if(!res.ok)throw Error(data.error||'AI Relay 연결을 확인하세요.')
-    return data
+  function request(op,text){
+    return teamRequest(access,'direct',{name,op,text:op==='send'?text:undefined})
   }
   async function refresh(op='state'){
     if(pending){

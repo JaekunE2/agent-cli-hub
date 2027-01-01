@@ -2,24 +2,29 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({args:['--disable-gpu']});
   const fixture = await require('./browser-fixture')({ list: () => [], hidden: () => new Set() });
   try {
-    for (const width of [320, 1280]) {
+    for (const width of [320, 390, 1280]) {
       const reduce = width === 320;
       const page = await browser.newPage({
+        serviceWorkers: 'block',
         viewport: { width, height: 800 },
         reducedMotion: reduce ? 'reduce' : 'no-preference',
         colorScheme: reduce ? 'light' : 'dark',
       });
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
+      page.on('console',m=>{ if(m.type()==='error') errors.push(m.text()); });
       await page.goto(fixture.url + '/?open=appearance');
       const search = page.getByLabel('기본 설정 검색');
+      await search.waitFor();
       assert.equal(await page.locator('.settings-group-body:visible').count(), 0);
       const panels = page.locator('.settings-block:visible');
       const index = page.locator('.settings-index button');
-      assert.equal(await index.count(),5);
+      assert.deepEqual(await index.allTextContents(), [
+        '화면과 효과', '작업 환경', '알림', 'AI와 자동화', '파일과 기록', '웹 어댑터', '연결', '시스템',
+      ]);
       for (const tab of await index.all()) {
         await tab.click();
         assert.equal(await panels.count(),1);

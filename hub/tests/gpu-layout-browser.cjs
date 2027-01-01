@@ -13,7 +13,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await p.route('**/api/gpu',r=>r.fulfill({json:data}));
     await p.route('**/api/gpu/servers',r=>{
       saved.push(r.request().postDataJSON().id);
-      return r.fulfill({json:{ok:true,id:'saved',reachable:false,error:'hidden-diagnostic'}});
+      return r.fulfill({json:{ok:true,id:'saved',reachable:false,errorCode:[undefined,'auth_failed','constructor'][saved.length-1],error:'hidden-diagnostic'}});
     });
     await p.goto(app.url);
     await p.waitForFunction(()=>booted);
@@ -45,12 +45,13 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await click('[data-gtab=devices]');
     await click('[data-gpu-add-srv]');
     await p.fill('[data-gsrv-in=ssh]','test@fixture.invalid');
-    for(let i=0;i<2;i++){
+    for(const expected of ['주소, 포트','SSH 인증 실패','주소, 포트']){
       await click('[data-gsrv-save]');
-      await p.waitForSelector('[data-gsrv-status]:has-text("저장 완료")');
+      await p.locator('[data-gsrv-status]').filter({hasText:expected}).waitFor();
+      assert.match(await p.innerText('[data-gsrv-status]'),/저장 완료 · 연결 실패/);
       assert.doesNotMatch(await p.innerText('.drw-body'),/hidden-diagnostic/);
     }
-    assert.deepEqual(saved,[undefined,'saved']);
+    assert.deepEqual(saved,[undefined,'saved','saved']);
     assert.deepEqual(errors,[]);
     console.log('PASS GPU navigation, estimates, cancellation and failed server retry');
   }finally{await browser.close();await app.close();}

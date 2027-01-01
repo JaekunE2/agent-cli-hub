@@ -5,7 +5,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
   const site=await require('./web-push-site')({holdInstall:true});
   const b=await chromium.launch({args:['--disable-gpu']});
   try {
-    const p=await b.newPage();
+    const p=await site.open(b);
     p.setDefaultTimeout(10000);
     await p.addInitScript(sub=>{
       const sw=navigator.serviceWorker;
@@ -15,6 +15,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       window.Notification=class {static permission='granted';};
       localStorage.setItem('ach-session-push','1');
       PushManager.prototype.getSubscription=async()=>sub;
+      PushManager.prototype.subscribe=async()=>{throw Error('unexpected subscription')};
     },site.sub);
     await p.goto(site.url+'/?t=fixture');
     await p.waitForFunction(()=>booted && navigator.serviceWorker.controller);
@@ -29,7 +30,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await p.waitForFunction(()=>booted && navigator.serviceWorker.controller?.scriptURL.endsWith('/plugins/mobile-web/sw.js'));
     await p.waitForFunction(()=>HubSessionPush.enabled());
     assert.equal(site.push.enabled,true);
-    assert.deepEqual(site.messages,[]);
+    assert.deepEqual(site.tests,[]);
     console.log('PASS fallback cannot claim push delivery, verified worker recovery');
   } finally {await b.close();await site.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

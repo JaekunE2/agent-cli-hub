@@ -238,9 +238,9 @@
 
     const startListening = () => {
       if (stopIfDetached()) return false;
-      if (listening) return true;
-      clearTimeout(returnTimer);
-      returnTimer = null;
+      if (rec || listening || document.hidden) return false;
+      cancelAutoReturn();
+      const key = currentKey();
       manualStop = false;
       sessionInserted = false;
       finalTranscript = '';
@@ -260,7 +260,7 @@
         };
 
         instance.onresult = (ev) => {
-          if (stopIfDetached() || rec !== instance) return;
+          if (stopIfDetached() || manualStop || rec !== instance || currentKey() !== key) return;
           let interim = '';
           let finalTxt = '';
           const startIdx = typeof ev?.resultIndex === 'number' ? ev.resultIndex : 0;
@@ -293,7 +293,7 @@
 
         instance.onend = () => {
           if (rec !== instance) return;
-          const canSend = !manualStop
+          const canSend = !destroyed && barHost.isConnected && key === currentKey() && !manualStop
             && prefs.autoSend
             && sessionInserted
             && !!finalTranscript.trim()
@@ -305,26 +305,22 @@
             if (!manualStop && syncPendingScope()) renderArmedStatus();
             return;
           }
-          if (shouldArm) {
-            window.__hubVoiceAutoReturn = {
-              key: currentKey(),
-              armedAt: Date.now(),
-              sawBusy: busyNow(),
-            };
-            renderArmedStatus();
-          } else {
-            cancelAutoReturn();
-          }
-          Promise.resolve().then(() => sendReply()).then((result) => {
+          const pending = shouldArm ? {key, sending:true, sawBusy:busyNow()} : null;
+          window.__hubVoiceAutoReturn = pending;
+          if (pending) renderArmedStatus();
+          Promise.resolve().then(() => {
+            if (destroyed || !barHost.isConnected || currentKey() !== key || manualStop) return false;
+            return sendReply();
+          }).catch(() => false).then((result) => {
+            if (!pending || window.__hubVoiceAutoReturn !== pending) return;
+            pending.sending=false;
             if (result === false) {
               cancelAutoReturn();
               if (!destroyed && barHost.isConnected && !listening) hideStatus();
               return;
             }
-            if (shouldArm) renderArmedStatus();
-          }).catch(() => {
-            cancelAutoReturn();
-            if (!destroyed && barHost.isConnected && !listening) hideStatus();
+            renderArmedStatus();
+            attemptAutoReturn();
           });
         };
 
@@ -343,16 +339,15 @@
     const stopListening = () => {
       manualStop = true;
       cancelAutoReturn();
-      if (listening && rec) {
+      if (rec) {
         safeStop(rec);
       } else {
         resetUi(false);
       }
     };
 
-    const attemptAutoReturn = (fromTurnDone = false) => {
-      clearTimeout(returnTimer);
-      returnTimer = null;
+    const attemptAutoReturn = () => {
+      if (returnTimer !== null) return;
       if (destroyed || !barHost.isConnected || listening || manualStop) return;
       const pending = syncPendingScope();
       if (!pending) return;
@@ -360,13 +355,13 @@
         pending.sawBusy = true;
         return;
       }
-      if (!fromTurnDone && !pending.sawBusy) return;
+      if (!pending.sawBusy || pending.sending) return;
       if (document.hidden) return;
       returnTimer = setTimeout(() => {
         returnTimer = null;
         if (destroyed || !barHost.isConnected || listening || manualStop || document.hidden) return;
         const active = syncPendingScope();
-        if (!active || busyNow()) return;
+        if (active !== pending || busyNow() || barHost.closest('[hidden]')) return;
         // Clear before calling start() so errors never cause retry loops.
         cancelHubVoiceAutoReturn();
         const started = startListening();
@@ -386,26 +381,23 @@
         returnTimer = null;
         return;
       }
-      if (pending.sawBusy) attemptAutoReturn(false);
+      if (pending.sawBusy) attemptAutoReturn();
     };
 
     const onMicClick = () => {
       if (stopIfDetached()) return;
-      if (listening && rec) {
-        manualStop = true;
-        cancelAutoReturn();
-        safeStop(rec);
-        return;
-      }
+      if (rec) return stopListening();
       startListening();
     };
 
     const onEsc = (e) => {
       if (e.key !== 'Escape') return;
-      if (listening && rec) {
+      if (rec) {
         manualStop = true;
         cancelAutoReturn();
-        safeAbort(rec);
+        const instance=rec;
+        resetUi(false);
+        safeAbort(instance);
         return;
       }
       if (syncPendingScope()) {
@@ -416,16 +408,28 @@
     };
 
     const onTurnDone = (ev) => {
-      const evKey = ev?.detail?.key;
       const pending = syncPendingScope();
-      if (!pending) return;
-      if (evKey && String(evKey) !== pending.key) return;
-      attemptAutoReturn(true);
+      const detail = ev?.detail;
+      if (!pending || !pending.key || (detail?.key !== pending.key && detail?.sessionId !== pending.key)) return;
+      if (detail.interrupted || detail.nextState === 'exited') {
+        cancelAutoReturn();
+        hideStatus();
+        return;
+      }
+      pending.sawBusy=true;
+      attemptAutoReturn();
+    };
+
+    const onDraft = () => {
+      if (!listening && repIn.value.trim() && syncPendingScope()) {
+        cancelAutoReturn();
+        hideStatus();
+      }
     };
 
     const onVisibility = () => {
       if (!document.hidden && syncPendingScope() && !busyNow()) {
-        attemptAutoReturn(false);
+        attemptAutoReturn();
       }
     };
 
@@ -434,11 +438,13 @@
       destroyed = true;
       clearTimeout(returnTimer);
       returnTimer = null;
-      if (rec) safeAbort(rec);
+      const instance=rec;
       listening = false;
       rec = null;
+      safeAbort(instance);
       if (!signal) {
         micBtn.removeEventListener('click', onMicClick);
+        repIn?.removeEventListener('input', onDraft);
         document.removeEventListener('keydown', onEsc);
         window.removeEventListener('hub:turn-done', onTurnDone);
         document.removeEventListener('visibilitychange', onVisibility);
@@ -447,6 +453,7 @@
 
     const listenerOpts = signal ? { signal } : undefined;
     micBtn.addEventListener('click', onMicClick, listenerOpts);
+    repIn?.addEventListener('input', onDraft, listenerOpts);
     document.addEventListener('keydown', onEsc, listenerOpts);
     window.addEventListener('hub:turn-done', onTurnDone, listenerOpts);
     document.addEventListener('visibilitychange', onVisibility, listenerOpts);
@@ -458,7 +465,7 @@
       if (busyNow()) existingPending.sawBusy = true;
       renderArmedStatus();
       if (!busyNow() && existingPending.sawBusy && !document.hidden) {
-        attemptAutoReturn(false);
+        attemptAutoReturn();
       }
     }
 

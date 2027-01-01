@@ -17,17 +17,24 @@ module.exports=async({llm,get,base,dir,state})=>{
   const policy={readOnly:true,fullFolderAccess:false,maxWorkspaceDirs:8};
   a.deepEqual(current.toolPolicy,{...policy,catalog:true});
   a.deepEqual((await llm(null,200,{'x-real-ip':'192.0.2.1'})).toolPolicy,policy);
-  a.deepEqual(current.settings,{limitRounds:true,autoApproveCommands:true,autoApproveDeletes:true});
+  a.deepEqual(current.settings,{limitRounds:true,autoApproveCommands:true,autoApproveDeletes:true,
+    windowsAclSandbox:false,spillPruner:false,repeatToolReminder:false,casOverlapGuard:false,
+    streamWatchdog:false,promptCacheGuard:false});
   const perf={model:'local',effort:'off',maxContextTokens:8192};
   await llm({action:'perf',id,...perf});
   a.deepEqual((await llm()).perf[id],perf);
+  for(const maxContextTokens of [-1,0,1.5,4194305,'4096'])await llm({action:'perf',id,maxContextTokens},400);
+  a.deepEqual((await llm()).perf[id],perf);
+  await llm({action:'perf',id,maxContextTokens:null});
+  a.deepEqual((await llm()).perf[id],{model:'local',effort:'off'});
+  await llm({action:'perf',id,...perf});
   const probe={action:'compatibility',id,model:'local'};
   await llm(probe,403,{'x-real-ip':'192.0.2.1'});
   await llm({...probe,model:'m-cloud'},400);
   a.equal(state.calls.length,0);
   const {steps}=await llm(probe);
   a.equal(steps.length,6);a.ok(steps.every(s=>s.status==='ok'),JSON.stringify(steps));
-  a.ok(state.calls.every(b=>b.stream&&b.tools.length===5&&b.reasoning_effort==='none'));
+  a.ok(state.calls.every(b=>b.stream&&b.tools.length===5&&b.reasoning_effort==='none'&&b.options?.num_ctx===8192));
   a.equal(fs.existsSync(dir+'/sample.txt'),false);
   state.invalid=true;
   const errors=(await llm(probe)).steps;

@@ -25,7 +25,8 @@ try{for(const width of [320,390,1280]){
  await list.waitFor({state:'hidden'});
  status='running';
  await p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
- await expectLabel('실행 1');
+ await expectLabel(width<600?'실행 중인 서브에이전트 1개 보기':'실행 1');
+ assert.equal(await quick.getAttribute('aria-label'),'실행 중인 서브에이전트 1개 보기');
  assert.equal(await quick.locator('.dot.busy').isVisible(),true);
  await quick.click();
  await list.getByText('Helper').click();

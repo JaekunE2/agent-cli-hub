@@ -1,22 +1,17 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-const brief=require('../hud-brief');
-const daily=require('../hud-days');
-(async()=>{
-  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
-  const browser=await chromium.launch({args:['--disable-gpu']});
+require('./phase-fixture.cjs')(()=>{},async fixture=>{
+  const brief=require('./hud-parity-brief.cjs')(fixture.dir);
+  const daily=require('./hud-parity-clock.cjs')(brief);
   const now=Date.parse('2026-12-31T23:59:55+09:00');
-  const data=brief({terms:[],attention:[],activeApiChats:[]});
+  const data=await brief.summary();
   const row={at:now,state:'ok',result:true};
-  data.days=daily({local:true,limited:true,rows:[row,{at:now-86400000,state:'failed'}]},now);
-  try{
-    for(const width of [320,1280]){
-      const p=await browser.newPage({viewport:{width,height:740},timezoneId:'America/Los_Angeles'});
+  data.days=await daily({local:true,limited:true,rows:[row,{at:now-86400000,state:'failed'}]},now);
+    for(const width of [320,390,1280]){
+      const {page:p,close}=await require('./hud-parity-ui.cjs')(fixture,width,740,'America/Los_Angeles');
       p.setDefaultTimeout(6500);
       let calls=0,offline=false,reply=data;
-      await p.route('**/app-hud-studio/*/hub-brief',r=>{calls++;return r.fulfill({status:offline?503:200,json:reply})});
-      await p.goto(app.url+'/?t=fixture');
+      await p.route('**/api/webapps/hud-studio/view/hub-brief',r=>{calls++;return r.fulfill({status:offline?503:200,json:reply})});
       const armed=await p.evaluate(t=>{
         Date.now=()=>t;
         const start=window.setTimeout,clear=window.clearTimeout;
@@ -62,7 +57,7 @@ const daily=require('../hud-days');
       await p.locator('[data-period=yesterday]').click();
       assert.doesNotMatch(await box.innerText(),/확인 필요/);
       offline=false;
-      reply={...data,days:daily({local:true,rows:[row]},now+5000)};
+      reply={...data,days:await daily({local:true,rows:[row]},now+5000)};
       await p.evaluate(()=>window.dispatchEvent(new Event('online')));
       await box.getByText(/2026-12-31/).waitFor();
       assert.match(await box.innerText(),/실행 성공\s+1건/);
@@ -71,7 +66,7 @@ const daily=require('../hud-days');
       assert.equal(calls,3);
       let hold;
       const stalled=new Promise(resolve=>{hold=resolve});
-      await p.route('**/app-hud-studio/*/hub-brief',hold,{times:1});
+      await p.route('**/api/webapps/hud-studio/view/hub-brief',hold,{times:1});
       await p.locator('[data-again]').click();
       const pending=await stalled;
       assert.equal(pending.request().postData(),null);
@@ -87,7 +82,7 @@ const daily=require('../hud-days');
       await again.press('Space');
       assert(await again.evaluate(b=>b===document.activeElement&&b.scrollWidth<=b.clientWidth));
       assert.equal(calls,3);
-      reply={...data,days:daily({local:true,rows:[{...row,at:now+5000}]},now+5000)};
+      reply={...data,days:await daily({local:true,rows:[{...row,at:now+5000}]},now+5000)};
       await p.evaluate(()=>window.dispatchEvent(new Event('online')));
       await pending.fulfill({status:503,json:{}});
       await box.getByText(/실행 성공/).first().waitFor();
@@ -109,7 +104,7 @@ const daily=require('../hud-days');
       assert.equal(await p.getByText(/이전 결과/).count(),0);
       // WebView suspension can pause the abort timer while wall time advances.
       const delayed=new Promise(resolve=>{hold=resolve});
-      await p.route('**/app-hud-studio/*/hub-brief',hold,{times:1});
+      await p.route('**/api/webapps/hud-studio/view/hub-brief',hold,{times:1});
       await p.evaluate(()=>{
         const now=Date.now();
         Date.now=()=>now+720000;
@@ -119,7 +114,7 @@ const daily=require('../hud-days');
       assert.equal(stale.request().postData(),null);
       assert.equal(await p.getByText(/이전 결과/).count(),1);
       await p.evaluate(()=>{const now=Date.now();Date.now=()=>now+8000});
-      await stale.fulfill({json:{...data,days:daily({local:true,rows:[]},now+5000)}});
+      await stale.fulfill({json:{...data,days:await daily({local:true,rows:[]},now+5000)}});
       await p.getByText(/이전 결과 .*응답이 늦/).waitFor();
       assert(await again.isEnabled());
       assert.equal(await again.innerText(),'새로고침');
@@ -161,7 +156,7 @@ const daily=require('../hud-days');
       assert.equal(calls,10);
       let release;
       const retry=new Promise(done=>{release=done});
-      await p.route('**/app-hud-studio/*/hub-brief',r=>{calls++;release(r)},{times:1});
+      await p.route('**/api/webapps/hud-studio/view/hub-brief',r=>{calls++;release(r)},{times:1});
       await today.focus();
       await p.keyboard.press('Enter');
       assert.equal(await box.getAttribute('aria-busy'),'true');
@@ -170,7 +165,7 @@ const daily=require('../hud-days');
       await today.click();
       assert.equal(calls,11);
       assert.match(await box.innerText(),/실행 성공\s+1건/);
-      await pendingRetry.fulfill({json:{...data,days:daily({local:true,rows:[{...row,at:now+5000},{...row,at:now+5001}]},now+5001)}});
+      await pendingRetry.fulfill({json:{...data,days:await daily({local:true,rows:[{...row,at:now+5000},{...row,at:now+5001}]},now+5001)}});
       await box.getByText(/실행 성공\s+2건/).waitFor();
       assert.equal(await p.getByText(/이전 결과/).count(),0);
       await today.click();
@@ -178,7 +173,7 @@ const daily=require('../hud-days');
       assert.equal(calls,11);
       await p.keyboard.press('Escape');
       await box.waitFor({state:'detached'});
+      await close();
       console.log('PASS day switch',width);
     }
-  }finally{await browser.close();await app.close()}
-})().catch(e=>{console.error(e);process.exitCode=1});
+}).catch(e=>{console.error(e.message.split('?')[0].slice(0,700),e.stack?.match(/hud-[-a-z]+\.cjs:\d+/)?.[0]);process.exitCode=1});

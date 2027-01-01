@@ -2,7 +2,7 @@ use super::*;
 use crate::schedule::storage::digest;
 mod block;
 mod plan;
-mod ticket;
+pub(in crate::snippets::catalog::dispatch) mod ticket;
 mod servers;
 mod commit;
 const ENROLL:&str="data/vault-harness-approvals.json";

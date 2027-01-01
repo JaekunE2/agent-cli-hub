@@ -8,6 +8,8 @@ const {chromium}=require('playwright');
   try{
     for(const width of [320,782,1366]){
       const p=await b.newPage({viewport:{width,height:840}});
+      const errors=[];
+      p.on('pageerror',e=>errors.push(e.message));
       p.setDefaultTimeout(7000);
       await p.goto(app.url+'/#calendar');
       await p.waitForSelector('.cgrid');
@@ -46,11 +48,18 @@ const {chromium}=require('playwright');
           const el=document.createElement('div');
           el.innerHTML=usageRingGaugeHTML({title:'테스트',...opts});
           return [el.querySelectorAll('.ax-dial').length,el.querySelector('strong').innerText,
-            el.querySelector('.uring-sub').textContent];
+            ...Array.from(el.querySelectorAll('.uring-sub'),e=>e.textContent)];
         };
-        return [make({innerUsed:24}),make({outerUsed:100,innerUsed:0}),make({statusText:'조회 실패'})];
+        return [make({innerUsed:24}),make({outerUsed:100,innerUsed:0}),
+          make({outerUsed:89,innerUsed:90}),make({outerUsed:90,innerUsed:100}),make({statusText:'조회 실패'})];
       });
-      assert.deepEqual(out,[[1,'76%','주간 정보 없음'],[2,'0%','주간 0%'],[0,'—','조회 실패']]);
+      assert.deepEqual(out,[
+        [1,'76%','주간 정보 없음'],[2,'0%','주간 0% · 소진','5시간 100%'],
+        [2,'11%','주간 11%','5시간 10% · 부족'],[2,'10%','주간 10% · 부족','5시간 0% · 소진'],
+        [0,'—','조회 실패']]);
+      assert.deepEqual(errors,[]);
+      console.log('PASS Matrix calendar and usage',width);
+      await p.close();
     }
   }finally{await b.close();await app.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

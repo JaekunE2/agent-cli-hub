@@ -212,7 +212,7 @@
     else window.removeEventListener('beforeunload',warnOnLeave);
   }
 
-  function mountCodeWorkspace(containerEl, { cwd = '', file = '', path: absOrRel = '', line = 0, column = 0, trace: initialTrace, mode = 'files', query = '', drw = null } = {}) {
+  function mountCodeWorkspace(containerEl, { cwd = '', file = '', path: absOrRel = '', line = 0, column = 0, trace: initialTrace, mode = 'files', query = '', drw = null, linkCurrent } = {}) {
     const ownerTerm=state.sel?.kind==='term' && state.terms.find(t=>String(t.id)===String(state.sel.id));
     const gitKey=ownerTerm && ownerTerm.id+':'+ownerTerm.startedAt;
     const sessionRoot = cwd || activeWorkspaceCwd();
@@ -552,7 +552,7 @@
         syncScroll();
       }
     };
-    const openFile = async (relOrAbsPath, goLine = 0, reload = false, cwd = curCwd) => {
+    const openFile = async (relOrAbsPath, goLine = 0, reload = false, cwd = curCwd, stillCurrent) => {
       const ticket = ++opening;
       const current=curFile, original=current?.value;
       const cached = tabs.get(relOrAbsPath) || tabs.get(workspacePath(cwd,relOrAbsPath));
@@ -573,6 +573,7 @@
         fileRead.trace = goLine?.trace;
         const r = await fileRead.task;
         if (!ta.isConnected || ticket !== opening) return;
+        if (stillCurrent && !stillCurrent()) return drw?.close();
         if (reload && (curFile!==current || current?.value!==original || current?.saving ||
             (current && r.abs!==current.abs))) return;
         // The server resolves the requested folder before returning a tab's root.
@@ -587,6 +588,7 @@
         selectFile(tab, goLine);
       } catch (err) {
         if (!ta.isConnected || ticket !== opening) return;
+        if (stillCurrent && !stillCurrent()) return drw?.close();
         if (/^(?:[a-z]:[\\/]|[\\/]{2}).*\.md$/i.test(relOrAbsPath) &&
             ['작업 폴더 밖의 파일에는 접근할 수 없습니다.', 'Files outside the workspace cannot be accessed.'].includes(err.message)) {
           return openLinkedFile(relOrAbsPath, goLine, { cwd: curCwd });
@@ -1201,7 +1203,7 @@
     });
     paintTree();
     if (tabs.size) selectFile(tabs.get(editor.active) || [...tabs.values()].at(-1));
-    if (initialPath) openFile(initialPath, targetLine ? {line:targetLine, column:Number(column), trace:initialTrace} : 0);
+    if (initialPath) openFile(initialPath, targetLine ? {line:targetLine, column:Number(column), trace:initialTrace} : 0, false, curCwd, linkCurrent);
     else if (leftTab === 'search') {
       setTimeout(() => qIn?.focus(), 60);
       if (query) runCodeSearch();

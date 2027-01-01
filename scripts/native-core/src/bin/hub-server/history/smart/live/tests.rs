@@ -11,6 +11,11 @@ fn live_stop_and_permission_are_bound_to_a_single_turn(){
     assert_eq!(r["recent"][0]["percent"],56);
     assert_eq!(r["recent"][0]["message"],"진행");
     for at in [90,300]{t["turnStoppedAt"]=at.into();r=base.clone();apply(&mut r,&t);assert_eq!(r,base)}
+    t["turnStoppedAt"]=0.into();
+    apply(&mut r,&t);assert_eq!(r,base);
+    t["turnAborted"]=true.into();t["turnEndedAt"]=220.into();
+    apply(&mut r,&t);assert_eq!(r["recent"][0]["status"],"stopped");
+    t["turnAborted"]=false.into();r=base.clone();
     t["turnStoppedAt"]=210.into();t["smartSubmission"]["id"]="old".into();
     apply(&mut r,&t);assert_eq!(r,base);
     t["smartSubmission"]["id"]="a".into();t["turnStoppedAt"]=V::Null;

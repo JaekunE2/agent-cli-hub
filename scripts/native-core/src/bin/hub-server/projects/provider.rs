@@ -31,5 +31,5 @@ pub(crate) fn run(target:&V,body:&str,schema:V,port:u16,cancel:&AtomicBool,timeo
     execute::wait(&mut cmd,cancel,timeout)?;
     let name=if agent=="codex"{"output.json"}else{"stdout.json"};
     let bytes=crate::library::files::read(&cwd.join(name),512*1024).ok().flatten().ok_or_else(failed)?;
-    parse::output(&bytes).ok_or_else(failed)
+    parse::output(&bytes,&schema).ok_or_else(failed)
 }

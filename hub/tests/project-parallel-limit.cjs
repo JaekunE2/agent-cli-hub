@@ -1,0 +1,38 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async(page,server)=>{
+  const wait=page.locator('.pj-task[data-task=t3] .pj-wait');
+  const limit=page.locator('#projectLimit'), workers=page.locator('.pj-workers button');
+  const show=async el=>{
+    if(!await el.isVisible())await page.locator('[data-pj-activity-toggle]').press('Enter');
+    await el.waitFor();
+  };
+  await show(limit);
+  a.equal(await limit.inputValue(),'2');
+  a.equal(await wait.innerText(),'동시 실행 한도 대기');
+  const saved=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/projects'&&r.request().method()==='POST');
+  await limit.selectOption('3');
+  const response=await saved;
+  a.equal(response.status(),200);
+  a.equal((await response.json()).project.maxConcurrent,3);
+  await wait.filter({hasText:'시작 대기'}).waitFor();
+  const {projects}=await (await server.api('projects?board=demo')).json();
+  a.equal(projects[0].maxConcurrent,3);
+  a.equal(projects[0].agent,'codex');
+  a.equal(projects[0].tasks[3].stage,'planned');
+  await page.reload();
+  await page.waitForFunction(()=>booted);
+  await page.evaluate(()=>openProject('demo','board'));
+  await show(limit);
+  a.equal(await limit.inputValue(),'3');
+  a.equal(await wait.innerText(),'시작 대기');
+  await show(workers);
+  a.equal(await workers.count(),1);
+  a.match(await workers.innerText(),/검색 결과 필터 구현/);
+  await workers.press('Enter');
+  const drawer=page.locator('.drw-backdrop:visible');
+  await drawer.waitFor();
+  a.match(await drawer.innerText(),/검색 결과 필터 구현/);
+  await page.keyboard.press('Escape');
+  await drawer.waitFor({state:'hidden'});
+};

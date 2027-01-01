@@ -27,7 +27,10 @@ exports.test=async f=>{
     a.equal((await send({id,...scope,text:'no',submit:true},409)).code,'INPUT_BLOCKED');
     show(prompt(1));
     await wait(async()=>!!(await view()).quickApprovalId);
-    const old=(await view()).quickApprovalId;
+    const row=await view();
+    const old=row.quickApprovalId;
+    a.ok(row.quickApprovalExpiresAt>Date.now()&&row.quickApprovalExpiresAt<=Date.now()+180000);
+    a.equal((await view()).quickApprovalExpiresAt,row.quickApprovalExpiresAt);
     a.equal((await view()).stallReason.code,'approval');
     a.doesNotMatch(JSON.stringify((await view()).stallReason),/mock/);
     a.equal((await view()).quickApprovalId,old);

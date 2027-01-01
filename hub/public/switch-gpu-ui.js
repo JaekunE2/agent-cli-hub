@@ -16,12 +16,7 @@ document.addEventListener('click', (e) => {
     const card = mt.closest('.mermaid-card');
     const host = card?.querySelector('.mermaid-host');
     const srcEl = card?.querySelector('.mermaid-src');
-    if (host && srcEl) {
-      const showSrc = srcEl.hidden;
-      srcEl.hidden = !showSrc;
-      host.hidden = showSrc;
-      mt.textContent = showSrc ? '다이어그램 보기' : '코드 보기';
-    }
+    if (host && srcEl) window.showDiagramView(host,srcEl.hidden?'source':'diagram');
     return;
   }
   const pc = e.target.closest('[data-preview-code]');
@@ -32,7 +27,8 @@ document.addEventListener('click', (e) => {
     const pre = blk?.querySelector('.mermaid-src') || blk?.querySelector('.mdpre');
     const code = host ? (host.dataset.mermaidSrc || '') : (pre?.textContent || '');
     const lang = pc.dataset.previewCode || 'html';
-    if (code) window.ACH_PREVIEW?.openCode({ lang, code });
+    const open = pc.closest('.drw-panel,dialog[open]') ? window.ACH_PREVIEW?.openCodeModal : window.ACH_PREVIEW?.openCode;
+    if (code) open?.({ lang, code });
     return;
   }
   const cb = e.target.closest('[data-copy-code]');
@@ -914,6 +910,23 @@ function paintGpu() {
   }
 }
 
+// Older hubs may send raw SSH stderr. Only display local messages for known codes.
+function gpuConnectionHint(code) {
+  const hints = {
+    sftp_only: ['SFTP 전용 서버입니다. SSH 셸을 지원하는 서버를 선택하세요.', 'SFTP only. Choose a server with SSH shell access.'],
+    missing_cli: ['Hub PC의 OpenSSH 설치 상태를 확인하세요.', 'Check that OpenSSH is installed on the Hub PC.'],
+    host_key_failed: ['호스트 키 검증 실패. known_hosts 등록 상태를 확인하세요.', 'Host key verification failed. Check known_hosts.'],
+    timeout: ['연결 시간이 초과됐습니다. 네트워크와 방화벽을 확인하세요.', 'Connection timed out. Check the network and firewall.'],
+    connection_refused: ['서버에서 연결을 거부했습니다. SSH 포트와 sshd를 확인하세요.', 'Connection refused. Check the SSH port and sshd.'],
+    unreachable: ['서버에 도달할 수 없습니다. 주소와 네트워크를 확인하세요.', 'Host unreachable. Check the address and network.'],
+    ssh_failed: ['SSH 주소, known_hosts와 인증 정보를 확인하세요.', 'Check the SSH address, known_hosts and credentials.'],
+    auth_failed: ['SSH 인증 실패. 사용자명, SSH 키 또는 비밀번호를 확인하세요.', 'SSH authentication failed. Check the username, SSH key or password.'],
+    connection_closed: ['서버 연결이 예기치 않게 끊겼습니다.', 'The server closed the connection unexpectedly.']
+  };
+  if (!Object.hasOwn(hints,code)) return '저장 완료 · 연결 실패 · 주소, 포트와 인증 방식을 확인하세요.';
+  return isEnUI() ? 'Saved · Connection failed · '+hints[code][1] : '저장 완료 · 연결 실패 · '+hints[code][0];
+}
+
 function openGpuServerDrawer(existing = null, onSaved, nativeRemote = state.gpu?.nativeRemote === true) {
   let isEdit = !!existing?.id;
   const pwdPlaceholder = existing?.hasPassword ? '저장됨 (변경 시에만 입력)' : '비밀번호 방식일 때 입력';
@@ -942,15 +955,8 @@ function openGpuServerDrawer(existing = null, onSaved, nativeRemote = state.gpu?
       <label class="ops-stack"><span>SSH 키 경로 (기본 키는 비워 두세요)</span>
         <input type="text" data-gsrv-in="key" placeholder="C:\\Users\\...\\.ssh\\id_ed25519" value="${esc(existing?.key || '')}">
       </label>
-      <label style="display:flex;flex-direction:column;gap:4px"><span>원격 작업 폴더 (기본 경로 · 선택)</span>
-        <div class="row" style="gap:6px;align-items:center">
-          <input type="text" data-gsrv-in="workdir" placeholder="/home/user/work" value="${esc(existing?.workdir || '')}" style="flex:1;min-width:0">
-          <button type="button" class="btn-sm ghost" data-gsrv-fav-add title="현재 경로를 즐겨찾기에 저장">★</button>
-          <button type="button" class="btn-sm" data-gsrv-browse>폴더 찾아보기</button>
-        </div>
-      </label>
-      <div data-gsrv-favs class="row" style="gap:5px;flex-wrap:wrap;align-items:center" hidden></div>
-      <div data-gsrv-ls-box style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--panel2);display:flex;flex-direction:column;gap:6px" hidden></div>
+      <label for="gsrvWorkdir">원격 작업 폴더 (기본 경로 · 선택)</label>
+      ${remoteFolderInput(`<input type="text" data-gsrv-in="workdir" id="gsrvWorkdir" placeholder="/home/user/work" value="${esc(existing?.workdir || '')}" style="flex:1;min-width:112px">`)}
       <details style="border:1px solid var(--line);border-radius:8px;padding:8px 10px">
         <summary style="cursor:pointer;font-size:12.5px;font-weight:600">원격 CLI 설정 (Claude · Codex)</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
@@ -992,108 +998,7 @@ function openGpuServerDrawer(existing = null, onSaved, nativeRemote = state.gpu?
   auth.onchange();
   const remove=$('[data-gpu-del-srv]',drw);
   const saveBtn = $('[data-gsrv-save]', drw);
-  const workdirIn = $('[data-gsrv-in=workdir]', drw);
-  const favsEl = $('[data-gsrv-favs]', drw);
-  const favAddBtn = $('[data-gsrv-fav-add]', drw);
-  const browseBtn = $('[data-gsrv-browse]', drw);
-  const lsBox = $('[data-gsrv-ls-box]', drw);
-  const REMOTE_DIRS_KEY = 'ach-remote-dirs';
-  const readRemoteDirs = () => {
-    try {
-      const raw = JSON.parse(localStorage.getItem(REMOTE_DIRS_KEY) || '[]');
-      if (!Array.isArray(raw)) return [];
-      return raw.map((it) => (typeof it === 'string' ? { hostId: '', path: it } : { hostId: String(it?.hostId || ''), path: String(it?.path || '') }))
-        .filter((it) => it.path.trim());
-    } catch { return []; }
-  };
-  const writeRemoteDirs = (arr) => {
-    try { localStorage.setItem(REMOTE_DIRS_KEY, JSON.stringify(arr.slice(0, 16))); } catch {}
-  };
-  const renderFavDirs = () => {
-    if (!favsEl) return;
-    const hostId = existing?.id || '';
-    const all = readRemoteDirs();
-    const shown = all.filter((it) => !it.hostId || !hostId || it.hostId === hostId).slice(0, 8);
-    favsEl.hidden = !shown.length;
-    favsEl.innerHTML = shown.map((it, i) => `<span class="badge" style="gap:3px;padding-right:4px">
-      <button type="button" class="ghost" data-gsrv-fav-pick="${esc(it.path)}" style="padding:0;min-height:0;border:0;background:transparent;font-size:11.5px;color:inherit;cursor:pointer" title="${esc(it.path)} 적용">${esc(it.path.length > 28 ? '…' + it.path.slice(-26) : it.path)}</button>
-      <button type="button" class="ghost" data-gsrv-fav-rm="${esc(it.path)}" data-gsrv-fav-host="${esc(it.hostId)}" aria-label="${esc(it.path)} 즐겨찾기 삭제" style="padding:0 2px;min-height:0;border:0;background:transparent;font-size:11px;color:var(--muted);cursor:pointer">×</button>
-    </span>`).join('');
-    favsEl.querySelectorAll('[data-gsrv-fav-pick]').forEach((btn) => {
-      btn.onclick = () => { workdirIn.value = btn.dataset.gsrvFavPick; workdirIn.focus(); };
-    });
-    favsEl.querySelectorAll('[data-gsrv-fav-rm]').forEach((btn) => {
-      btn.onclick = () => {
-        const rmPath = btn.dataset.gsrvFavRm;
-        const rmHost = btn.dataset.gsrvFavHost;
-        writeRemoteDirs(readRemoteDirs().filter((it) => !(it.path === rmPath && it.hostId === rmHost)));
-        renderFavDirs();
-      };
-    });
-  };
-  if (favAddBtn) {
-    favAddBtn.onclick = () => {
-      const p = workdirIn.value.trim();
-      if (!p) { status.textContent = '즐겨찾기에 저장할 원격 폴더 경로를 입력하세요.'; workdirIn.focus(); return; }
-      const hostId = existing?.id || '';
-      const next = [{ hostId, path: p }, ...readRemoteDirs().filter((it) => !(it.path === p && it.hostId === hostId))];
-      writeRemoteDirs(next);
-      renderFavDirs();
-      toast('자주 쓰는 원격 폴더에 추가했습니다.');
-    };
-  }
-  const loadRemoteDir = async (targetPath) => {
-    if (!existing?.id) {
-      lsBox.hidden = false;
-      lsBox.innerHTML = '<div class="ums" style="margin:0">먼저 서버를 저장한 뒤 원격 폴더를 찾아볼 수 있습니다.</div>';
-      return;
-    }
-    lsBox.hidden = false;
-    lsBox.innerHTML = '<div class="ums" role="status" style="margin:0">원격 폴더 목록을 조회하는 중…</div>';
-    try {
-      const r = await api('/api/remote-cli/ls', {
-        method: 'POST', requireOk: true, body: { hostId: existing.id, path: targetPath || workdirIn.value.trim() || '~' },
-      });
-      if (!drw.isConnected) return;
-      const curPath = String(r?.path || r?.cwd || targetPath || '~');
-      const rawEntries = Array.isArray(r?.entries) ? r.entries : (Array.isArray(r?.dirs) ? r.dirs.map((name) => ({ name, isDir: true })) : []);
-      const dirs = rawEntries.filter((e) => (typeof e === 'string' ? true : (e.isDir ?? e.type === 'dir' ?? true)))
-        .map((e) => (typeof e === 'string' ? e : String(e?.name || ''))).filter(Boolean);
-      const parentPath = (typeof r?.parent === 'string' && r.parent) ? r.parent : (curPath.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/');
-      lsBox.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-          <code style="font-size:11.5px;min-width:0;overflow-wrap:anywhere">${esc(curPath)}</code>
-          <div class="row" style="gap:4px">
-            <button type="button" class="btn-sm ghost" data-gsrv-ls-go="${esc(parentPath)}">상위 폴더</button>
-            <button type="button" class="btn-sm primary" data-gsrv-ls-pick="${esc(curPath)}">이 경로 선택</button>
-            <button type="button" class="btn-sm ghost" data-gsrv-ls-close>닫기</button>
-          </div>
-        </div>
-        <div class="row" style="gap:5px;flex-wrap:wrap;max-height:130px;overflow:auto">
-          ${dirs.length ? dirs.map((name) => {
-            const full = curPath === '/' ? `/${name}` : `${curPath.replace(/\/+$/, '')}/${name}`;
-            return `<button type="button" class="btn-sm ghost" data-gsrv-ls-go="${esc(full)}" style="font-size:11.5px">📁 ${esc(name)}</button>`;
-          }).join('') : '<span class="ums" style="margin:0">하위 폴더가 없습니다.</span>'}
-        </div>${r?.truncated ? '<div class="ums" style="margin:0">일부 폴더만 표시되었습니다(상위 200개 제한).</div>' : ''}`;
-      lsBox.querySelector('[data-gsrv-ls-close]').onclick = () => { lsBox.hidden = true; };
-      lsBox.querySelector('[data-gsrv-ls-pick]').onclick = () => {
-        workdirIn.value = curPath;
-        lsBox.hidden = true;
-        workdirIn.focus();
-      };
-      lsBox.querySelectorAll('[data-gsrv-ls-go]').forEach((btn) => {
-        btn.onclick = () => { void loadRemoteDir(btn.dataset.gsrvLsGo); };
-      });
-    } catch (err) {
-      if (!drw.isConnected) return;
-      lsBox.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px">
-        <span class="badge lim">✕ 조회 실패</span>
-        <button type="button" class="btn-sm ghost" data-gsrv-ls-close>닫기</button>
-      </div><div class="ums" style="margin:0;color:var(--danger)">${esc(err?.message || '원격 폴더를 읽지 못했습니다. SSH 연결과 경로 권한을 확인하세요.')}</div>`;
-      lsBox.querySelector('[data-gsrv-ls-close]').onclick = () => { lsBox.hidden = true; };
-    }
-  };
-  if (browseBtn) browseBtn.onclick = () => { void loadRemoteDir(workdirIn.value.trim()); };
-  renderFavDirs();
+  const syncFolders=bindRemoteFolders(drw,$('[data-gsrv-in=workdir]',drw),()=>existing);
   const busy=on=>drw.querySelectorAll('input,select,textarea,[data-gsrv-save],[data-gpu-del-srv]').forEach(el=>el.disabled=on);
   if (remove) remove.onclick=async()=>{
     if (!await confirmHubMessage(`${existing.name||existing.id} (${existing.id}) · Hub 목록에서 이 서버를 삭제할까요?`)) return;
@@ -1139,9 +1044,10 @@ function openGpuServerDrawer(existing = null, onSaved, nativeRemote = state.gpu?
         if (!r.reachable) {
           existing={id:r.id,name:payload.name,key:payload.key,hasPassword:!viaKey || (!!existing?.hasPassword && !payload.clearPassword)};
           isEdit=true;
+          syncFolders();
           password.value='';
           if (existing.hasPassword) password.placeholder='저장됨 (변경 시에만 입력)';
-          status.textContent='저장 완료 · 연결 실패 · 주소, 포트와 인증 방식을 확인하세요.';
+          status.textContent=gpuConnectionHint(r.errorCode);
           saveBtn.textContent='수정 후 연결 확인';
           busy(false);
           if(remove)remove.textContent=`${existing.name||existing.id} · 서버 삭제`;
@@ -1162,6 +1068,160 @@ function openGpuServerDrawer(existing = null, onSaved, nativeRemote = state.gpu?
   }
 }
 
+function remoteFolderInput(input) {
+  return `<div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+    ${input}
+    <button type="button" class="btn-sm ghost" data-gsrv-fav-add aria-label="원격 폴더 즐겨찾기 추가" title="현재 경로를 즐겨찾기에 저장">★</button>
+    <button type="button" class="btn-sm" data-gsrv-browse>폴더 찾아보기</button>
+  </div>
+  <div data-gsrv-favs class="row" style="gap:5px;flex-wrap:wrap" hidden></div>
+  <div data-gsrv-ls-box role="region" aria-label="원격 폴더 선택" class="ops-stack" hidden></div>`;
+}
+// Keep successful, unpinned paths in this tab only. Never store the SSH address or credentials.
+function recentRemoteFolders(hostId, path) {
+  if (!hostId) return [];
+  const key = 'ach-remote-recent:' + hostId;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || '[]');
+    const paths = Array.isArray(saved) ? saved.filter(p => typeof p === 'string' && p.length <= 512) : [];
+    if (path && path.length <= 512 && !path.includes('://')) {
+      sessionStorage.setItem(key, JSON.stringify([path, ...paths.filter(p => p !== path)].slice(0, 8)));
+    }
+    return paths;
+  } catch { return []; }
+}
+function bindRemoteFolders(drw,workdirIn,host) {
+  let listing=0;
+  const choose = path => {
+    workdirIn.value=path;
+    workdirIn.dispatchEvent(new Event('input',{bubbles:true}));
+    workdirIn.focus();
+  };
+  const favsEl = $('[data-gsrv-favs]', drw);
+  const favAddBtn = $('[data-gsrv-fav-add]', drw);
+  const browseBtn = $('[data-gsrv-browse]', drw);
+  const lsBox = $('[data-gsrv-ls-box]', drw);
+  const REMOTE_DIRS_KEY = 'ach-remote-dirs';
+  const readRemoteDirs = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(REMOTE_DIRS_KEY) || '[]');
+      if (!Array.isArray(raw)) return [];
+      return raw.map((it) => (typeof it === 'string' ? { hostId: '', path: it } : { hostId: String(it?.hostId || ''), path: String(it?.path || '') }))
+        .filter((it) => it.path.trim());
+    } catch { return []; }
+  };
+  const writeRemoteDirs = (arr) => {
+    try { localStorage.setItem(REMOTE_DIRS_KEY, JSON.stringify(arr.slice(0, 16))); } catch {}
+  };
+  const renderFavDirs = () => {
+    if (!favsEl) return;
+    const hostId = host()?.id || '';
+    const all = readRemoteDirs();
+    const folders=all.filter(it=>it.hostId===hostId);
+    const shown=folders.slice(0,8);
+    const info=host();
+    if(workdirIn.list){
+      const paths=new Set([info?.remoteDir,...recentRemoteFolders(hostId),...(info?.remotePaths||[]),...folders.map(it=>it.path)]);
+      workdirIn.list.replaceChildren(...[...paths].filter(Boolean).map(p=>new Option(p,p)));
+    }
+    favsEl.hidden = !shown.length;
+    favsEl.innerHTML = shown.map((it, i) => `<span class="badge" style="gap:3px;padding-right:4px">
+      <button type="button" class="ghost" data-gsrv-fav-pick="${esc(it.path)}" style="padding:0;min-height:0;border:0;background:transparent;font-size:11.5px;color:inherit;cursor:pointer" title="${esc(it.path)} 적용">${esc(it.path.length > 28 ? '…' + it.path.slice(-26) : it.path)}</button>
+      <button type="button" class="ghost" data-gsrv-fav-rm="${esc(it.path)}" data-gsrv-fav-host="${esc(it.hostId)}" aria-label="${esc(it.path)} 즐겨찾기 삭제" style="padding:0 2px;min-height:0;border:0;background:transparent;font-size:11px;color:var(--muted);cursor:pointer">×</button>
+    </span>`).join('');
+    favsEl.querySelectorAll('[data-gsrv-fav-pick]').forEach((btn) => {
+      btn.onclick = () => { choose(btn.dataset.gsrvFavPick); };
+    });
+    favsEl.querySelectorAll('[data-gsrv-fav-rm]').forEach((btn) => {
+      btn.onclick = () => {
+        const rmPath = btn.dataset.gsrvFavRm;
+        const rmHost = btn.dataset.gsrvFavHost;
+        writeRemoteDirs(readRemoteDirs().filter((it) => !(it.path === rmPath && it.hostId === rmHost)));
+        renderFavDirs();
+      };
+    });
+  };
+  if (favAddBtn) {
+    favAddBtn.onclick = () => {
+      const p = workdirIn.value.trim();
+      if (!p) { toast('즐겨찾기에 저장할 원격 폴더 경로를 입력하세요.'); workdirIn.focus(); return; }
+      const hostId = host()?.id || '';
+      const next = [{ hostId, path: p }, ...readRemoteDirs().filter((it) => !(it.path === p && it.hostId === hostId))];
+      writeRemoteDirs(next);
+      renderFavDirs();
+      toast('자주 쓰는 원격 폴더에 추가했습니다.');
+    };
+  }
+  const loadRemoteDir = async (targetPath) => {
+    const hostId=host()?.id;
+    if (!hostId) {
+      lsBox.hidden = false;
+      lsBox.innerHTML = '<div class="ums" style="margin:0">먼저 서버를 저장한 뒤 원격 폴더를 찾아볼 수 있습니다.</div>';
+      return;
+    }
+    const seq=++listing;
+    browseBtn.disabled=true;
+    lsBox.hidden = false;
+    lsBox.innerHTML = '<div class="ums" role="status" style="margin:0">원격 폴더 목록을 조회하는 중…</div>';
+    try {
+      const r = await api('/api/remote-cli/ls', {
+        method: 'POST', requireOk: true, body: { hostId, path: targetPath || '~' },
+      });
+      if (!drw.isConnected || seq!==listing || host()?.id!==hostId) return;
+      const curPath = String(r?.path || r?.cwd || targetPath || '~');
+      const rawEntries = Array.isArray(r?.entries) ? r.entries : (Array.isArray(r?.dirs) ? r.dirs.map((name) => ({ name, isDir: true })) : []);
+      const dirs = rawEntries.filter((e) => (typeof e === 'string' ? true : (e.isDir ?? e.type === 'dir' ?? true)))
+        .map((e) => (typeof e === 'string' ? e : String(e?.name || ''))).filter(Boolean);
+      const parentPath = (typeof r?.parent === 'string' && r.parent) ? r.parent : (curPath.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/');
+      lsBox.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+          <code style="font-size:11.5px;min-width:0;overflow-wrap:anywhere">${esc(curPath)}</code>
+          <div class="row" style="gap:4px">
+            <button type="button" class="btn-sm ghost" data-gsrv-ls-go="${esc(parentPath)}" ${curPath==='/'?'disabled':''}>상위 폴더</button>
+            <button type="button" class="btn-sm primary" data-gsrv-ls-pick="${esc(curPath)}">이 경로 선택</button>
+            <button type="button" class="btn-sm ghost" data-gsrv-ls-close>닫기</button>
+          </div>
+        </div>
+        <div class="row" style="gap:5px;flex-wrap:wrap;max-height:130px;overflow:auto">
+          ${dirs.length ? dirs.map((name) => {
+            const full = curPath === '/' ? `/${name}` : `${curPath.replace(/\/+$/, '')}/${name}`;
+            return `<button type="button" class="btn-sm ghost" data-gsrv-ls-go="${esc(full)}" title="${esc(name)}" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%">📁 ${esc(name)}</button>`;
+          }).join('') : '<span class="ums" style="margin:0">하위 폴더가 없습니다.</span>'}
+        </div>${r?.truncated ? '<div class="ums" style="margin:0">일부 폴더만 표시되었습니다(상위 200개 제한).</div>' : ''}`;
+      lsBox.querySelector('[data-gsrv-ls-close]').onclick = () => { lsBox.hidden = true; browseBtn.focus(); };
+      lsBox.querySelector('[data-gsrv-ls-pick]').onclick = () => {
+        choose(curPath);
+      };
+      lsBox.querySelectorAll('[data-gsrv-ls-go]').forEach((btn) => {
+        btn.onclick = () => { void loadRemoteDir(btn.dataset.gsrvLsGo); };
+      });
+      lsBox.querySelector('[data-gsrv-ls-pick]').focus();
+    } catch (err) {
+      if (!drw.isConnected || seq!==listing || host()?.id!==hostId) return;
+      lsBox.innerHTML = `<div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+        <span class="badge lim" role="alert">✕ 조회 실패</span>
+        <button type="button" class="btn-sm ghost" data-gsrv-ls-close>닫기</button>
+      </div><div class="ums" style="margin:0;color:var(--danger)">${esc(err?.message || '원격 폴더를 읽지 못했습니다. SSH 연결과 경로 권한을 확인하세요.')}</div>`;
+      lsBox.querySelector('[data-gsrv-ls-close]').onclick = () => { lsBox.hidden = true; browseBtn.focus(); };
+      lsBox.querySelector('[data-gsrv-ls-close]').focus();
+    } finally {
+      if(seq===listing)browseBtn.disabled=false;
+    }
+  };
+  browseBtn.onclick = () => {
+    const path=workdirIn.value.trim().replace(/^\$HOME(?=\/|$)/,'~');
+    void loadRemoteDir(/^[/~]/.test(path)?path:'~');
+  };
+  const hide=()=>{
+    ++listing;
+    lsBox.hidden=true;
+    lsBox.replaceChildren();
+    browseBtn.disabled=false;
+  };
+  workdirIn.addEventListener('input',hide);
+  renderFavDirs();
+  return ()=>{ hide(); renderFavDirs(); };
+}
+
 async function mountOperatorSettings(host) {
   if (!host) return;
   const render = (data, cliOpts, localServers) => {
@@ -1171,9 +1231,9 @@ async function mountOperatorSettings(host) {
     const fillModels = (agent, selectedModel, selectedEffort) => {
       const o = optsMap[agent] || {};
       const models = o.models || [];
-      const efforts = o.efforts || [];
+      const efforts = (o.efforts || []).filter(e => e.id);
       const modelHtml = [`<option value="">CLI 기본 모델</option>`,
-        ...models.map((m) => `<option value="${esc(m.id)}"${m.id === selectedModel ? ' selected' : ''}>${esc(m.label || m.id)}</option>`)].join('');
+        ...models.map((m) => `<option value="${esc(m.id)}"${m.id === selectedModel ? ' selected' : ''}>${esc(window.HUB_DIRECT_CLI?.modelLabel?.(m) || m.label || m.id)}</option>`)].join('');
       const effortHtml = [`<option value="">기본 추론</option>`,
         ...efforts.map((ef) => `<option value="${esc(ef.id)}"${ef.id === selectedEffort ? ' selected' : ''}>${esc(ef.label || ef.id)}</option>`)].join('');
       return { modelHtml, effortHtml };

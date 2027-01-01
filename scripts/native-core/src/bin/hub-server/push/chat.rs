@@ -12,7 +12,7 @@ pub(crate) fn chat(kind:&str,id:&str,agent:&str,status:&str,title:&str){
     let Some(s)=INSTANCE.get()else{return};
     if s.data.lock().is_ok_and(|v|v.devices.is_empty()){return}
     let Some(event)=build(kind,id,agent,status,title)else{return};
-    if tokio::runtime::Handle::try_current().is_ok(){dispatch::notify(s,event)}
+    if tokio::runtime::Handle::try_current().is_ok(){dispatch::notify(s,event,&[])}
 }
 #[test]
 fn only_scoped_chat_events_and_safe_titles(){

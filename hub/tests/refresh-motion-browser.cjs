@@ -20,19 +20,39 @@ const fixture = require('./chat-session-fixture');
       };
       draw();
     });
-    await p.waitForTimeout(550);
-    assert.deepEqual(await p.evaluate(()=>{
+    await p.locator('.h-stat-gpu .h-stat-val',{hasText:/^73%$/}).waitFor();
+    const stats=await p.evaluate(()=>{
       const nodes=[...document.querySelectorAll('#homeStats :is(.h-stat-val,sakuga-dial)')];
       const val=document.querySelector('.h-stat-gpu .h-stat-val');
       const observer=new MutationObserver(()=>{});
-      observer.observe(val,{childList:true});
+      observer.observe(val,{childList:true,subtree:true,characterData:true});
       draw({usedMB:4096});
       draw({usedMB:4096});
       const writes=observer.takeRecords().length;
+      observer.disconnect();
       draw({util:76});
       return [nodes.length,nodes.every(n=>n.isConnected),writes,val.textContent];
-    }),[4,true,0,'73%']);
+    });
+    assert.deepEqual(stats,[4,true,0,'76%'],'polls update the reading immediately without remounting');
     await p.locator('.h-stat-gpu .h-stat-val',{hasText:'76%'}).waitFor();
+
+    for(const reducedMotion of ['no-preference','reduce']){
+      await p.emulateMedia({reducedMotion});
+      const read=await p.evaluate(async()=>{
+        const host=document.getElementById('homeStats');
+        host.replaceChildren();
+        draw({util:91});
+        await Promise.resolve(); // Let the card insertion observer schedule its first frame.
+        const val=host.querySelector('.h-stat-gpu .h-stat-val');
+        const entering=val._statFrame!=null;
+        draw({util:76});
+        const immediate=val.textContent;
+        await new Promise(requestAnimationFrame);
+        return [entering,immediate,val.textContent];
+      });
+      assert.deepEqual(read,[reducedMotion==='no-preference','76%','76%'],reducedMotion);
+    }
+    await p.emulateMedia({reducedMotion:'no-preference'});
 
     await p.waitForSelector('#homeLists [data-hrecent]');
     assert.deepEqual(await p.evaluate(()=>{
@@ -75,6 +95,6 @@ const fixture = require('./chat-session-fixture');
     row.percent=55;
     await p.evaluate(()=>ChatProgress.refresh());
     await p.locator('.smart-meter[aria-valuenow="55"]').waitFor();
-    console.log('PASS stable home stats and SMART refresh');
+    console.log('PASS stable home stats, interrupted count-up, reduced motion and SMART refresh');
   } finally {await b.close();await app.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

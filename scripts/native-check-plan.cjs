@@ -52,6 +52,10 @@ module.exports=names=>{
   focused['binding-restart']=['launch','--binding-restart'];
   focused['project-auto']=['launch','--project-only','--auto-only'];
   focused['project-start']=['launch','--project-only'];
+  focused['project-retry']=['launch','--project-only','--retry-only'];
+  focused['project-fresh']=['launch','--project-only','--fresh-check'];
+  focused['project-tier']=['launch','--project-only','--tier-check'];
+  focused['project-folders']=['projects','--folders-only'];
   focused.binding=['launch','--binding-only'];
   focused['schedule-folder']=['launch','--schedule-only'];
   focused.approval=['chat-send','--approval-only'];

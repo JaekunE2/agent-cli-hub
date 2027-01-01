@@ -1,0 +1,52 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+async function exercise({open,dir,server}){
+  for(const width of [1280,390]){
+    const p=await open(width);
+    const view=()=>p.evaluate(()=>select({kind:'schedules'}));
+    const action=name=>p.locator('[data-schedule-action="'+name+'"]');
+    const field=name=>p.locator('.sch-editor [name="'+name+'"]');
+    const fit=el=>el.scrollWidth<=el.clientWidth&&document.body.scrollWidth<=innerWidth;
+    await view();
+    await p.locator('[data-schedule-blueprint="morning-check"]').press('Enter');
+    a.equal(await field('expression').inputValue(),'0 9 * * *');
+    a.equal(await p.locator('[data-sch-blueprint]').count(),5);
+    const weekly=p.locator('[data-sch-blueprint="weekly-cleanup"]');
+    await weekly.press('Enter');
+    a.equal(await field('expression').inputValue(),'0 10 * * 1');
+    a.equal(await field('name').inputValue(),'주간 정리');
+    a.match(await field('prompt').inputValue(),/지난 주/);
+    await field('name').fill('테스트 '+width);
+    await field('prompt').fill('fixture');
+    await p.locator('[data-sch-blueprint="daily-summary"]').click();
+    a.equal(await field('name').inputValue(),'테스트 '+width);
+    a.equal(await field('prompt').inputValue(),'fixture');
+    a.equal(await field('expression').inputValue(),'0 18 * * 1-5');
+    await field('cwd').fill(dir);
+    await field('cli').selectOption('codex');
+    await field('activate').check();
+    await p.locator('[data-schedule-preview] li').nth(4).waitFor();
+    a.ok(await p.locator('.sch-editor').evaluate(fit));
+    await p.locator('[data-schedule-save]').click();
+    await action('pause').waitFor();
+    await action('hold').press('Enter');
+    await p.locator('[data-schedule-held]').waitFor();
+    a.ok(await action('run').isDisabled());
+    await p.reload({waitUntil:'domcontentloaded'});
+    await p.waitForFunction(()=>typeof booted!=='undefined'&&booted);
+    await view();
+    await p.locator('[data-sch-filt="held"]').click();
+    await p.locator('[data-schedule-held]').waitFor();
+    a.ok(await p.locator('.schedule-card').evaluate(fit));
+    await p.locator('[data-sch-filt="all"]').click();
+    await action('hold').click();
+    await p.locator('[data-schedule-held]').waitFor({state:'hidden'});
+    await action('pause').click();
+    await action('resume').click();
+    await action('pause').waitFor();
+    await require('./schedule-phase-history.cjs')({p,action,field,fit,server});
+    console.log('PASS',width,'schedule presets, preview, hold, reload and history');
+  }
+}
+const seed=dir=>fs.writeFileSync(dir+'/codex.cmd','@echo off\r\nexit /b 0\r\n');
+require('./phase-fixture.cjs')(seed,exercise,{schedules:true}).catch(e=>{console.error(e);process.exitCode=1});

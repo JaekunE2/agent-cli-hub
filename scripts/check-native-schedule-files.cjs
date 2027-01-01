@@ -28,6 +28,10 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   assert.equal((await post(route+'/pause',{revision:1})).status,200);
   file('paused.txt');
   assert.equal((await post(route+'/resume',{revision:2})).status,200);
+  assert.equal((await post(route+'/hold',{held:true,revision:3})).status,200);
+  file('during-hold.txt');
+  await restart();
+  assert.equal((await post(route+'/hold',{held:false,revision:4})).status,200);
   file('new.txt');
   await until(()=>read().runs.length===2);
   await until(async()=> (await buf()).match(/received/g)?.length===2);
@@ -36,7 +40,7 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   assert.equal((await pty('/info')).terms.length,1);
   await pty('/meta',{meta:{turnEndedAt:Date.now()}});
   await until(()=>read().runs[0].status==='succeeded');
-  assert.equal((await post(route+'/pause',{revision:3})).status,200);
+  assert.equal((await post(route+'/pause',{revision:5})).status,200);
   assert.equal((await post('',{...spec,prompt:'x'.repeat(16000)})).status,201);
   file('oversize.txt');
   await until(()=>read().runs.length===3);
@@ -45,5 +49,5 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   await restart();
   assert.equal(read().runs.length,3);
   assert.equal((await buf()).match(/received/g).length,2);
-  console.log('PASS native file baseline, temporary files, pause, restart, resume and oversized input');
+  console.log('PASS native file baseline, temporary files, pause, hold, restart, release and oversized input');
 }).catch(e=>{console.error(e);process.exitCode=1});

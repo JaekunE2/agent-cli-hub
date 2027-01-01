@@ -71,7 +71,7 @@
       }
     }
     for (const item of (state.attention || [])) {
-      if (window.isAttentionAcked?.(item)) continue;
+      if (window.isAttentionAcked?.(item) || (item.kind==='chbook' && !window.HUB_ADDONS?.isChbookConfigured?.())) continue;
       events.push({
         key: `attention:${item.kind}:${item.id}:${item.task || ''}:${item.at ?? ''}:${item.event || item.reason || ''}`,
         cat: item.plan?'reply':'error',
@@ -91,17 +91,10 @@
     const accounts = state.usage?.accounts || [];
     for (const a of accounts) {
       if (a.ok === false) continue;
-      const lowMeters = quotaLowMetersOf(a);
-      if (!lowMeters.length) continue;
       const acctKey = quotaAccountKey(a);
-      const sig = quotaAlertSig(a, lowMeters);
-      if (isQuotaAcked(acctKey, sig)) continue;
-      const isFive = (m) => /(?:^|\s)5\s*(?:시간|h\b|-hour\b)/i.test(String(m?.name || ''));
-      const hasLowFive = lowMeters.some(isFive);
-      const hasLowOther = lowMeters.some((m) => !isFive(m));
-      const reason = hasLowFive && hasLowOther ? '한도 임박'
-        : hasLowFive ? '5시간 한도 임박'
-        : '주간 한도 임박';
+      const lowMeters = unacknowledgedMeters(a, acctKey);
+      if (!lowMeters.length) continue;
+      const reason = lowWindowNames(lowMeters) + ' 한도 임박';
       const detail = lowMeters.slice().sort((x, y) => y.usedPercent - x.usedPercent)
         .map((m) => `${m.name || ''} ${usageLeft(m.usedPercent)}% 남음${m.resetsAt ? ' · ' + shortResetAt(m.resetsAt) + ' 초기화' : ''}`).join(' / ');
       events.push({
@@ -112,11 +105,11 @@
         reason, detail, link: '계정 상세',
         dismissible: true,
         onDismiss: () => {
-          ackQuotaAlert(acctKey, sig);
+          ackQuotaAlert(a, lowMeters);
           syncInboxBadge();
         },
         onOpen: async () => {
-          ackQuotaAlert(acctKey, sig);
+          ackQuotaAlert(a, lowMeters);
           syncInboxBadge();
           await select({ kind: 'usage', provider: usageKindOf(a) });
           const live = state.usage?.accounts?.find((x) => quotaAccountKey(x) === acctKey);
@@ -145,16 +138,9 @@
   function quotaLowMetersOf(a) {
     return quotaMetersOf(a).filter((m) => limitLow(m.usedPercent));
   }
-  function quotaAlertSig(a, lowMeters = quotaLowMetersOf(a)) {
-    const key = quotaAccountKey(a);
-    const parts = (Array.isArray(lowMeters) ? lowMeters : [])
-      .slice()
-      .sort((x, y) => String(x?.name || '').localeCompare(String(y?.name || '')))
-      .map((m) => {
-        const bucket = Number.isFinite(m?.usedPercent) ? Math.floor(m.usedPercent / 5) * 5 : '';
-        return `${String(m?.name || '').trim()}:${m?.resetsAt || ''}:${bucket}`;
-      });
-    return `${key}|${parts.join(',')}`;
+  function quotaMeterId(meter) {
+    const reset = Date.parse(meter.resetsAt);
+    return JSON.stringify([String(meter.name || '').trim(), Number.isFinite(reset) ? reset : null]);
   }
   function readQuotaAckMap() {
     try {
@@ -164,33 +150,40 @@
       return {};
     }
   }
-  function isQuotaAcked(key, sig) {
-    const k = String(key || '').trim();
-    if (!k || !sig) return false;
-    return readQuotaAckMap()[k] === sig;
+  function writeQuotaAckMap(map) {
+    try { localStorage.setItem(QUOTA_ACK_KEY, JSON.stringify(Object.fromEntries(Object.entries(map).slice(-100)))); }
+    catch {}
   }
-  function ackQuotaAlert(accountOrKey, sigOrMeters) {
-    const key = quotaAccountKey(accountOrKey);
-    if (!key) return;
-    let sig = '';
-    if (typeof sigOrMeters === 'string') {
-      sig = sigOrMeters;
-    } else if (Array.isArray(sigOrMeters)) {
-      if (!sigOrMeters.length) return;
-      sig = quotaAlertSig(accountOrKey, sigOrMeters);
-    } else if (accountOrKey && typeof accountOrKey === 'object') {
-      const low = quotaLowMetersOf(accountOrKey);
-      if (!low.length) return;
-      sig = quotaAlertSig(accountOrKey, low);
-    }
-    if (!sig) return;
+  function unacknowledgedMeters(account, key) {
     const map = readQuotaAckMap();
-    map[key] = sig;
-    try {
-      const entries = Object.entries(map);
-      const trimmed = entries.length > 100 ? Object.fromEntries(entries.slice(-100)) : map;
-      localStorage.setItem(QUOTA_ACK_KEY, JSON.stringify(trimmed));
-    } catch {}
+    const meters = quotaMetersOf(account);
+    if (typeof map[key] === 'string') {
+      // Migrate earlier signatures, which also included the 5% usage bucket.
+      const old = ',' + map[key].slice(key.length + 1);
+      map[key] = meters.filter(m => old.includes(`,${String(m.name || '').trim()}:${m.resetsAt || ''}:`)).map(quotaMeterId);
+      writeQuotaAckMap(map);
+    }
+    const seen = new Set(Array.isArray(map[key]) ? map[key] : []);
+    // The same warning stays read until that meter recovers or its reset window changes.
+    if (!state.usage?.stale && seen.size) {
+      for (const m of meters) {
+        if (Number.isFinite(m.usedPercent) && !limitLow(m.usedPercent)) seen.delete(quotaMeterId(m));
+      }
+      if (seen.size !== map[key].length) {
+        map[key] = [...seen];
+        writeQuotaAckMap(map);
+      }
+    }
+    return meters.filter(m => limitLow(m.usedPercent) && !seen.has(quotaMeterId(m)));
+  }
+  function ackQuotaAlert(account, meters = quotaLowMetersOf(account)) {
+    const key = quotaAccountKey(account);
+    if (!key || !meters.length) return;
+    const map = readQuotaAckMap();
+    const prior = Array.isArray(map[key]) ? map[key] : [];
+    delete map[key];
+    map[key] = [...new Set([...prior, ...meters.map(quotaMeterId)])].slice(-64);
+    writeQuotaAckMap(map);
   }
 
   let previousInboxKeys = null;
@@ -498,7 +491,7 @@
         const {apps,cli,activateOnSave} = schedule.capabilities;
         if (!apps?.some(a=>a.id===s.appId && a.actions.some(x=>x.id===s.actionId))) throw Error('예약할 수 있는 실행 동작이 없습니다.');
         drawer.close();
-        openScheduleForm({ projects, apps, capabilities:cli, schedules:schedule.items, activateOnSave, defaults:{
+        openScheduleForm({ projects, apps, capabilities:cli, support:schedule.capabilities, schedules:schedule.items, activateOnSave, defaults:{
           name:(s.title + ' · ' + s.action).slice(0,120), target:{appId:s.appId, actionId:s.actionId},
           trigger:{kind:'cron',expression:`${s.minute} ${s.hour} * * *`,timeZone:s.timeZone}
         } });
@@ -625,6 +618,7 @@
       info.textContent='저장 중…';
       try{
         const saved=await api('/api/chbook/config',{method:'POST',requireOk:true,body:{displayName:input.value.trim()}});
+        window.HUB_ADDONS?.setChbook?.(saved);
         if(!d.isConnected)return;
         if(saved.syncError||!saved.launchUrl){
           info.textContent='PC에 저장했습니다. 외부 연결을 확인한 뒤 다시 시도하세요.';
@@ -952,16 +946,15 @@
       };
       const localRelay=window.HUB_NATIVE_WEB_APPS&&!window.HUB_RELAY&&!hubRelayPrefix&&
         ['127.0.0.1:7777','localhost:7777'].includes(location.host);
-      const switchPane = name => {
+      const switchPane = (name,id) => {
         clearDetail();
         current = relay && visiblePane(name) ? name : 'dot';
+        if(localRelay && current==='pickle'){
+          if(window.pickleChat?.mountQuick) panes.pickle=window.pickleChat.mountQuick(panel,id);
+          else current='dot';
+        }
         if(relay && current!=='settings'){
           try {localStorage.setItem('dots.float.pane',current)} catch {}
-        }
-        if(localRelay&&current==='pickle'){
-          panel.hidden=true;
-          syncFloatOpen();
-          return select({kind:'pickle'});
         }
         const direct=localRelay&&['muse','settings'].includes(current);
         const base=direct?'http://127.0.0.1:4792':hubWebAppBase('ai-relay');
@@ -972,7 +965,7 @@
         }
         const target=panes[current];
         if(direct)target.referrerPolicy='no-referrer';
-        if(!target.hasAttribute('src')) target.src={
+        if(target.tagName==='IFRAME'&&!target.hasAttribute('src')) target.src={
           dot: hubAuthUrl('/api/dots/app?float=1'),
           muse:base+'/muse/',
           duet:base+'/?duet&compact=1',
@@ -1034,14 +1027,14 @@
         document.body.classList.toggle('dots-float-open', !panel.hidden);
         fab.setAttribute('aria-expanded',String(!panel.hidden));
       };
-      const toggle = (name) => {
+      const toggle = (name,id) => {
         panel.hidden = name ? false : !panel.hidden;
-        if(!panel.hidden)switchPane(name||current);
+        if(!panel.hidden)switchPane(name||current,id);
         syncPanelDir();
         syncFloatOpen();
       };
       window.openRelayFloat=(name,id)=>{
-        toggle(name)
+        toggle(name,id);
         if(!localRelay&&name==='pickle'&&id){
           const frame=panes.pickle
           const show=()=>frame.contentWindow.showPickleTask(id)
@@ -1100,6 +1093,7 @@
       wrap.querySelector('[data-df-full]')?.addEventListener('click', () => {
         panel.hidden=true;
         syncFloatOpen();
+        if(localRelay && current==='pickle') return window.pickleChat.open(panes.pickle.querySelector('[data-sel]')?.value);
         select(relay ? {kind:'ai-relay',pane:current} : {kind:'dots'});
       });
       document.addEventListener('keydown', (ev) => {
@@ -1248,12 +1242,63 @@
     window.dispatchEvent(new CustomEvent('hub:pipeline-change', { detail: null }));
   }
 
+  // The same prompt can be redrawn or reopened before its reply arrives.
+  const sendingQuick = new Set();
+  function redrawApprovals() {
+    if (!refreshAttentionDrawer) return;
+    const {replies,attention} = attentionItems();
+    refreshAttentionDrawer(replies,attention);
+  }
+  async function replyQuick(button,report) {
+    const id = button.dataset.quickApprove, key = button.dataset.quickKey;
+    if (sendingQuick.has(id)) return;
+    const term = state.terms.find(t => String(t.id) === id);
+    const version = button.closest('.row').dataset.approvalId;
+    if (!term || !version || quickApproval(term,sideAttentionReason(term)).quickApprovalId !== version) {
+      redrawApprovals();
+      return report('승인 요청이 변경되거나 만료됐습니다. 터미널에서 다시 확인하세요.');
+    }
+    sendingQuick.add(id);
+    redrawApprovals();
+    report('키 입력 전달 중…');
+    try {
+      await api('/api/term/send', {method:'POST', requireOk:true, body:{id, keys:[key],
+        expectedStartedAt:term.startedAt,expectedSessionId:term.sessionId || undefined,expectedApprovalId:version}});
+      const current = state.terms.find(t => String(t.id)===id);
+      if (current?.quickApprovalId===version && current.startedAt===term.startedAt && current.sessionId===term.sessionId) {
+        delete current.quickApprovalId;
+        renderSide();
+      }
+      report(key === 'enter' ? '승인(Enter) 전송됨' : '취소(Esc) 전송됨');
+      setTimeout(() => void refreshOverview(), 400);
+    } catch (err) {
+      report(err.message || '전송 실패');
+      void refreshOverview();
+    } finally {
+      sendingQuick.delete(id);
+      redrawApprovals();
+    }
+  }
+  function quickApproval(term,reason) {
+    if (reason !== '승인 필요') return {};
+    const until = term.quickApprovalExpiresAt;
+    if (term.quickApprovalExpired || until && until <= Date.now()) {
+      return { approvalNote:isEnUI() ? 'Expired · Check terminal' : '기한 만료 · 터미널에서 확인' };
+    }
+    const approvalNote = until && term.quickApprovalId
+      ? (isEnUI() ? 'Until ' : '승인 기한 ') + new Date(until).toLocaleTimeString() : '';
+    const pending = sendingQuick.has(String(term.id));
+    return {quickApprovalId:term.quickApprovalId,pending,approvalNote:pending?'키 입력 전달 중…':approvalNote};
+  }
+
+  let delegationSync = 0;
+  const resolvingApprovals = new Set();
   async function syncDelegationApprovals(ev = null) {
     if (ev?.type === 'pipeline' && ev.pipeline) {
       const p = ev.pipeline;
       upsertPipelineState(p);
-      if (p.status === 'done') {
-        toast(`@${p.agent} 후행 검토가 완료되었습니다`);
+      if (p.status === 'done' || p.status === 'partial') {
+        toast(p.status === 'partial' ? `후행 검토 일부 실패 · 완료 ${p.counts.done}건 · 실패 ${p.counts.failed}건` : `@${p.agent} 후행 검토가 완료되었습니다`);
         document.querySelector('.chat-scroll')?._triggerPoll?.();
       } else if (p.status === 'error') {
         toast(`@${p.agent} 후행 검토 실패: ${p.error || '오류'}`, 5000, 'danger');
@@ -1262,7 +1307,9 @@
       }
     }
     let st;
-    try { st = await api('/api/delegation/state'); } catch { return; }
+    const epoch = ++delegationSync;
+    try { st = await api('/api/delegation/state', { requireOk: true }); } catch { return; }
+    if (epoch !== delegationSync) return;
     if (Array.isArray(st?.pipelines)) replacePipelineStates(st.pipelines);
     if (st?.config) window.__hubDelegationConfig = st.config;
     const list = Array.isArray(st?.approvals) ? st.approvals : [];
@@ -1276,9 +1323,13 @@
       host.id = 'delegationApprovalHost';
       host.setAttribute('role', 'region');
       host.setAttribute('aria-label', 'AI 호출 승인 요청');
-      host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:65;display:flex;flex-direction:column;gap:8px;width:min(380px,calc(100vw - 24px))';
+      host.setAttribute('aria-live', 'polite');
+      host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:65;display:flex;flex-direction:column;gap:8px;width:min(380px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;overflow-wrap:anywhere';
       document.body.appendChild(host);
     }
+    const signature = list.map(a => a.id).join(',');
+    if (host.dataset.signature === signature) return;
+    host.dataset.signature = signature;
     host.innerHTML = list.map((a) => `<div style="background:var(--popover);border:1px solid var(--line-strong);border-radius:var(--radius-lg);padding:12px 14px;box-shadow:var(--shadow-high);display:flex;flex-direction:column;gap:8px">
       <div class="row" style="justify-content:space-between;gap:6px;align-items:center">
         <div class="row" style="gap:6px;align-items:center">
@@ -1286,22 +1337,33 @@
           <b style="font-size:13px">${esc(a.fromLabel || 'AI 세션')} → @${esc(a.agent)}</b>
         </div>
       </div>
-      <div class="ums" style="margin:0;max-height:72px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(a.question || '')}</div>
+      <div class="ums" style="font-variant-numeric:tabular-nums">${esc([a.model, a.effort, a.expiresAt && '승인 기한 ' + new Date(a.expiresAt).toLocaleTimeString()].filter(Boolean).join(' · '))}</div>
+      <div class="ums" tabindex="0" style="margin:0;max-height:112px;overflow:auto;white-space:pre-wrap;word-break:break-word">${esc(a.question || '')}</div>
       <div class="row" style="justify-content:flex-end;gap:6px">
         <button type="button" class="btn-sm danger" data-del-dec="reject" data-del-id="${esc(a.id)}">거절</button>
         <button type="button" class="btn-sm primary" data-del-dec="approve" data-del-id="${esc(a.id)}">허용</button>
       </div>
     </div>`).join('');
+    const refreshButtons = () => {
+      for (const b of host.querySelectorAll('[data-del-id]')) b.disabled = resolvingApprovals.has(b.dataset.delId);
+    };
+    refreshButtons();
     host.onclick = async (e) => {
       const btn = e.target.closest('[data-del-dec]');
-      if (!btn) return;
-      btn.disabled = true;
+      const id = btn?.dataset.delId;
+      if (!id || resolvingApprovals.has(id)) return;
+      resolvingApprovals.add(id);
+      refreshButtons();
       const approved = btn.dataset.delDec === 'approve';
       try {
-        await api('/api/delegation/approve', { method: 'POST', body: { id: btn.dataset.delId, approved } });
+        await api('/api/delegation/approve', { method: 'POST', body: { id, approved }, requireOk: true });
         toast(approved ? 'AI 호출을 허용했습니다' : 'AI 호출을 거절했습니다');
-      } catch (err) { toast(err.message || '처리 실패', 4000, 'danger'); }
-      void syncDelegationApprovals();
+      } catch (err) { toast(err.message || '승인 상태를 확인하세요.', 4000, 'danger'); }
+      finally {
+        resolvingApprovals.delete(id);
+        await syncDelegationApprovals();
+        refreshButtons();
+      }
     };
   }
 
@@ -1316,7 +1378,7 @@
     bindNotifications, toggleNotifications, openSessionPush, openWebhookSettings,
     ackQuotaAlert,
     syncInboxBadge,
-    syncDelegationApprovals,
+    syncDelegationApprovals, quickApproval, replyQuick,
     upsertPipelineState,
   };
 })();

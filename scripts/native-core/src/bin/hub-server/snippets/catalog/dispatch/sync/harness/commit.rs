@@ -46,3 +46,24 @@ pub(super) fn apply(changes:&[Change],file:&File,grants:&V)->R<()>{
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[test]
+fn concurrent_approval_change_restores_existing_and_new_profiles(){
+    let dir=tempfile::tempdir().unwrap();
+    let old=dir.path().join("profile.json");
+    let new=dir.path().join("mcp.json");
+    let state=dir.path().join("approvals.json");
+    let guard=File::open(&state).unwrap();
+    fs::write(&old,"previous settings").unwrap();
+    fs::write(&state,"{}").unwrap();
+    let edits=[
+        Change{path:old.clone(),before:Some("previous settings".into()),after:"proposed".into()},
+        Change{path:new.clone(),before:None,after:"fixture-private-value".into()}
+    ];
+    let error=apply(&edits,&guard,&json!({"mcp":{"next":true}})).unwrap_err();
+    assert!(error.1.find("fixture-private-value").is_none());
+    assert_eq!(fs::read_to_string(&old).unwrap(),"previous settings");
+    assert!(!new.exists());
+    assert_eq!(fs::read_to_string(&state).unwrap(),"{}");
+}

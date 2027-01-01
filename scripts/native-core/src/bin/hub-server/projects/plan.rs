@@ -26,7 +26,7 @@ mod planner;
 mod response;
 mod schema;
 mod prompt;
-pub(super) mod local_api;
+pub(crate) mod local_api;
 pub(crate) use super::edit::run::review::review_task;
 type Result<T>=std::result::Result<T,Reply>;
 fn text(v:&V)->&str{v.as_str().unwrap_or("")}
@@ -58,7 +58,7 @@ async fn local(State(h):State<Hub>,OriginalUri(uri):OriginalUri,headers:HeaderMa
 }
 pub(crate) async fn remote(h:Hub,path:&str,mut b:V)->Reply{
     if path=="/api/projects/plan/status"{return state::status(true)}
-    if text(&b["projectId"]).is_empty()||["cwd","account","execution","serverId","apiExecution","env","path"]
+    if text(&b["projectId"]).is_empty()||["cwd","account","execution","serverId","serviceTier","apiExecution","env","path"]
         .iter().any(|k|b.get(*k).is_some_and(|v|!v.is_null()&&v!=""))||
         crate::library::remote::redact(&mut b,&h.auth.token){return deny()}
     let auth=h.auth.clone();

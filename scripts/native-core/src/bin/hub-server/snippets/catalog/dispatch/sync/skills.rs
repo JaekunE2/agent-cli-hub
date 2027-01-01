@@ -1,5 +1,34 @@
 use super::*;
-pub fn reconcile(root:&Path,p:&inspect::Profile,n:&str,on:bool)->R<usize>{
+#[derive(Default)]
+pub(super) struct Undo(Vec<(PathBuf,PathBuf,bool)>);
+
+fn link_dir(target:&Path,link:&Path)->R<()>{
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target,link).map_err(|_|IO)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target,link).map_err(|_|IO)?;
+    Ok(())
+}
+fn unlink(path:&Path,target:&Path)->R<()>{
+    if !path.symlink_metadata().is_ok_and(|m|m.is_symlink())||fs::read_link(path).ok().as_deref()!=Some(target){return Err(STALE)}
+    #[cfg(windows)]
+    fs::remove_dir(path).map_err(|_|IO)?;
+    #[cfg(unix)]
+    fs::remove_file(path).map_err(|_|IO)?;
+    Ok(())
+}
+impl Undo{
+    pub(super) fn restore(self)->R<()>{
+        let mut result=Ok(());
+        for (path,target,created) in self.0.into_iter().rev(){
+            let r=if created{unlink(&path,&target)}else{link_dir(&target,&path)};
+            if r.is_err(){result=r}
+        }
+        result
+    }
+}
+
+pub(super) fn reconcile(root:&Path,p:&inspect::Profile,n:&str,on:bool,undo:&mut Undo)->R<usize>{
     let dest=root.join("skills").join(n);
     if !files::directory(&dest).map_err(|_|IO)?&&on{return Err(IO)}
     let mut changed=0;
@@ -13,18 +42,14 @@ pub fn reconcile(root:&Path,p:&inspect::Profile,n:&str,on:bool)->R<usize>{
         let dangling=state=="otherLink"&&!on&&fs::read_link(&link).is_ok_and(|target|target==dest);
         match state{
             "empty" if on=>{
-                #[cfg(windows)]
-                std::os::windows::fs::symlink_dir(&dest,&link).map_err(|_|IO)?;
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&dest,&link).map_err(|_|IO)?;
+                link_dir(&dest,&link)?;
+                undo.0.push((link,dest.clone(),true));
                 changed+=1
             }
             "linked"|"otherLink" if !on&&(state=="linked"||dangling)=>{
-                if !link.symlink_metadata().is_ok_and(|m|m.is_symlink()){return Err(IO)}
-                #[cfg(windows)]
-                fs::remove_dir(&link).map_err(|_|IO)?;
-                #[cfg(unix)]
-                fs::remove_file(&link).map_err(|_|IO)?;
+                let target=fs::read_link(&link).map_err(|_|IO)?;
+                unlink(&link,&target)?;
+                undo.0.push((link,target,false));
             }
             "conflict"|"otherLink" if on=>return Err(STALE),
             _=>()

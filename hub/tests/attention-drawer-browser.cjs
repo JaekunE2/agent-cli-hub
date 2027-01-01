@@ -27,10 +27,11 @@ const { chromium } = require('playwright');
         const hit = () => btn.getAnimations().find(a => a.id === 'attention-arrival');
         const first = hit();
         renderSide();
-        return [btn.textContent, !!first, hit() === first, termStatusMeta(t).label,
+        // W1 keeps the arrival animation once, with no periodic CSS nudge on refresh.
+        return [btn.textContent, first?.effect.getTiming().iterations, hit() === first, termStatusMeta(t).label,
           getComputedStyle(btn).animationName, document.documentElement.scrollWidth];
       }, id);
-      assert.deepEqual(result, ['알림 1', true, true, '승인 필요', 'hub-alert-nudge', width]);
+      assert.deepEqual(result, ['알림 1', 1, true, '승인 필요', 'none', width]);
       assert.equal(await p.locator('#side [data-side-attention]').count(), 0);
       await p.tap(id);
       const body = p.locator('.drw-body');
@@ -53,7 +54,7 @@ const { chromium } = require('playwright');
       await p.evaluate(()=>{state.terms.find(t=>t.id==='2').quickApprovalId='question-two'});
       await quick.first().tap();
       assert.equal(sent.length,0);
-      assert.match(await body.innerText(),/승인 요청이 바뀌었습니다/);
+      assert.match(await body.innerText(),/승인 요청이 변경되거나 만료됐습니다/);
       assert.equal(await body.locator('[data-approval-id]').getAttribute('data-approval-id'),'question-two');
       assert.match(await body.innerText(),/1시간 5분 대기/);
       assert.ok(await body.evaluate(el=>el.scrollWidth<=el.clientWidth+1));

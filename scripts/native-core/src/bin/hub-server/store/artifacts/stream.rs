@@ -1,6 +1,8 @@
 use super::*;
 use std::io::{Read,Seek,SeekFrom};
 use axum::body::Body;
+use futures_util::StreamExt;
+mod preview;
 pub(super) fn version(file:&fs::File)->Option<String>{
     let meta=file.metadata().ok()?;
     let ns=|stamp:std::time::SystemTime|stamp.duration_since(std::time::UNIX_EPOCH).ok().map(|v|v.as_nanos());
@@ -17,18 +19,31 @@ fn range(s:&str,n:u64)->Option<(u64,u64)>{
     let end=if b.is_empty(){n}else{b.parse::<u64>().ok()?.saturating_add(1).min(n)};
     (start<end).then_some((start,end))
 }
-pub(super) fn reply(mut f:fs::File,info:&V,h:&HeaderMap,dl:bool)->Result<Response,Fail>{
+pub(super) fn reply(f:fs::File,info:&V,h:&HeaderMap,dl:bool)->Result<Response,Fail>{
+    serve(f,info,h,dl,false)
+}
+pub(super) fn artifact(f:fs::File,info:&V,h:&HeaderMap,q:&Params)->Result<Response,Fail>{
+    let flag=|key:&str|q.get(key).is_some_and(|v|v=="1");
+    serve(f,info,h,flag("dl"),flag("hub_menu"))
+}
+fn serve(mut f:fs::File,info:&V,h:&HeaderMap,dl:bool,menu:bool)->Result<Response,Fail>{
     let size=info["size"].as_u64().ok_or_else(error)?;
     let (mime,ext)=(metadata::media::kind(text(&info["ext"])).1,text(&info["name"]));
     let name=percent_encoding::utf8_percent_encode(ext,percent_encoding::NON_ALPHANUMERIC);
     let mode=if dl||mime=="application/octet-stream"{"attachment"}else{"inline"};
+    let preview=menu&&!dl&&mime.starts_with("text/html")&&!h.contains_key("range");
+    let (policy,extra)=preview::response(preview);
     let mut head=Response::builder()
         .header("content-type",mime).header("cache-control","no-store")
         .header("x-content-type-options","nosniff").header("referrer-policy","no-referrer")
-        .header("content-security-policy","sandbox; default-src 'none'; frame-ancestors 'self'; style-src 'unsafe-inline'; img-src data:")
+        .header("content-security-policy",policy)
         .header("content-disposition",format!("{mode}; filename*=UTF-8''{name}"))
         .header("accept-ranges","bytes");
-    if let Some(tag)=version(&f){head=head.header("etag",tag)}
+    let etag=if content::eligible(text(&info["ext"]))&&size<=content::LIMIT{
+        let digest=content::fingerprint(&f).ok_or_else(changed)?;
+        content::tag(&f,&digest)
+    }else{version(&f)};
+    if let Some(tag)=etag{head=head.header("etag",tag)}
     let mut len=size;
     if let Some(value)=h.get("range"){
         let Some((start,end))=value.to_str().ok().and_then(|s|range(s,size))else{
@@ -47,7 +62,9 @@ pub(super) fn reply(mut f:fs::File,info:&V,h:&HeaderMap,dl:bool)->Result<Respons
             Ok(Some((buf,(file,left))))
         }).await.map_err(std::io::Error::other)?
     });
-    head.header("content-length",len).body(Body::from_stream(body)).map_err(|_|error())
+    let total=len+extra.as_ref().map_or(0,|b|b.len() as u64);
+    let body=body.chain(futures_util::stream::iter(extra.map(Ok)));
+    head.header("content-length",total).body(Body::from_stream(body)).map_err(|_|error())
 }
 
 #[cfg(test)]

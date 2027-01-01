@@ -5,7 +5,7 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
   const site=await require('./web-push-site')();
   const b=await chromium.launch({args:['--disable-gpu']});
   try {
-    const p=await b.newPage({viewport:{width:360,height:750},isMobile:true,hasTouch:true});
+    const p=await site.open(b,{viewport:{width:360,height:750},isMobile:true,hasTouch:true});
     p.setDefaultTimeout(12500);
     const errors=[];
     p.on('pageerror',e=>errors.push(e.message));
@@ -31,13 +31,13 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await p.locator('[data-push=toggle]').click();
     await p.locator('[data-push=test]').click();
     await p.getByText(/푸시 서비스가 요청/).waitFor();
-    assert.deepEqual(site.messages,[{status:'test'}]);
+    await require('./web-push-contract.cjs').verifyTest(site,p,'/h/alpha/');
     assert.equal(await p.evaluate(async()=>(await navigator.serviceWorker.ready).scope),site.url+'/h/alpha/');
     await open('other');
     assert.equal(await p.evaluate(()=>HubSessionPush.enabled()),false);
     assert.equal(await p.evaluate(async()=>(await navigator.serviceWorker.ready).scope),site.url+'/h/other/');
     assert.deepEqual(await p.evaluate(async()=>(await navigator.serviceWorker.getRegistrations()).map(r=>new URL(r.scope).pathname).sort()),['/h/alpha/','/h/other/']);
     assert.deepEqual(errors,[]);
-    console.log('PASS isolated relay push registration, opt-in and delivery');
+    console.log('PASS isolated relay push registration, opt-in and worker notice');
   } finally {await b.close();await site.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -18,7 +18,7 @@ async function run(){
     }
     await p.evaluate(()=>Object.assign(window,{
       agentIcon:()=>'',ICO:{},GOAL_KO:{},state:{live:[],recent:[],features:{}},calls:[],
-      terminalShellChoices:[['cmd','CMD']],esc:String,$:(s,d=document)=>d.querySelector(s),
+      readSavedCliDefaults:()=>({}),terminalShellChoices:[['cmd','CMD']],esc:String,$:(s,d=document)=>d.querySelector(s),
       api:async(path,{body}={})=>{
         if(body)calls.push({path,body});
         if(path.endsWith('/hosts'))return {nativeRemote:true,hosts:[{id:'test',name:'Test',remoteDir:'/home/test'}]};

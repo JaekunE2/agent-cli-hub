@@ -216,10 +216,10 @@ async function main() {
       return st;
     });
 
-    // #17: No header/sidebar overlap across 390/768/1280/1440 (including side-collapsed)
+    // #17: No header/sidebar overlap from 360 to 1920 px (including side-collapsed)
     await check('17', async () => {
       const report = {};
-      for (const [w, h] of [[390, 844], [768, 900], [1280, 860], [1440, 900]]) {
+      for (const [w, h] of [[360, 780], [390, 844], [768, 900], [1280, 860], [1440, 900], [1920, 1080]]) {
         await page.setViewportSize({ width: w, height: h });
         await page.waitForTimeout(100);
         const ov = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -727,4 +727,5 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+module.exports = { seedBackupArchive, seedHistoryAndGroups };
+if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });

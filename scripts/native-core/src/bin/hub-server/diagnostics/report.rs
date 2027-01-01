@@ -1,7 +1,8 @@
 use axum::{
     Json,
     body::Bytes,
-    http::StatusCode,
+    extract::State,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -18,6 +19,9 @@ use std::{
     time::Duration,
 };
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+mod delivery;
+mod webp;
 
 const MAX_LOG_TAIL_BYTES: u64 = 256 * 1024;
 const MAX_ATTACHMENTS: usize = 3;
@@ -133,14 +137,6 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-fn load_hub_token_for_scrubbing() -> String {
-    fs::read_to_string(".token")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| s.len() >= 8)
-        .unwrap_or_default()
-}
-
 /// Scrub secrets, tokens, keys, passwords, and user home paths.
 pub(crate) fn scrub(input: &str, hub_token: &str) -> (String, usize) {
     let mut count = 0usize;
@@ -177,10 +173,26 @@ pub(crate) fn scrub(input: &str, hub_token: &str) -> (String, usize) {
             }
         }
     }
+    static EXTRA: LazyLock<Vec<Regex>> = LazyLock::new(|| [
+        r#"(?i)\b(?:bearer|basic)\s+[^\s,'";]+"#,
+        r#"(?i)(?:\.token\b|\b(?:x-token|api[_ -]?key|client[_-]?secret|(?:access|auth|refresh)[_-]?token|secret|password|passwd|token|비밀번호|암호)\b)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)"#,
+        r"(?i)\.token\b",
+        r"(?i)\b(?:set-cookie|cookie)\s*:[^\r\n]+",
+        r"(?i)(?:<USER_HOME>|\b[a-z]:[\\/]|\\\\[a-z0-9_-]+\\|/(?:mnt|srv|data|opt|private|root|var|tmp)/)[^\r\n]*",
+        r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+        r"(?i)https?://[^\s]+(?:@|\?)[^\s]+",
+    ].into_iter().map(|pattern|Regex::new(pattern).unwrap()).collect());
+    for re in EXTRA.iter(){
+        if let Cow::Owned(value)=re.replace_all(&out,"[REDACTED]"){
+            out=value;
+            count+=1;
+        }
+    }
     (out, count)
 }
 
 fn read_log_tail(path: &Path, max_bytes: u64) -> (String, bool) {
+    if !fs::symlink_metadata(path).is_ok_and(|m|m.is_file()){return (String::new(),false)}
     let Ok(mut file) = File::open(path) else {
         return (String::new(), false);
     };
@@ -202,57 +214,20 @@ fn read_log_tail(path: &Path, max_bytes: u64) -> (String, bool) {
     }
     let mut text = String::from_utf8_lossy(&buf).into_owned();
     if truncated {
-        if let Some(pos) = text.find('\n') {
-            text = text[pos + 1..].to_owned();
-        }
+        text = text.split_once('\n').map_or_else(String::new,|(_,tail)|tail.to_owned());
     }
     (text, truncated)
 }
 
-fn parse_webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 20 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
-        return None;
-    }
-    let chunk = &bytes[12..16];
-    if chunk == b"VP8X" {
-        if bytes.len() < 30 {
-            return None;
-        }
-        let w = 1u32
-            + (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16));
-        let h = 1u32
-            + (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16));
-        return Some((w, h));
-    }
-    if chunk == b"VP8L" {
-        if bytes.len() < 25 || bytes[20] != 0x2F {
-            return None;
-        }
-        let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
-        let w = 1 + (bits & 0x3FFF);
-        let h = 1 + ((bits >> 14) & 0x3FFF);
-        return Some((w, h));
-    }
-    if chunk == b"VP8 " {
-        if bytes.len() < 30 || bytes[23..26] != [0x9D, 0x01, 0x2A] {
-            return None;
-        }
-        let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
-        let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
-        return Some((w, h));
-    }
-    None
-}
-
-fn validate_image_dimensions(bytes: &[u8], fmt: AllowedImageFormat) -> Result<(u32, u32), &'static str> {
-    let (w, h) = match fmt {
+fn validated_image(bytes: Vec<u8>, fmt: AllowedImageFormat) -> Result<Vec<u8>, &'static str> {
+    match fmt {
         AllowedImageFormat::Png | AllowedImageFormat::Jpeg => {
             let expected = match fmt {
                 AllowedImageFormat::Png => ImageFormat::Png,
                 AllowedImageFormat::Jpeg => ImageFormat::Jpeg,
                 AllowedImageFormat::Webp => unreachable!(),
             };
-            let mut reader = ImageReader::new(Cursor::new(bytes))
+            let mut reader = ImageReader::new(Cursor::new(&bytes))
                 .with_guessed_format()
                 .map_err(|_| "이미지 형식을 판별할 수 없습니다.")?;
             if reader.format() != Some(expected) {
@@ -263,18 +238,16 @@ fn validate_image_dimensions(bytes: &[u8], fmt: AllowedImageFormat) -> Result<(u
             limits.max_image_height = Some(MAX_IMAGE_DIM);
             limits.max_alloc = Some(64 << 20);
             reader.limits(limits);
-            reader
-                .into_dimensions()
-                .map_err(|_| "손상되었거나 크기 제한을 초과한 이미지입니다.")?
+            let image = reader.decode().map_err(|_| "손상되었거나 크기 제한을 초과한 이미지입니다.")?;
+            // Re-encode pixels only. Strip EXIF, comments and any bytes after the image.
+            let mut result = Cursor::new(Vec::new());
+            image.write_to(&mut result, expected).map_err(|_| "이미지를 정리하지 못했습니다.")?;
+            return Ok(result.into_inner())
         }
         AllowedImageFormat::Webp => {
-            parse_webp_dimensions(bytes).ok_or("유효하지 않은 WebP 이미지 헤더입니다.")?
+            webp::clean(&bytes).ok_or("손상되었거나 해상도 제한을 초과한 WebP입니다. 정지 화면을 PNG로 다시 저장하세요.")
         }
-    };
-    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
-        return Err("이미지 해상도는 최대 4096x4096까지 허용됩니다.");
     }
-    Ok((w, h))
 }
 
 fn parse_attachments(raw: Option<&Value>) -> Result<Vec<ValidatedAttachment>, String> {
@@ -352,7 +325,10 @@ fn parse_attachments(raw: Option<&Value>) -> Result<Vec<ValidatedAttachment>, St
                 return Err("허용되지 않는 이미지 데이터 URL 형식입니다.".to_owned());
             }
         }
-        let _dims = validate_image_dimensions(&bytes, detected).map_err(str::to_owned)?;
+        let bytes = validated_image(bytes, detected).map_err(str::to_owned)?;
+        if bytes.len() > MAX_ATTACHMENT_BYTES {
+            return Err("정리한 이미지가 5 MiB를 초과했습니다.".to_owned());
+        }
         let _ = detected.mime();
         out.push(ValidatedAttachment {
             zip_name: format!("attachments/attachment-{}.{}", idx + 1, detected.ext()),
@@ -492,7 +468,9 @@ fn validate_discord_webhook(raw: &str, allow_local: bool) -> Result<Url, &'stati
     let mut parts = tail.split('/');
     let id = parts.next().unwrap_or("");
     let tok = parts.next().unwrap_or("");
-    if id.is_empty() || tok.is_empty() {
+    if id.is_empty() || tok.is_empty() || parts.next().is_some() || url.fragment().is_some()
+        || !id.bytes().all(|b|b.is_ascii_digit())
+        || !tok.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_'|b'-')) {
         return Err("Discord 웹훅 경로가 올바르지 않습니다.");
     }
     Ok(url)
@@ -551,8 +529,9 @@ async fn send_discord_report(
         "allowed_mentions": { "parse": [] },
     });
     let multipart = build_multipart_body(&boundary, &payload_json, &zip_bytes);
-    let client = match reqwest::Client::builder()
-        .redirect(Policy::none())
+    let builder = reqwest::Client::builder();
+    let builder = if url.scheme()=="http"{builder.no_proxy()}else{builder};
+    let client = match builder.redirect(Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
     {
@@ -590,7 +569,10 @@ fn bad_request(msg: impl Into<String>) -> Response {
 }
 
 /// Handles `POST /api/diagnostics/report`.
-pub async fn handler(body: Bytes) -> Response {
+pub async fn handler(State(hub): State<crate::Hub>, headers: HeaderMap, body: Bytes) -> Response {
+    if !crate::sessions::local(&headers){
+        return (StatusCode::FORBIDDEN,Json(json!({"error":"허브 PC에서만 진단을 보낼 수 있습니다."}))).into_response()
+    }
     let parsed: Value = if body.iter().all(|b| b.is_ascii_whitespace()) {
         json!({})
     } else {
@@ -602,6 +584,15 @@ pub async fn handler(body: Bytes) -> Response {
 
     let stage_chbook = parsed["stageChbook"] == true;
     let send_discord = parsed["sendDiscord"] == true;
+    let publish = parsed["publishChbook"] == true;
+    let delivery = parsed["requestId"].as_str();
+    if publish && (!stage_chbook || parsed["confirmed"]!=true || delivery.is_none()){
+        return bad_request("CHBook에 등록할 요약을 먼저 확인하세요.")
+    }
+    if delivery.is_some_and(|id| !(16..=64).contains(&id.len()) ||
+        !id.bytes().all(|b|b.is_ascii_alphanumeric() || b==b'-')){
+        return bad_request("요청 식별자가 올바르지 않습니다.")
+    }
     let include_logs = parsed.get("includeLogs").and_then(Value::as_bool).unwrap_or(true);
     let webhook_override = parsed["webhookUrl"].as_str().map(str::to_owned);
     let raw_title = parsed["title"].as_str().unwrap_or("Agent CLI Hub 진단 리포트");
@@ -612,12 +603,15 @@ pub async fn handler(body: Bytes) -> Response {
         .unwrap_or("");
     let raw_attachments = parsed.get("attachments").cloned();
 
-    let title_input = truncate_chars(raw_title, MAX_TITLE_CHARS);
-    let note_input = truncate_chars(raw_note, MAX_NOTE_CHARS);
+    if raw_title.chars().count()>MAX_TITLE_CHARS || raw_note.chars().count()>MAX_NOTE_CHARS{
+        return bad_request("제목이나 설명이 너무 깁니다.")
+    }
+    let title_input = raw_title.to_owned();
+    let note_input = raw_note.to_owned();
+    let hub_token = hub.auth.token.clone();
 
     let prepared = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let attachments = parse_attachments(raw_attachments.as_ref())?;
-        let hub_token = load_hub_token_for_scrubbing();
         let mut total_scrubbed = 0usize;
 
         let (title, c1) = scrub(&title_input, &hub_token);
@@ -658,12 +652,6 @@ pub async fn handler(body: Bytes) -> Response {
         });
 
         let zip_bytes = build_report_zip(&summary, &log_tail, &attachments)?;
-        let chbook = if stage_chbook {
-            stage_chbook_report(&title, &note, zip_bytes.len(), attachments.len())
-        } else {
-            json!({ "staged": false })
-        };
-
         let discord_text = if note.is_empty() {
             format!(
                 "**{title}**\n버전: v{version} · OS: {}/{}\n재시작 필요: {restart_pending}\n첨부: {}개 · 마스킹: {total_scrubbed}건",
@@ -680,11 +668,11 @@ pub async fn handler(body: Bytes) -> Response {
             )
         };
 
-        Ok((zip_bytes, total_scrubbed, attachments.len(), chbook, discord_text))
+        Ok((zip_bytes, total_scrubbed, attachments.len(), title, note, discord_text))
     })
     .await;
 
-    let (zip_bytes, scrubbed_count, attachment_count, chbook, discord_text) = match prepared {
+    let (zip_bytes, scrubbed_count, attachment_count, title, note, discord_text) = match prepared {
         Ok(Ok(val)) => val,
         Ok(Err(msg)) => return bad_request(msg),
         Err(_) => {
@@ -696,11 +684,24 @@ pub async fn handler(body: Bytes) -> Response {
         }
     };
 
+    if (publish || send_discord) && delivery.is_some_and(|id|!delivery::claim(id)){
+        return (StatusCode::CONFLICT,Json(json!({"error":"이미 전송을 요청했습니다. 등록 결과를 확인하세요."}))).into_response()
+    }
     let zip_len = zip_bytes.len();
-    let discord = if send_discord {
-        send_discord_report(webhook_override, discord_text, zip_bytes).await
+    let chbook = if stage_chbook {
+        delivery::stage(&headers, &title, &note, zip_len, attachment_count, publish).await
     } else {
-        json!({ "sent": false })
+        json!({ "staged": false })
+    };
+    let draft = if parsed["mailDraft"]==true {
+        json!({"subject":title.replace(['\r','\n']," "),"body":truncate_chars(&discord_text,1200)})
+    } else {Value::Null};
+    let discord = if !send_discord {
+        json!({"sent":false})
+    } else if stage_chbook && chbook["staged"]!=true || publish && chbook["posted"]!=true {
+        json!({"sent":false,"skipped":true,"reason":"CHBook 등록 결과를 먼저 확인하세요."})
+    } else {
+        send_discord_report(webhook_override, discord_text, zip_bytes).await
     };
 
     (
@@ -711,6 +712,7 @@ pub async fn handler(body: Bytes) -> Response {
             "scrubbedCount": scrubbed_count,
             "attachmentCount": attachment_count,
             "chbook": chbook,
+            "mailDraft": draft,
             "discord": discord,
         })),
     )
@@ -718,11 +720,13 @@ pub async fn handler(body: Bytes) -> Response {
 }
 
 #[cfg(test)]
+mod guards;
+#[cfg(test)]
 mod tests {
     use super::*;
     use zip::{ZipArchive, ZipReadOptions};
 
-    fn make_tiny_png() -> Vec<u8> {
+    pub(super) fn make_tiny_png() -> Vec<u8> {
         let img = image::ImageBuffer::<image::Rgb<u8>, Vec<u8>>::from_pixel(
             2,
             2,

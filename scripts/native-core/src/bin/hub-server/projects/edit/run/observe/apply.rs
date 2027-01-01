@@ -49,7 +49,7 @@ pub(super) fn update(h:&Hub,term:&V,v:&V,startup:bool)->Result<()>{
     if !startup&&v["failed"].is_string(){recovery::team::record(t,term)}
     let phase=if v["resumed"]==true{"writing"}else if t["reviewPaused"]==true{"paused"}
         else if t["stage"]=="review"{"review-queued"}else{"awaiting-input"};
-    if v["answer"].is_string(){append(t,"received",false)}
+    if !text(&v["answer"]).trim().is_empty(){handoff::received(t);append(t,"received",false)}
     append(t,phase,false);
     let snapshot=p.clone();
     record::save(h,file,data,i)?;

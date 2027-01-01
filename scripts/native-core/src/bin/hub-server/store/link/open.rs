@@ -29,7 +29,10 @@ fn spec(item:V,port:u16)->Result<V,Fail>{
     request["env"]=crate::launch::child_env(text(&request["id"]),agent,"",port)?;
     request["meta"]=json!({"appId":item["id"],"title":format!("🧩 {}",text(&item["name"])),
         "agent":agent,"cwd":path,"status":"idle","spawnedAt":crate::usage::millis()});
-    if !pinned.is_empty(){request["meta"]["sessionId"]=json!(pinned)}
+    if !pinned.is_empty(){
+        request["meta"]["sessionId"]=json!(pinned);
+        request["meta"]["appPinnedSessionId"]=json!(pinned);
+    }
     Ok(request)
 }
 

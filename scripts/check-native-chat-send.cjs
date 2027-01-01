@@ -28,11 +28,11 @@ async function run(){
   const log=()=>fs.existsSync(dir+'/sent')?fs.readFileSync(dir+'/sent','utf8'):'';
   const meta=update=>host('meta',{id,meta:update});
   const approval=process.argv.includes('--approval-only');
-  const code=approval?require('./native-approval.cjs').cli:"const fs=require('fs');process.stdin.setRawMode(true);process.stdin.on('data',b=>{fs.appendFileSync('sent',b);if(b.includes('END-TEST'))process.exit();if(b.includes('CODEX-START'))process.stdout.write('\\x1b[2J\\x1b[H› CODEX-START\\r\\n◦ Working (3s • esc to interrupt)\\r\\n› ');if(b.includes('CODEX-QUEUE'))process.stdout.write('\\x1b[2J\\x1b[HQueued follow-up inputs\\r\\n· CODEX-QUEUE\\r\\n› ');if(b.includes('SHOW-DRAFT'))process.stdout.write('\\x1b[2J\\x1b[H› 작성중');if(b.length===1&&b[0]===27)process.stdout.write('\\x1b[2J\\x1b[H› ');if(b.includes('BEGIN-PROMPT')){console.log('esc to interrupt');setTimeout(()=>process.stdout.write('\\x1b[2J\\x1b[H› '),550)}});fs.writeFileSync('ready','');setTimeout(()=>process.exit(),18000)";
+  const args=approval?['-e',require('./native-approval.cjs').cli]:[path.join(__dirname,'native-chat-mock-cli.cjs')];
   try{
     const work=path.join(dir,'workspace');
     if(turn)fs.mkdirSync(work);
-    const t=await host('spawn',{id,cmd:process.execPath,args:['-e',code],cwd:dir,meta:{agent:'codex',sessionId:sid,status:'idle',...(turn?{cwd:work}:{})}});
+    const t=await host('spawn',{id,cmd:process.execPath,args,cwd:dir,meta:{agent:'codex',sessionId:sid,status:'idle',...(turn?{cwd:work}:{})}});
     const scope={expectedStartedAt:t.startedAt,expectedSessionId:sid};
     const f={dir,h,host,api,hash,meta,wait,log,scope,id,sid};
     await wait(()=>fs.existsSync(dir+'/ready'));
@@ -47,6 +47,7 @@ async function run(){
     await require('./native-chat-queue.cjs')(f);
     await require('./native-chat-immediate.cjs')(f);
   }finally{
+    fs.writeFileSync(dir+'/fixture-complete','');
     for(let n=0;n<195;n++){
       if(!(await host('info')).terms.some(t=>t.exited===null))break;
       await pause(100);

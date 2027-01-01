@@ -1,0 +1,20 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs');
+module.exports=async(p,data,reads,start)=>{
+  const frame=p.frameLocator('#avBody iframe[data-office]');
+  await frame.locator('output').filter({hasText:'UTF-8 사본 저장'}).waitFor({timeout:30000});
+  a.ok(await frame.locator('#sheet canvas').first().isVisible());
+  const raw=reads.slice(start).find(u=>u.searchParams.get('raw')==='1');
+  a.ok(raw);
+  a.equal(raw.searchParams.get('cwd'),data.sessions[0].cwd);
+  a.equal(raw.searchParams.get('path'),data.sheet);
+  const button=frame.locator('#bar button').first();
+  a.ok(await button.isEnabled());
+  const download=p.waitForEvent('download');
+  await button.click();
+  const copy=fs.readFileSync(await (await download).path(),'utf8');
+  a.match(copy,/순서,점검/);
+  a.match(copy,/1,"한글, 표"/);
+  a.equal(fs.readFileSync(data.sheet,'utf8'),'순서,점검\n1,"한글, 표"\n');
+  await p.locator('#avClose').click();
+};

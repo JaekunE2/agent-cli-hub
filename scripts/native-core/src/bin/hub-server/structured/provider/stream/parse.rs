@@ -3,15 +3,24 @@ impl Output{
     pub(super) fn line(&mut self,line:&[u8],job:&Job)->Result<()>{
         let Some(data)=line.trim_ascii().strip_prefix(b"data:") else{return Ok(())};
         let data=data.trim_ascii();
-        if data==b"[DONE]"{self.finished=true;return Ok(())}
+        if data==b"[DONE]"{self.finished=true;self.done=true;return Ok(())}
         if data.is_empty(){return Ok(())}
-        let v:V=serde_json::from_slice(data).map_err(|_|FORMAT)?;
+        let v:V=match serde_json::from_slice(data){
+            Ok(v)=>v,
+            Err(_) if self.finished=>return Ok(()),
+            Err(_)=>return Err(FORMAT),
+        };
         self.accept(v,job,false)
     }
     pub(super) fn accept(&mut self,v:V,job:&Job,full:bool)->Result<()>{
-        if !v["error"].is_null(){
+        if !self.finished&&!v["error"].is_null(){
             return Err((Code::BAD_GATEWAY,"응답을 받는 중 모델 서버가 오류를 반환했습니다."))
         }
+        let usage=&v["usage"];
+        if let (Some(input),Some(output))=(usage["prompt_tokens"].as_u64(),usage["completion_tokens"].as_u64()){
+            if input<=u32::MAX as u64&&output<=u32::MAX as u64{self.usage=Some((input,output))}
+        }
+        if self.finished{return Ok(())}
         let Some(choice)=v["choices"].get(0)else{return Ok(())};
         let d=if full{&choice["message"]}else{&choice["delta"]};
         let part=self.filter.accept(text(&d["content"]));

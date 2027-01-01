@@ -49,7 +49,7 @@ function scheduleTargetFields() {
   </fieldset>`;
 }
 
-function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps = []) {
+function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps = [], liveOnly = false) {
   const { projectId, version, taskId, cwd, sessionPick, projectSessionPick, cli, accountId, referenceDirs,
     appId, appActionId, prompt } = fields;
   const form = projectId.form;
@@ -125,12 +125,13 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     };
     appendGroup('열려 있는 세션', liveItems);
     appendGroup('기존 대화 세션', recentItems);
-    if (initialValue && !sessionMap.has(initialValue)) {
-      const fallbackText = preservedLabel || initialValue.replace(/^(?:sid|term):/, '');
+    if (initialValue && ![...selectEl.options].some(option => option.value === initialValue)) {
+      const fallbackText = preservedLabel || previous.sessionId || previous.termId || initialValue;
       const item = {
         value: initialValue,
-        sessionId: initialValue.startsWith('sid:') ? initialValue.slice(4) : '',
-        termId: initialValue.startsWith('term:') ? initialValue.slice(5) : '',
+        sessionId: previous.sessionId || '',
+        termId: previous.termId || '',
+        unavailable: liveOnly,
         label: fallbackText,
         cwd: previous.cwd || '',
         cli: previous.cli || '',
@@ -138,18 +139,20 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
         optionText: fallbackText,
       };
       sessionMap.set(initialValue, item);
-      selectEl.append(new Option(`기존 연결 · ${fallbackText}`, initialValue));
+      const stale = new Option(`기존 연결 · ${fallbackText}`, initialValue);
+      stale.disabled = liveOnly;
+      selectEl.append(stale);
     }
     selectEl.value = initialValue || '';
   };
 
   const agentTag = (ag) => ({ codex: 'Codex', claude: 'Claude', agy: 'AGY' }[ag] || ag || 'CLI');
-  const liveTerms = (state.terms || []).filter(t => t.exited === null && !isEphemeralTerm(t) && ['codex', 'claude', 'agy'].includes(t.agent));
-  const recentList = visibleRecentSessions().filter(r => !isProjectSubRecent(r) && (r.structured || ['codex', 'claude', 'agy'].includes(r.agent || 'claude')));
+  const liveTerms = (state.terms || []).filter(t => !isEphemeralTerm(t) && (liveOnly ? scheduleLiveTerm(t) : t.exited === null && ['codex', 'claude', 'agy'].includes(t.agent)));
+  const recentList = liveOnly ? [] : visibleRecentSessions().filter(r => !isProjectSubRecent(r) && (r.structured || ['codex', 'claude', 'agy'].includes(r.agent || 'claude')));
 
   const makeTermItem = (t) => {
     const sid = t.sessionId || '';
-    const value = sid ? `sid:${sid}` : `term:${t.id}`;
+    const value = liveOnly ? JSON.stringify([String(t.id),sid]) : sid ? `sid:${sid}` : `term:${t.id}`;
     const lbl = termLabel(t);
     const st = termStateOf(t) === 'busy' ? '실행 중' : '대기';
     const dir = t.cwd ? base(t.cwd) : '';
@@ -160,7 +163,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       label: lbl,
       cwd: t.cwd || '',
       cli: t.agent || '',
-      accountId: t.account?.id || 'default',
+      accountId: t.accountId || t.account?.id || 'default',
       accountLabel: t.account?.label || '기본 계정',
       optionText: `[${st}] ${lbl} · ${agentTag(t.agent)}${dir ? ` · ${dir}` : ''}`,
     };
@@ -187,7 +190,9 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   const genLive = liveTerms.filter(t => !t.projectTask).map(makeTermItem);
   const genLiveSids = new Set(genLive.map(x => x.sessionId).filter(Boolean));
   const genRecent = recentList.filter(r => !genLiveSids.has(r.sessionId)).slice(0, 30).map(makeRecentItem);
-  const prevKey = previous.sessionId ? `sid:${previous.sessionId}` : (previous.termId ? `term:${previous.termId}` : '');
+  const prevKey = liveOnly && (previous.sessionId || previous.termId)
+    ? JSON.stringify([String(previous.termId || ''),previous.sessionId || ''])
+    : previous.sessionId ? `sid:${previous.sessionId}` : (previous.termId ? `term:${previous.termId}` : '');
   buildSessionPicker(sessionPick, {
     liveItems: genLive,
     recentItems: genRecent,
@@ -208,7 +213,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       && belongs(tasks.find(task => task.id === t.projectTask?.taskId))).map(makeTermItem);
     const pjLiveSids = new Set(pjLive.map(x => x.sessionId).filter(Boolean));
     const pjRecent = [];
-    for (const sid of (pj.sessionIds || [])) {
+    for (const sid of liveOnly ? [] : (pj.sessionIds || [])) {
       if (pjLiveSids.has(sid) || !belongs(tasks.find(task=>task.sessionId===sid))) continue;
       const r = recentSession(sid);
       if (r) pjRecent.push(makeRecentItem(r));
@@ -252,8 +257,14 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   cwd.value = previous.cwd || recentCwds[0] || '';
 
   let hasPickedSession = false;
+  let newFolder = cwd.value;
+  cwd.addEventListener('input',()=>{if (!hasPickedSession) newFolder = cwd.value;});
   const applyPickedSession = (pickEl, hintEl) => {
     const picked = sessionMap.get(pickEl.value);
+    if (liveOnly && mode === 'session') {
+      cwd.readOnly = pickBtn.disabled = Boolean(picked);
+      if (!picked) cwd.value = newFolder;
+    }
     const temporary = cli.querySelector('[data-session-cli]');
     if (temporary && temporary.value !== picked?.cli) temporary.remove();
     if (picked?.structured && !supportedCliIds.has(picked.cli) && !temporary?.isConnected) {
@@ -268,8 +279,11 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       hasPickedSession = false;
       models(previous.model);
       if (hintEl) {
-        hintEl.hidden = mode !== 'project' || projectMode.value !== 'new';
-        hintEl.textContent = hintEl.hidden ? '' : '프로젝트 폴더에서 새 세션을 실행합니다. 보드에는 카드를 추가하지 않습니다.';
+        hintEl.hidden = !liveOnly && (mode !== 'project' || projectMode.value !== 'new');
+        hintEl.textContent = liveOnly && (mode === 'session' || projectSessionPick.required)
+          ? '기존 세션은 열려 있는 Codex, Claude 또는 Antigravity 세션만 연결할 수 있습니다.'
+          : projectMode.value==='card' ? '선택한 카드로 새 세션을 실행합니다.'
+          : '프로젝트 폴더에서 새 세션을 실행합니다. 보드에는 카드를 추가하지 않습니다.';
       }
       return;
     }
@@ -285,7 +299,9 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
     }
     if (hintEl) {
       hintEl.hidden = false;
-      const policy = picked.structured ? '대화에 저장된 설정으로 이어갑니다.'
+      const policy = picked.unavailable ? '이전 연결을 사용할 수 없습니다. 열린 세션을 선택하거나 새 세션으로 변경하세요.'
+        : liveOnly ? '선택한 터미널에만 전달합니다. 닫히면 실행되지 않으므로 다른 열린 세션을 다시 선택하세요.'
+        : picked.structured ? '대화에 저장된 설정으로 이어갑니다.'
         : picked.termId && !picked.sessionId ? '터미널이 닫히면 이어갈 대화가 없어 실행이 실패합니다.'
         : picked.termId ? '실행 중이면 기다리고 창이 닫히면 대화를 재개합니다.'
         : '이전 대화를 재개합니다. 계정을 선택할 수 있습니다.';
@@ -387,6 +403,7 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
   return () => {
     if (mode === 'app') return { appId: appId.value, actionId: appActionId.value };
     const activePick = mode === 'project' ? sessionMap.get(projectSessionPick.value) : sessionMap.get(sessionPick.value);
+    const sameCli = previous.cli === cli.value && (!liveOnly || !activePick || activePick.value===prevKey);
     const sessionFields = activePick
       ? {
         ...(activePick.sessionId ? { sessionId: activePick.sessionId } : {}),
@@ -403,8 +420,8 @@ function bindScheduleTarget(fields, projects, capabilities, previous = {}, apps 
       ...(!activePick && !backup.disabled && backup.value ? {fallbackAccountId:backup.value} : {}),
       accountId: activePick?.structured || activePick?.termId ? (activePick.accountId || accountId.value) : accountId.value,
       referenceDirs: referenceDirs.value.split(/\r?\n/).map(path => path.trim()).filter(Boolean),
-      model: !activePick && cli.value === 'local' ? localModel.value : previous.cli === cli.value ? previous.model : undefined,
-      effort: previous.cli === cli.value ? previous.effort : undefined,
+      model: !activePick && cli.value === 'local' ? localModel.value : sameCli ? previous.model : undefined,
+      effort: sameCli ? previous.effort : undefined,
     };
   };
 }

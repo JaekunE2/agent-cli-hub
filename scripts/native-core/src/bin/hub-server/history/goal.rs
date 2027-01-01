@@ -76,6 +76,7 @@ impl Goal{
                         self.round.clear();
                         self.revision+=1;
                     }
+                    if let Some(n)=p["goal"]["percent"].as_u64().filter(|&n|n<=100){self.objective.percent=Some(n)}
                     self.state(state,at)
                 }
                 return

@@ -7,5 +7,6 @@ pub(super) fn read(c:&Room)->Result<V>{
     for k in ["messages","notices","claims","claimHistory","subscriptions","events","jointReviews"]{
         out[k]=c.b[k].clone()
     }
+    board::snapshot(c,&mut out);
     Ok(out)
 }

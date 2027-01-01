@@ -1,42 +1,30 @@
 'use strict';
-const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-(async()=>{
-  const terms=['1','2'].map(id=>({id,agent:'codex',title:'test '+id,status:'idle',exited:null,startedAt:Date.now()}));
-  const groups={groups:[{id:'a',name:'Team'},{id:'b',name:'Other'}],assignments:{'term:1':'a','term:2':'b'}};
-  let sends=0;
-  const {pagesOf,editPage}=require('../session-wiki');
-  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async(u,req,res)=>{
-    const json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return true};
-    if(u.pathname==='/api/overview')return json({terms,consoles:[],live:[],sessionGroups:{...groups,groups:groups.groups.map(({id,name})=>({id,name}))}});
-    if(u.pathname==='/api/term/send')sends++;
-    if(u.pathname!=='/api/session-groups/wiki')return;
-    const group=groups.groups.find(g=>g.id===u.searchParams.get('id'));
-    let selected='home';
-    if(req.method==='POST'){
-      let s='';for await(const c of req)s+=c;
-      const result=editPage(group,JSON.parse(s));
-      assert.equal(result[0],200);
-      selected=result[1];
-    }
-    return json({ok:true,pages:pagesOf(group),selected});
-  });
-  const b=await chromium.launch({args:['--disable-gpu']});
-  try{
-    for(const width of [1200,360]){
-      const p=await b.newPage({viewport:{width,height:760},hasTouch:width<500});
-      p.setDefaultTimeout(6000);
-      p.on('pageerror',e=>console.error(e.message));
-      await p.goto(app.url+'/?open=t:1&tab=chat');
+const assert=require('node:assert/strict'),fs=require('node:fs');
+require('./phase-fixture.cjs')(dir=>{
+  fs.writeFileSync(dir+'/session-groups.json',JSON.stringify({version:1,
+    groups:[{id:'a',name:'Team'},{id:'b',name:'Other'}],
+    assignments:{'term:750':'a','term:751':'b'},groupOrders:{}}));
+},fixture=>require('./w1-visual-pty.cjs')(fixture,async spawn=>{
+    const one=await spawn({agent:'codex',title:'test 1'});
+    const two=await spawn({agent:'codex',title:'test 2'});
+    assert.deepEqual([one.id,two.id],['750','751']);
+    let sends=0;
+    for(const width of [1280,390,1200,360]){
+      const p=await fixture.open(width,async page=>{
+        await page.route('**/api/term/send',r=>{sends++;return r.abort()});
+      },width<500);
+      await p.evaluate(id=>select({kind:'term',id},'chat',true),one.id);
       const q=s=>p.locator(s).first();
       const input=q('[data-chat-prompt]');
       await input.fill('기존 요청');
-      if(width===1200){
+      if(width>=1000){
         await q('[data-sgrp-drag=a]').click({button:'right'});
         await p.getByRole('menuitem',{name:'그룹 위키'}).click();
-        await q('[data-note-mode]').click();
-        await q('.group-note-editor').fill('# Goals\n- [[Plan]]');
-        await q('[data-note-save]').click();
+        if(width===1280){
+          await q('[data-note-mode]').click();
+          await q('.group-note-editor').fill('# Goals\n- [[Plan]]');
+          await q('[data-note-save]').click();
+        }
       }else{
         await p.tap('#btnMenu');
         await q('[data-sgrp-note=a]').tap();
@@ -44,7 +32,7 @@ const {chromium}=require('playwright');
       await q('.group-note-preview').waitFor();
       assert.match(await q('.group-note-preview').innerText(),/Goals/);
       await q('.wiki-link').click();
-      if(width===1200){
+      if(width===1280){
         assert.equal(await q('[data-title]').inputValue(),'Plan');
         await q('.group-note-editor').fill('roadmap');
         await q('[data-note-save]').click();
@@ -67,7 +55,8 @@ const {chromium}=require('playwright');
       await q('.group-note-preview').waitFor();
       assert.equal(await q('[data-note-use]').isVisible(),false);
       assert.equal(sends,0);
-      console.log('PASS',width);
+      assert.deepEqual(fixture.errors,[]);
+      await p.close();
+      console.log('PASS group note',width);
     }
-  }finally{await b.close();await app.close()}
-})()
+})).catch(e=>{console.error(e.message.split('Call log')[0].split('?')[0],e.stack?.match(/session-group-note-browser\.cjs:\d+/)?.[0]);process.exitCode=1});

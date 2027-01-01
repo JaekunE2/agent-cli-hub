@@ -2,7 +2,7 @@ use super::*;
 use std::io::{Read,Seek,SeekFrom};
 
 // Only inspect the bounded tail of a selected session, never the full workspace.
-pub(super) fn stale(s:&Store,row:&V)->Option<bool>{
+pub(in crate::project_memory) fn stale(s:&Store,row:&V)->Option<bool>{
     let sid=text(&row["session"]);
     if !history::files::valid(sid)||!text(&row["preview"]).contains("\n작업 응답 · "){return None}
     let src=history::catalog::current(sid)?;

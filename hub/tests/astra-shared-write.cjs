@@ -1,0 +1,65 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({p,width,q,key,act,button,confirm,themes,list})=>{
+  const name='공유 문서 '+width,text='# '+name+'\n\n- [ ] 배포 검토\n- [x] 확인';
+  const title=q('input[placeholder="예: 배포 기준"]'),field=q('.wk-editor textarea');
+  const read=async()=>(await list()).pages.find(row=>row.id==='concepts/'+name+'.md');
+  await act(button('새 문서'));
+  await title.fill(name);
+  await field.fill(text);
+  await act(button('취소'));
+  await confirm(false);
+  a.equal(await field.inputValue(),text);
+  await p.evaluate(()=>{
+    const real=window.api;
+    window.api=async(path,options)=>{
+      if(path==='/api/shared-library'&&options.body.action==='save'){
+        window.api=real;
+        throw Error('모의 저장 실패');
+      }
+      return real(path,options);
+    };
+  });
+  await act(q('[data-publish]'));
+  await q('.shared-editor').getByText('모의 저장 실패').waitFor();
+  a.equal(await field.inputValue(),text);
+  await field.press('Control+s');
+  const checks=q('[data-doc] .wk-check');
+  await checks.first().waitFor();
+  a.equal((await read()).text,text);
+  a.ok((await checks.first().boundingBox()).width<40);
+  const old=await checks.first().elementHandle();
+  await act(checks.first());
+  await old.waitForElementState('hidden');
+  a.equal((await read()).text,text.replace('[ ]','[x]'));
+  await q('[data-doc]>details>summary').last().press('Enter');
+  await act(button('편집'));
+  a.ok(await title.isDisabled());
+  await field.fill('취소할 내용');
+  await key('Escape');
+  await confirm(true);
+  await field.waitFor({state:'detached'});
+  a.ok(!(await read()).text.includes('취소할'));
+  await act(button('인용 복사'));
+  await p.waitForFunction(()=>window.testCopy?.includes('배포 검토'));
+  await act(button('알림 닫기'));
+  await q('input[aria-label="위키 질문"]').fill('점검은 언제?');
+  await act(button('AI 요청 복사'));
+  await p.waitForFunction(()=>window.testCopy.includes('점검은 언제?'));
+  await act(button('알림 닫기'));
+  await q('.shared-ai summary').press('Enter');
+  await q('.shared-ai [data-sources] input').first().uncheck();
+  await act(button('초안 생성'));
+  await q('.shared-ai').getByText(/1~3개/).waitFor();
+  await q('.shared-ai').evaluate(el=>el.scrollIntoView({block:'start'}));
+  await themes('actions');
+  await q('.shared-ai [data-sources] input').first().check();
+  await q('.shared-ai select').first().selectOption('agy');
+  await q('[data-destination]').selectOption('concepts/'+name+'.md');
+  await act(button('초안 생성'));
+  a.match(await field.inputValue(),/추가 정리/);
+  await key('Escape');
+  await confirm(true);
+  await field.waitFor({state:'detached'});
+  console.log('PASS failed save, retry, checkbox persistence, cancel, citations');
+};

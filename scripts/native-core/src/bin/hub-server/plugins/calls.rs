@@ -4,6 +4,7 @@ use crate::library::files;
 use std::{path::{Path as FsPath,PathBuf},time::Duration,sync::OnceLock};
 mod paths;
 mod read;
+pub(crate) mod transcripts;
 mod source;
 mod drive;
 mod upload;

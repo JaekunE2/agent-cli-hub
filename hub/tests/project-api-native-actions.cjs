@@ -1,0 +1,75 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async function actions({p,form,field,submit,edit,create,save,cancel},check,preset,provider){
+  const mode=field('executionMode'),model=field('apiModel'),effort=field('apiEffort');
+  const title='합성 카드',rename='합성 수정';
+  await create();
+  a.equal(await mode.inputValue(),preset?.agent||'cli');
+  if(preset)a.equal(await model.inputValue(),preset.model);
+  else{
+    await mode.press('ArrowDown');
+    a.equal(await mode.inputValue(),'claude-api');
+  }
+  await mode.selectOption('local');
+  const empty=()=>form.locator('[data-project-api-status]').filter({hasText:'설정에서'}).waitFor();
+  await empty();
+  a.ok(await submit.isDisabled());
+  await cancel();
+  await check(0);
+
+  await create();
+  await mode.selectOption('claude-api');
+  a.ok(await field('apiServer').isHidden());
+  a.ok(await field('agent').isHidden());
+  const [modelId]=await model.selectOption({index:1});
+  a.ok(modelId);
+  await effort.selectOption('high');
+  const claude={agent:'claude-api',model:modelId,effort:'high'};
+  await save();
+  await check(1,title,claude);
+  await edit(title,claude);
+  a.equal(await model.inputValue(),modelId);
+  a.equal(await effort.inputValue(),'high');
+  await field('title').fill(rename);
+  await mode.selectOption('cli');
+  await cancel(true);
+  await check(1,title,claude);
+
+  provider.servers=[{id:'other',models:['unused']},{id:'demo',models:['first','second']}];
+  await edit(title,claude);
+  await mode.selectOption('local');
+  await field('apiServer').selectOption('demo');
+  await model.selectOption('second');
+  await effort.selectOption('high');
+  const delayed=p.waitForResponse(r=>new URL(r.url()).searchParams.get('model')==='first');
+  provider.first.resolve();
+  await (await delayed).finished();
+  await model.focus();
+  a.equal(await effort.inputValue(),'high');
+  const local={agent:'local',serverId:'demo',model:'second',effort:'high'};
+  await save();
+  await check(2,title,local);
+  await edit(title,local);
+  await effort.locator('option[value=high]').waitFor({state:'attached'});
+  a.equal(await field('apiServer').inputValue(),'demo');
+  a.equal(await model.inputValue(),'second');
+  a.equal(await effort.inputValue(),'high');
+  await cancel();
+  provider.servers=[];
+  await edit(title,local);
+  await empty();
+  await field('title').fill(rename);
+  await save();
+  await check(3,rename,local);
+
+  await edit(rename,local);
+  await mode.selectOption('cli');
+  a.ok(await model.isHidden());
+  await field('agent').selectOption('codex');
+  await save();
+  await check(4,rename);
+  await edit(rename);
+  a.equal(await field('agent').inputValue(),'codex');
+  await cancel();
+  await check(4,rename);
+};

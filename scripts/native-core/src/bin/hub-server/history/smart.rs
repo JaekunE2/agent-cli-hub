@@ -50,15 +50,18 @@ async fn target(h:&Hub,q:&V,change:Option<bool>)->Option<Target>{
     if !matches!(t["agent"].as_str(),Some("codex"|"claude"|"agy"|"cursor"))||["operator","projectTask","projectMerge","appId","research"].iter()
         .any(|k|[&t[*k],&t["meta"][*k]].iter().any(|v|v.as_bool()==Some(true)||v.as_str().is_some_and(|s|!s.is_empty())||v.is_object())){return None}
     if owner::shadow(t,&rows,crate::usage::millis()){return None}
-    if t["sessionId"].is_null()&&sid.is_none()&&q.get("startedAt").is_some()
-        &&scalar(&q["startedAt"])?==scalar(&t["startedAt"])?{
+    let mut matched_start=false;
+    for stamp in [q.get("startedAt"),q.get("expectedStartedAt")].into_iter().flatten(){
+        if scalar(stamp)?!=scalar(&t["startedAt"])?{return None}
+        matched_start=true;
+    }
+    if t["sessionId"].is_null()&&sid.is_none()&&matched_start{
         let mut data=super::bind::pending(h,&tid,t,change).await?;
         dispatch::apply(&mut data,t,crate::usage::millis());
         return Some(Target::Fresh(data))
     }
     let key=t["sessionId"].as_str()?;
-    if sid.is_some_and(|s|s!=key)||q.get("startedAt").is_some()
-        &&scalar(&q["startedAt"])?!=scalar(&t["startedAt"])?{return None}
+    if sid.is_some_and(|s|s!=key){return None}
     Some(Target::Bound(key.into(),t.clone()))
 }
 pub async fn run(h:Hub,q:V,writing:bool)->Reply{
@@ -87,7 +90,8 @@ pub async fn run(h:Hub,q:V,writing:bool)->Reply{
         let (goal,rev)=if saved["enabled"]==true{
             let store=index::get(&src)?;
             let mut idx=store.lock().ok()?;
-            idx.refresh(&src)?;
+            let (reader,stamp,created)=idx.refresh(&src)?;
+            super::changes::opened(&src,(reader.len(),stamp,created));
             let goal=&idx.info.goal;
             rule::observe(&id,src.agent,goal.acknowledged());
             if !goal.earlier().is_empty(){

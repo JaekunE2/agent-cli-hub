@@ -14,9 +14,9 @@ pub(in crate::projects) fn show(card:&mut V,t:&V,remote:bool){
             })
         }
     }
-    if t["reviewExecution"].is_object(){card["reviewExecution"]=pick(&t["reviewExecution"],"agent model effort")}
-    for k in ["before","integration","integrationDiff"]{
-        if t["testTimes"][k].is_object(){card["testTimes"][k]=pick(&t["testTimes"][k],"startedAt finishedAt ran ok")}
+    if t["reviewExecution"].is_object(){card["reviewExecution"]=pick(&t["reviewExecution"],"agent model effort selectionReason fallbackCount")}
+    for k in ["before","integration","integrationDiff","integrationBehavior","finalReview"]{
+        if t["testTimes"][k].is_object(){card["testTimes"][k]=pick(&t["testTimes"][k],"startedAt finishedAt ran ok readOnly")}
     }
     if t["startBase"].is_object(){card["startBase"]=pick(&t["startBase"],"current commit localChanges")}
     if t["scopeAlert"].is_object(){

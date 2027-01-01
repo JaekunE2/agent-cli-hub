@@ -24,14 +24,18 @@ pub(crate) async fn request(h:Hub,url:&str,q:Params,b:Option<V>,input:HeaderMap)
         if download{
             let raw=resolve(&key,q.get("path").ok_or_else(denied)?)?;
             let (file,info)=metadata::inspect(&metadata::listed(&key,&raw)?)?.ok_or_else(changed)?;
-            return stream::reply(file,&info,&input,q.get("dl").is_some_and(|s|s=="1"))
+            return stream::artifact(file,&info,&input,&q)
         }
         if hide{return Err(denied())}
         let mut data=read::entries(&key,false)?;
+        if q.get("details").is_some_and(|s|s=="1"){
+            if let Some(items)=data["items"].as_array_mut(){crate::projects::details::verification::artifact::describe(&key,items)}
+        }
         if let Some(items)=data["items"].as_array_mut(){
             for v in items{
                 v["path"]=json!(alias(&key,text(&v["path"])));
                 v["title"]=v["name"].clone();
+                if let Some(obj)=v.get_mut("verification").and_then(V::as_object_mut){obj.remove("generationRunId");}
             }
         }
         Ok(([("cache-control","no-store")],Json(data)).into_response())

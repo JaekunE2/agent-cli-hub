@@ -12,7 +12,8 @@ pub(super) fn apply(out:&mut V,t:&V){
         row["requestId"]!=t["smartSubmission"]["id"]{return}
     let end=row["endedAt"].as_u64();
     let aborted=t["turnEndedAt"].as_u64().filter(|_|t["turnAborted"]==true);
-    let stop=t["turnStoppedAt"].as_u64().or(aborted).filter(|v|*v>=start&&end.is_none_or(|e|*v<=e));
+    let stop=[t["turnStoppedAt"].as_u64(),aborted].into_iter().flatten()
+        .find(|v|*v>0&&*v>=start&&end.is_none_or(|e|*v<=e));
     let exited=t["exited"].as_i64().filter(|_|end.is_none());
     let at=if stop.is_some()||exited.is_some(){
         if matches!(row["status"].as_str(),Some("failed"|"stopped")){return}

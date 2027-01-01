@@ -27,7 +27,7 @@ const {chromium}=require('playwright');
       await field.fill('내 초안');
       await p.waitForFunction(()=>pages.length===2);
       const win=Number(mobile);
-      assert.ok(await p.evaluate(()=>pages.every(p=>!p.signal.aborted)));
+      assert.deepEqual(await p.evaluate(()=>pages.map(p=>p.signal.aborted)),[mobile,false]);
       await p.evaluate(i=>pages[i].finish('fresh answer'),win);
       const host=p.locator('#chatMsgsHost');
       await host.getByText('fresh answer',{exact:true}).first().waitFor();

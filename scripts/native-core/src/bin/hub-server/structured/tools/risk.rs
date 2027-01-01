@@ -25,7 +25,7 @@ pub enum RiskLevel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RiskVerdict {
     pub level: RiskLevel,
-    pub reason: String,
+    pub reason: &'static str,
     pub segments: Vec<String>,
 }
 
@@ -297,14 +297,12 @@ pub fn classify_command_risk(cmd: &str) -> RiskVerdict {
     let (level, reason, segments) = classify_inner(cmd, 0);
     RiskVerdict {
         level,
-        reason: reason.to_owned(),
+        reason,
         segments,
     }
 }
 
 /// O7 Code Mode RPC security policy matching `docs/workplan/GEMLATCH_AUDIT.md`.
-#[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct CodeModeRpcPolicy {
     pub max_request_bytes: usize,
     pub max_tool_calls: usize,
@@ -312,7 +310,6 @@ pub struct CodeModeRpcPolicy {
     expected_token: String,
 }
 
-#[allow(dead_code)]
 impl CodeModeRpcPolicy {
     pub fn new(expected_token: impl Into<String>) -> Self {
         Self {
@@ -323,6 +320,7 @@ impl CodeModeRpcPolicy {
         }
     }
 
+    #[cfg(test)]
     pub fn with_limits(mut self, max_request_bytes: usize, max_tool_calls: usize) -> Self {
         self.max_request_bytes = max_request_bytes;
         self.max_tool_calls = max_tool_calls;

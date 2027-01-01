@@ -1,0 +1,23 @@
+'use strict';
+const a=require('node:assert/strict');
+const merge={agent:'codex',model:'former-cli',account:'',effort:'high',serviceTier:'default'};
+exports.seed=p=>({...p,id:'old-'+p.id,name:'Old '+p.name,execution:{plan:p.execution.plan,merge}});
+exports.test=async(page,mobile,p,server,writes)=>{
+  const {edit,field,save}=await require('./project-execution-native-dialog.cjs')(page,mobile,p.id);
+  const start=writes.length;
+  await edit();
+  await field('merge','modelPick').locator('option[value=fixture-fast]').waitFor({state:'attached'});
+  a.equal(await field('merge','modelPick').inputValue(),merge.model);
+  a.ok(await field('merge','fastMode').isDisabled());
+  a.equal(await field('merge','agent').inputValue(),'codex');
+  await field('card','agent').selectOption('claude-api');
+  await field('card','apiEffort').selectOption('high');
+  await save();
+  const response=await server.api('projects');
+  a.equal(response.status,200);
+  const row=(await response.json()).projects.find(r=>r.id===p.id);
+  a.equal(row.revision,2);
+  a.deepEqual(writes.slice(start),[p.id]);
+  a.deepEqual(row.execution,{...p.execution,card:{agent:'claude-api',model:'',effort:'high'}});
+  a.equal(row.execution.merge.serviceTier,'default');
+};

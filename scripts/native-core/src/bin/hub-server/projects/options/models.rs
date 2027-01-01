@@ -2,6 +2,10 @@ use super::*;
 pub(super) mod entry;
 mod cache;
 pub(super) use cache::read;
+pub(super) fn supports_fast(v:&V)->bool{
+    list(&v["additional_speed_tiers"]).iter().any(|t|s(t)=="fast")
+        ||list(&v["service_tiers"]).iter().any(|t|matches!(s(&t["id"]),"fast"|"priority"))
+}
 static SEEN:Mutex<Vec<String>>=Mutex::new(Vec::new());
 pub(super) static DEFAULTS:LazyLock<V>=LazyLock::new(||serde_json::from_str(include_str!("models.json")).unwrap());
 pub(crate) fn observed(name:&str){
@@ -39,9 +43,7 @@ fn build(prefs:&V)->V{
                     }
                     if !explicit&&!levels.iter().any(|x|x==ef){levels.push(ef.to_owned());}
                 }
-                let supports_fast=list(&v["additional_speed_tiers"]).iter().any(|t|s(t)=="fast")
-                    ||list(&v["service_tiers"]).iter().any(|t|matches!(s(&t["id"]),"fast"|"priority"));
-                let mut meta=json!({"supportsFast":supports_fast});
+                let mut meta=json!({"supportsFast":supports_fast(v)});
                 if !m_efforts.is_empty(){meta["efforts"]=json!(m_efforts)}
                 let def_ef=s(&v["default_reasoning_level"]);
                 if !def_ef.is_empty()&&entry::label(def_ef).is_some(){meta["defaultEffort"]=json!(def_ef)}

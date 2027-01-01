@@ -3,6 +3,9 @@ use std::sync::LazyLock;
 static PARAM:LazyLock<regex::Regex>=LazyLock::new(||regex::Regex::new(
     r#"(?i)\b[\w-]*(?:token|secret|password|passwd|api[_-]?key|cookie|authorization)["']?\s*[:=]\s*[^\r\n]+"#).unwrap());
 
+// Never copy stderr or stdout into a scheduled run.
+pub(crate) fn scheduled_failure(r:&V)->V{failure::classify(r)["message"].clone()}
+
 pub(in crate::store) struct Mask<'a>{
     token:&'a str,values:Vec<&'a str>,hide:bool,
 }
@@ -36,7 +39,7 @@ impl<'a> Mask<'a>{
             row["outputView"]=json!(self.clean(name,true));
         }
         if r["scheduled"]==true&&r["status"]!="ok"{
-            if r["status"]=="error"||r["reason"]=="TIMEOUT"{row["errorSummary"]=failure::classify(r)["message"].clone()}
+            if r["status"]=="error"||r["reason"]=="TIMEOUT"{row["errorSummary"]=scheduled_failure(r)}
         }else if self.hide||r["kind"]=="agent"{
             row["stdout"]=json!("민감한 설정 또는 프롬프트가 포함될 수 있어 로그를 숨겼습니다.");
         }else{

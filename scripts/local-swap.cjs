@@ -1,11 +1,11 @@
 'use strict';
 const fs=require('node:fs'),p=require('node:path');
-const {hash,safe}=require('./local-package.cjs');
+const {hash,safe,newAsset}=require('./local-package.cjs');
 module.exports=function swap(root,changes,verify){
   const folder=fs.mkdtempSync(p.join(root,'.hub-update-'));
   const completed=[];
   const paths=changes.map(({name,source,old,next},i)=>({
-    file:safe(root,name),name,source,old,next,
+    file:old===null?newAsset(root,name):safe(root,name),name,source,old,next,
     copy:p.join(folder,i+'.new'),backup:p.join(folder,i+'.old')
   }));
   try{
@@ -15,6 +15,11 @@ module.exports=function swap(root,changes,verify){
     }
     fs.writeFileSync(p.join(folder,'files.json'),JSON.stringify(changes.map(({name,old,next})=>({name,old,next}))));
     for(const f of paths){
+      if(f.old===null){
+        fs.copyFileSync(f.copy,f.file,fs.constants.COPYFILE_EXCL);
+        completed.push(f);
+        continue;
+      }
       if(hash(safe(root,f.name))!==f.old)throw Error('Concurrent modification: '+f.name);
       if(f.name.endsWith('.exe'))fs.renameSync(f.file,f.backup);
       else fs.copyFileSync(f.file,f.backup,fs.constants.COPYFILE_EXCL);
@@ -29,9 +34,10 @@ module.exports=function swap(root,changes,verify){
         const value=hash(f.file);
         if(value===f.old)continue;
         if(value!==f.next)throw Error('Changed during rollback: '+f.name+' backup '+folder,{cause:err});
+        if(f.old===null){fs.renameSync(f.file,f.backup);continue}
         fs.renameSync(f.file,f.copy);
       }
-      fs.renameSync(f.backup,f.file);
+      if(f.old!==null)fs.renameSync(f.backup,f.file);
     }
     throw err;
   }

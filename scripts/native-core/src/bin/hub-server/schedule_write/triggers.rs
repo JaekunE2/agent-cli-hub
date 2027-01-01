@@ -36,6 +36,7 @@ pub fn update(s:&mut V,result:&V){
     if result["waiting"]==true{return}
     s["eventSeen"]=result["seen"].clone();
     s.as_object_mut().unwrap().remove("eventError");
+    s.as_object_mut().unwrap().remove("eventBaselineRequired");
     if result["pending"].is_array(){s["eventPending"]=result["pending"].clone()}
     else{s.as_object_mut().unwrap().remove("eventPending");}
 }

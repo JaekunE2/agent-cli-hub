@@ -62,6 +62,13 @@ const {chromium}=require('playwright');
         gaps.sort((a,b)=>a-b);
         return {focus,median:gaps[gaps.length>>1],max:gaps.at(-1),long:gaps.filter(x=>x>50).length};
       });
+      if(width===390){
+        const rows=p.locator('#chatMsgsHost > .msg[data-gi]');
+        assert.equal(await rows.count(),40);
+        await p.locator('[data-load-older]').evaluate(el=>el.click());
+        await p.locator('[data-gi="0"]').waitFor({state:'attached'});
+        assert.equal(await rows.count(),120);
+      }
       const early=p.locator('#chatMsgsHost [data-gi="3"]');
       const icons=early.locator('.msg-acts button svg');
       assert.equal(await icons.count(),0);

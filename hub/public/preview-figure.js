@@ -8,6 +8,7 @@ function previewFigure(row, send) {
   const fig = document.createElement('figure');
   const status = row.passed === undefined ? '' : row.passed ? '통과' : '실패';
   const meta = [row.label, row.width + ' × ' + row.height, row.port && '포트 ' + row.port, status, row.elapsedMs && (row.elapsedMs/1000).toFixed(1)+'초'].filter(Boolean);
+  if (row.visualQa) meta.push(`콘솔 오류 ${row.visualQa.consoleErrors}건 · 페이지 오류 ${row.visualQa.pageErrors}건`);
   const errors = [row.error, row.overflow && '가로 넘침', ...new Set(row.incidents)].filter(Boolean);
   fig.innerHTML = '<figcaption>' + esc(meta.join(' · ')) + '</figcaption>';
   const img = document.createElement('img');

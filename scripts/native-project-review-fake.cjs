@@ -1,9 +1,14 @@
 'use strict';
 module.exports=state=>require('node:http').createServer(async(req,res)=>{
+  if(req.url==='/api/show'&&state.efforts)return res.end(JSON.stringify({thinking:{values:state.efforts}}));
   const bytes=[];
   for await(const part of req)bytes.push(part);
   const body=JSON.parse(Buffer.concat(bytes).toString());
   state.calls.push(body);
+  if(state.statuses?.[body.model]){
+    res.writeHead(state.statuses[body.model]);
+    return res.end('untrusted remote error');
+  }
   const prompt=body.messages[0].content;
   const input=JSON.parse(prompt.slice(prompt.indexOf('\n')+1).split('\n')[0]);
   const answer={verdict:'APPROVE',reason:'evidence',

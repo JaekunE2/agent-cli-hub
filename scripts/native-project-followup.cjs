@@ -17,11 +17,11 @@ module.exports=async({dir,work,key,h,wait,overview,post,card,board,q,id,sid,file
   a.equal((await send(409)).code,'PROJECT_CHANGED');
   a.equal(fs.readFileSync(file+'.inputs','utf8').trim().split('\n').length,wire?4:3);
   fs.writeFileSync(dir+'/.codex/models_cache.json',JSON.stringify({models:[
-    {slug:'test-choice',visibility:'list',supported_reasoning_levels:[{effort:'high'}]},
+    {slug:'test-choice',visibility:'list',additional_speed_tiers:['fast'],supported_reasoning_levels:[{effort:'high'}]},
     {slug:'hidden',visibility:'hide',supported_reasoning_levels:[{effort:'low'}]}
   ]}));
   const {project}=await post('',{name:'select',cwd:work,agent:'codex',termIds:[],autoModel:true,
-    tasks:[card('pick'),card('bad-choice')]});
+    tasks:[card('pick',{agent:'codex',serviceTier:'fast'}),card('bad-choice')]});
   const projectId=project.id;
   await post('/start',{projectId,taskId:'bad-choice'},409);
   a.equal(fs.existsSync(dir+'/picks'),true,'isolated chooser did not receive its schema or stdin');
@@ -30,9 +30,12 @@ module.exports=async({dir,work,key,h,wait,overview,post,card,board,q,id,sid,file
   a.equal(a1.id,b1.id);
   a.equal(a1.model,'test-choice');
   a.equal(a1.effort,'high');
+  a.equal(a1.serviceTier,'fast');
   await wait(()=>fs.existsSync(work+'/'+a1.id+'.inputs'));
   const row=(await (await h.api('projects?board='+projectId)).json()).projects.find(p=>p.id===projectId);
   a.equal(row.tasks[0].lastRun.autoModel,true);
+  a.equal(row.tasks[0].lastRun.serviceTier,'fast');
+  a.match(fs.readFileSync(work+'/'+a1.id+'.args','utf8'),/service_tier=.*fast/);
   a.match(row.tasks[0].lastRun.reason,/검증/);
   a.equal(row.tasks[1].stage,'planned');
   a.equal(row.termIds.length,1);

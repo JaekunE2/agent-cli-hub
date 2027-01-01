@@ -58,7 +58,9 @@ async function check(browser, width, agent) {
     assert.equal(await scroll.evaluate(el => el.scrollTop), read);
     await page.locator('.chat-conn-bar').getByText(/새 응답 1/).click();
     assert.ok(await scroll.evaluate(el => ChatFeed.atEnd(el)));
+    await page.locator('[data-structured-row="240"]:focus').getByText('추가 응답',{exact:true}).click();
     await scroll.evaluate(el => { el.scrollTop -= 112; });
+    assert.ok(await scroll.evaluate(e => Math.abs(e.scrollHeight-e.clientHeight-e.scrollTop-112)<2));
     if (width <= 760) {
       // Tap while the mobile entrance transform still offsets the first unread reply.
       await page.addStyleTag({ content: '[data-structured-row="241"] { animation-play-state: paused !important; }' });

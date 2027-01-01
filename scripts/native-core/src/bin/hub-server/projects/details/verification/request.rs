@@ -22,7 +22,7 @@ pub(super) fn perform(h:&Hub,b:&V,root:PathBuf,scope:V,terms:&[V])->ResultRun<V>
     let (trust,version)=target::verify(&root,path).ok_or_else(invalid)?;
     let cwd=root.to_str().ok_or_else(invalid)?;
     if !previous.is_null()&&(previous["version"]!=version||previous["workspace"]!=cwd){return Err(conflict())}
-    let before=target::commit(cwd);
+    let before=tree::read(cwd);
     let mut row=json!({"project":b["project"],"task":b["task"],"kind":"behavior","taskScope":scope,
         "status":"running","workspace":cwd,"path":path,"version":version,"criteria":{"behavior":note}});
     if scope.is_null(){
@@ -44,10 +44,14 @@ pub(super) fn perform(h:&Hub,b:&V,root:PathBuf,scope:V,terms:&[V])->ResultRun<V>
     row["status"]=json!("unknown");
     if let Some(v)=report{
         row["evidence"]=v["evidence"].clone();
-        if valid()&&before==target::commit(cwd){
+        if valid()&&before.is_some()&&before==tree::read(cwd){
             row["status"]=v["status"].clone();
-            if let Some(head)=before{row["commit"]=json!(head)}
-        }
+            match before{
+                Some(head@V::String(_))=>row["commit"]=head,
+                Some(stamp@V::Object(_))=>row["workingTree"]=stamp,
+                _=>{}
+            }
+        }else{row["workspaceChanged"]=json!(true)}
     }
     let mut saved=history::push(row,&started)?;
     saved.as_object_mut().unwrap().remove("workspace");

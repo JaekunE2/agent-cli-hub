@@ -20,7 +20,7 @@ pub fn parse(v:&V)->R<V>{
     let profiles=profiles.iter().map(|n|{
         let notes:Vec<_>=findings.iter().filter(|f|f["metadata"]["harness"].as_str()==Some(*n))
             .map(|f|short(&f["metadata"],"effect")).filter(|s|!s.is_empty()).collect();
-        json!({"name":n,"notes":notes})
+        json!({"name":crate::redaction::clean(n,""),"notes":notes})
     }).collect::<Vec<_>>();
     let issues:Vec<_>=findings.iter().filter(|f|f["metadata"]["harness"].is_null()).map(|f|{
         let hint=if matches!(s(f,"category").to_ascii_lowercase().as_str(),"quality"|"schema"){
@@ -32,7 +32,20 @@ pub fn parse(v:&V)->R<V>{
     Ok(json!({"checks":checks,"profiles":profiles,"issues":issues,"status":short(v,"overall_status"),
         "score":v["quality_summary"][0]["overall_score"],"errors":v["total_errors"].as_u64().unwrap_or(0),
         "warnings":v["total_warnings"].as_u64().unwrap_or(0),
-        "missing":v["incomplete_scans"].as_array().cloned().unwrap_or_default()}))
+        "missing":items(&v["incomplete_scans"]).map(|v|crate::redaction::clean(v.as_str().unwrap_or("검사 미완료"),"")).collect::<Vec<_>>()}))
+}
+
+pub(super) fn supply(report:&mut V,local:&V)->R<()>{
+    let issues=items(&local["issues"]).filter(|v|s(v,"rule").starts_with("supply_chain_")).collect::<Vec<_>>();
+    let count=issues.len() as u64;
+    if count!=0{
+        report["status"]=json!("failed");
+        report["errors"]=json!(report["errors"].as_u64().unwrap_or(0)+count);
+        report["issues"].as_array_mut().ok_or(IO)?.extend(issues.into_iter().cloned());
+    }
+    report["checks"].as_array_mut().ok_or(IO)?.push(json!({"name":"공급망 정적 검사",
+        "status":if count==0{"passed"}else{"failed"}}));
+    Ok(())
 }
 
 #[test]

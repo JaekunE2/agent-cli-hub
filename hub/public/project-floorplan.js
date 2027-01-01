@@ -264,9 +264,7 @@
     if (!previewCwd && !version && !p?.id) {
       const liveTerm = diagramTerm ? (state.terms || []).find((t) => String(t.id) === String(diagramTerm)) : null;
       const startedAt = termCtx?.startedAt ?? liveTerm?.startedAt ?? '';
-      const sessionKey = termCtx?.termId
-        ? `term:${termCtx.termId}`
-        : (liveTerm?.agent && liveTerm?.sessionId ? `session:${liveTerm.agent}:${liveTerm.sessionId}` : '');
+      const selected = liveTerm || (diagramSession && recentSession(diagramSession));
       const list = [];
       const addDir = (dir, label) => {
         if (!dir) return;
@@ -285,15 +283,10 @@
       if (liveTerm) {
         try { codeFolder = window.HUB_CODE?.gitFolderFor?.(liveTerm) || ''; } catch {}
       }
-      let refDirs = [];
-      if (sessionKey) {
-        try {
-          const f = await api(`/api/sessions/${encodeURIComponent(sessionKey)}/folders`);
-          if (!current()) return;
-          if (Array.isArray(f?.referenceDirs)) refDirs = f.referenceDirs.filter(Boolean);
-        } catch {}
-      }
+      const {primary,refs:refDirs} = await sessionWorkspace(selected,!!liveTerm);
+      if (!current()) return;
       if (target?.pinned && target.cwd) addDir(target.cwd, '선택 대상');
+      if (primary) addDir(primary, '작업 폴더');
       if (target?.suggested) addDir(target.suggested, '추천 저장소');
       if (codeFolder) addDir(codeFolder, '코드');
       if (target?.startRoot) addDir(target.startRoot, '시작 저장소');
@@ -302,12 +295,8 @@
       for (const d of refDirs) addDir(d, '참조');
       if (p?.cwd || cwd) addDir(p?.cwd || cwd, '시작 폴더');
       resolvedDirs = list;
-      activeCwd = (target?.pinned && target.cwd)
-        || target?.suggested
-        || codeFolder
-        || target?.startRoot
-        || target?.repos?.[0]?.root
-        || (cwd || refDirs[0] || p?.cwd || '');
+      activeCwd = (target?.pinned && target.cwd) || primary || target?.startRoot
+        || selected?.cwd || cwd || target?.suggested || codeFolder || refDirs[0] || '';
     }
 
     let fp, cachedAt = 0;

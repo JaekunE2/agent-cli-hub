@@ -1,6 +1,8 @@
 use super::*;
 impl Runtime{
     pub(super) async fn settings(&mut self,h:&Hub,b:Option<&V>,share:bool)->Result<V>{
+        // Opening the phone drawer must not bind listeners or change network settings.
+        if share{return self.share(h)}
         let (file,mut prefs)=state::read()?;
         let mut f=Some(file);
         let mut issue="";
@@ -36,7 +38,6 @@ impl Runtime{
         if b.is_none()&&self.https.as_ref().is_none_or(|g|g.stopped()){
             if let Err(e)=self.service(h,&mut prefs,None).await{issue=e.1}
         }
-        if share{return self.share()}
         let urls:Vec<_>=self.https.iter().filter(|g|!g.stopped())
             .map(|g|format!("{}/",g.auth.lock().unwrap().origin)).collect();
         let ips:Vec<_>=self.vpn.keys().map(|a|a.ip()).collect();

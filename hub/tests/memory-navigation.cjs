@@ -1,0 +1,25 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({p,find,link,top,key,fit})=>{
+  await (await find('보고서 확정','artifact')).click();
+  await p.locator('#avBody').getByText(/보고서 확정/).first().waitFor();
+  await p.locator('#avBody mark').filter({hasText:'00:02:12'}).waitFor();
+  await fit();
+  await p.locator('#avClose').click();
+  const entry=top().locator('[data-memory-source="artifact"]').first();
+  link(false);
+  await entry.click();
+  await top().getByText(/자료가 변경되었거나/).waitFor();
+  a.equal(await top().getByText(/보고서 확정/).count(),0);
+  link(true);
+  await key('Escape');
+  const chat=await find('배포 기준','chat');
+  await chat.click();
+  const dialog=p.locator('dialog.hub-confirm');
+  await dialog.getByRole('button',{name:'취소'}).click();
+  a.equal(await p.locator('.drw-body textarea').inputValue(),'작업 중인 초안');
+  await chat.click();
+  await dialog.getByRole('button',{name:'확인'}).click();
+  await p.locator('#view .msg.user').filter({hasText:'배포 기준'}).first().waitFor();
+  await fit();
+};

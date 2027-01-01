@@ -1,4 +1,21 @@
 use super::*;
+
+// Both transports address the same UTF-16 history, scoped to this PTY generation.
+impl Term{
+    fn cursor_prefix(&self,host:&Host)->String{
+        format!("{}-{}-{}:",host.started,self.generation,self.started)
+    }
+    pub(crate) fn output_cursor(&self,host:&Host)->String{
+        format!("{}{}",self.cursor_prefix(host),self.buf.end)
+    }
+    pub(crate) fn since(&self,host:&Host,cursor:&str)->Option<String>{
+        let n=cursor.strip_prefix(&self.cursor_prefix(host))?.parse::<u64>().ok()?;
+        let len=self.buf.end.checked_sub(n)?;
+        if len>400000{return None}
+        let data=self.buf.last(len as usize);
+        (data.encode_utf16().count()==len as usize).then_some(data)
+    }
+}
 pub fn read(host:&Host,t:&Term,b:&V)->Reply{
     if b.get("inputId").is_some(){
         let id=match key(b){Ok(id)=>id,Err(e)=>return e};
@@ -7,14 +24,9 @@ pub fn read(host:&Host,t:&Term,b:&V)->Reply{
             code=>conflict(code)
         }
     }
-    let prefix=format!("{}-{}-{}:",host.started,t.generation,t.started);
-    let end=t.buf.end;
-    let offset=b["cursor"].as_str().and_then(|v|v.strip_prefix(&prefix))
-        .and_then(|v|v.parse::<u64>().ok()).filter(|n|*n<=end&&end-n<=400000);
-    let limit=offset.map_or(400000,|n|(end-n) as usize);
-    let data=t.buf.last(limit);
-    let reset=offset.is_none()||data.encode_utf16().count()!=limit;
-    let data=if reset&&limit!=400000{t.buf.last(400000)}else{data};
-    (200,json!({"ok":true,"cursor":format!("{prefix}{end}"),"data":data,
+    let delta=b["cursor"].as_str().and_then(|c|t.since(host,c));
+    let reset=delta.is_none();
+    let data=delta.unwrap_or_else(||t.buf.last(400000));
+    (200,json!({"ok":true,"cursor":t.output_cursor(host),"data":data,
         "sizes":t.buf.sizes(&data),"reset":reset,"cols":t.cols,"rows":t.rows,"exited":t.exited}))
 }

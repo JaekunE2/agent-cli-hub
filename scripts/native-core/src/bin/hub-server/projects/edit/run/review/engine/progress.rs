@@ -1,11 +1,13 @@
 use super::*;
-pub(super) async fn write(h:&Hub,job:&Arc<Job>,v:&V,items:&[V],attempt:usize)->std::result::Result<(),Reply>{
+pub(super) async fn write(h:&Hub,job:&Arc<Job>,v:&V,items:&[V],attempt:usize,reason:&str)->std::result::Result<(),Reply>{
     let job=job.clone();
     let h=h.clone();
     let count=items.iter().filter(|r|r["verdict"].is_string()).count();
     let note=if items.is_empty(){"결과 검토 중".to_owned()}else{format!("세부 검증 {count}/{}",items.len())};
     let verification=json!({"items":items,"adaptive":true,"groups":batches::parts(items,batches::limit(&job.p)).len()});
-    let target=view::pick(v,"agent model effort");
+    let mut target=view::pick(v,"agent model effort");
+    target["selectionReason"]=json!(reason);
+    target["fallbackCount"]=json!(attempt);
     spawn_blocking(move||{
         let _guard=sessions::WRITE.write().map_err(|_|deny(IO))?;
         let (file,mut data)=transaction::open().map_err(deny)?;

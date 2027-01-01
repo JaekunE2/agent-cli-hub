@@ -27,12 +27,82 @@ function replayTerminal(screen, current, data, done, sizes, cols = screen.cols, 
   next();
 }
 
+function terminalResumeFromText(t, raw) {
+  const clean = String(raw || '').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
+  if (t?.agent === 'codex') {
+    const mCodex = /To continue this session,\s*run:\s*(?:\r?\n)+\s*codex\s+resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+    if (mCodex) return { kind: 'codex', sessionId: mCodex[1] };
+  }
+  if (t?.agent === 'claude') {
+    const mClaude = /\bclaude\s+--resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+    if (mClaude) return { kind: 'claude', sessionId: mClaude[1] };
+  }
+  if (t?.agent === 'agy') {
+    const mAgy = /\bagy\s+--conversation\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
+    if (mAgy) return { kind: 'agy', sessionId: mAgy[1] };
+  }
+  return null;
+}
+
+// Only in memory. A matching server cursor must confirm the generation before any text is reused.
+const recentTerminalViews = new Map();
+function forgetTerminalView(key) {
+  clearTimeout(recentTerminalViews.get(key)?.expiry);
+  recentTerminalViews.delete(key);
+}
+function terminalViewHistory(t,screen) {
+  const key=t?.startedAt && JSON.stringify([t.id,t.startedAt,t.sessionId || '']);
+  let tape=recentTerminalViews.get(key);
+  forgetTerminalView(key);
+  if (tape && tape.until<=Date.now()) tape=null;
+  function append(frame,reset,connected) {
+    if (reset || !frame.cursor || !key) tape=null;
+    if (!key || !frame.cursor) return frame;
+    const restore=!connected && tape;
+    const from=tape?.data.length || 0;
+    let data=(tape?.data || '')+(frame.data || '');
+    const sizes=tape?.sizes || [];
+    const cols=frame.cols || screen.cols, rows=frame.rows || screen.rows;
+    if (from && (cols!==tape.cols || rows!==tape.rows) && sizes.at(-1)?.[0]!==from)
+      sizes.push([from,tape.cols,tape.rows]);
+    for (const [end,c,r] of frame.sizes || []) sizes.push([end+from,c,r]);
+    // Discard old lines in chunks to keep memory and repeated slicing bounded.
+    if (data.length>400000) {
+      let drop=data.indexOf('\n',data.length-320000)+1;
+      if (!drop || drop===data.length) drop=data.length-320000;
+      if (/[\uDC00-\uDFFF]/.test(data[drop])) drop++;
+      data=data.slice(drop);
+      for (const part of sizes) part[0]-=drop;
+      while (sizes[0]?.[0]<=0) sizes.shift();
+    }
+    if (sizes.length>256) sizes.splice(0,sizes.length-256);
+    tape={key,cursor:frame.cursor,cols,rows,sizes,data};
+    return restore ? {...frame,data,sizes:sizes.slice(),anchor:restore.anchor} : frame;
+  }
+  function remember() {
+    if (!tape) return;
+    const {baseY,viewportY}=screen.buffer.active;
+    forgetTerminalView(key);
+    if (recentTerminalViews.size>=4) forgetTerminalView(recentTerminalViews.keys().next().value);
+    recentTerminalViews.set(key,{...tape,until:Date.now()+120000,expiry:setTimeout(forgetTerminalView,120000,key),
+      anchor:viewportY<baseY ? viewportY : null});
+  }
+  return {get cursor(){return tape?.cursor || ''},append,remember};
+}
+
 function sameTermRequest(a,b) {
   return !!a && a.startedAt===b.startedAt && a.sessionId===b.sessionId &&
     a.lastInputAt===b.lastInputAt && a.smartSubmission?.id===b.smartSubmission?.id &&
     a.smartSubmission?.at===b.smartSubmission?.at;
 }
 
+function termTurnStart(t) {
+  return Math.max(1,t?.startedAt||0,t?.lastInputAt||0,t?.smartSubmission?.at||0);
+}
+function currentTurnStopped(t) {
+  const since=termTurnStart(t);
+  return t?.turnStoppedAt>=since || (!!t?.turnAborted && t.turnEndedAt>=since);
+}
 function completedTurn(t) {
   return t.status==='idle'||t.observedTurn==='done';
 }
@@ -58,7 +128,7 @@ const terminalProgress = (() => {
     return value;
   }
   const observed=t=>t?.exited===null && !t.needsInput && !t.startupBlock && !t.restoring &&
-    t.status==='unknown' && !(t.turnStoppedAt>0 && t.turnStoppedAt>=t.lastInputAt) && t.observedTurn;
+    t.status==='unknown' && !currentTurnStopped(t) && t.observedTurn;
   const status=t=>observed(t) ? (observed(t)==='busy'?'busy':'') : current(t)?.status||'';
   const outcome=t=>observed(t) ? (observed(t)==='busy'?'':observed(t)) : current(t)?.outcome||'';
   function update(terms) {
@@ -76,7 +146,7 @@ const terminalProgress = (() => {
       if (item.pending || Date.now()-item.attempt < 3000 || item.final) continue;
       item.pending = true;
       item.attempt = Date.now();
-      const query = new URLSearchParams({termId:t.id,sessionId:t.sessionId,expectedStartedAt:t.startedAt});
+      const query = new URLSearchParams({termId:t.id,sessionId:t.sessionId,startedAt:t.startedAt,expectedStartedAt:t.startedAt});
       api('/api/chat-progress?'+query,{requireOk:true,signal:AbortSignal.timeout(4000)}).then(data=>{
         if (cache.get(t.id)!==item) return;
         const row = data.enabled && data.currentId===t.smartSubmission.id &&
@@ -156,22 +226,41 @@ function isTerminalReport(data) {
 }
 if (typeof module !== 'undefined' && module.exports) module.exports = isTerminalReport;
 
-function openChatTerminalControls(term, id) {
+function terminalDeliverySummary(rows, id, startedAt, sessionId) {
+  const labels = { received:'Hub 접수', 'terminal-found':'터미널 확인', 'workspace-ok':'작업 폴더 확인',
+    'pty-write':'터미널 입력 전달', accepted:'요청 처리', queued:'전송 대기열 등록', blocked:'전달 확인 필요' };
+  const time = row => new Date(row.at).toLocaleTimeString(uiLocale());
+  const server = rows.map(row => {
+    const steps = row.steps.map(step => (labels[step.step] || step.step) + (step.code ? ' ('+step.code+')' : ''));
+    return [time(row), row.ticket && '#'+row.ticket, steps.join(' → ')].filter(Boolean).join(' · ');
+  });
+  const local = clientIncidents.filter(row => row.id===String(id) && row.startedAt===startedAt &&
+    row.sessionId===sessionId && Date.now()-row.at<900000).slice(0,10)
+    .map(row => [time(row),row.kind,row.detail].join(' · '));
+  return server.concat(local);
+}
+
+function openChatTerminalControls(term, id, addTrace, diagnose = false) {
   if (!id) { toast('이 대화에 연결된 터미널이 없습니다.'); return; }
   const controls = [['up', '↑'], ['down', '↓'], ['left', '←'], ['right', '→'],
     ['tab', 'Tab'], ['enter', 'Enter'], ['esc', 'Esc'], ['ctrl+c', 'Ctrl+C']];
   const gen = viewGen;
-  const drawer = openDrawer({ title: '터미널 조작', focus: true,
+  const drawer = openDrawer({ title: diagnose ? '전송 기록' : '터미널 조작', focus: true,
     bodyHTML: `<strong data-control-target>${esc(term ? termLabel(term) : "터미널")} · t:${esc(id)}</strong><p role="status" data-terminal-control-status></p>
-      <div class="review-controls" data-key-controls>${controls.map(([key, label]) =>
+      ${diagnose ? '<ol data-delivery-steps></ol><button type="button" class="btn-sm" data-trace-quote disabled>입력창에 기록 추가</button>' : `<div class="review-controls" data-key-controls>${controls.map(([key, label]) =>
           `<button type="button" class="btn-sm" disabled data-terminal-key="${key}">${label}</button>`).join('')}</div>
-          <pre class="mdpre" data-terminal-tail aria-label="최근 터미널 화면"></pre>
-      <button type="button" class="ghost btn-sm" data-terminal-control-refresh>연결 다시 확인</button>` });
+          <pre class="mdpre" data-terminal-tail aria-label="최근 터미널 화면"></pre>`}
+      <button type="button" class="ghost btn-sm" data-terminal-control-refresh>${diagnose ? '기록 새로고침' : '연결 다시 확인'}</button>
+      ${addTrace && !diagnose ? '<button type="button" class="ghost btn-sm" data-terminal-trace>전송 기록 확인</button>' : ''}` });
   const status = $('[data-terminal-control-status]', drawer);
   let ticket = 0, sending = false, startedAt = term.startedAt, sessionId = term.sessionId || undefined;
-  const output = $('[data-terminal-tail]', drawer);
+  const output = $(diagnose ? '[data-delivery-steps]' : '[data-terminal-tail]', drawer);
+  const quote = $('[data-trace-quote]', drawer);
+  let lines = [];
   const changed = '연결된 터미널이 바뀌었습니다. 대화에서 다시 열어 주세요.';
   function reset(message) {
+    lines = [];
+    if (quote) quote.disabled = true;
     if (output.firstChild) output.replaceChildren();
     lock(true);
     if (status.textContent!==message) status.textContent = message;
@@ -196,13 +285,22 @@ function openChatTerminalControls(term, id) {
     if (!currentView()) return false;
     lock(true);
     status.textContent = '연결 확인 중…';
-    const endpoint = 'read';
+    if (quote) quote.disabled = true;
+    const endpoint = diagnose ? 'send-trace' : 'read';
     const query = new URLSearchParams({ id, lines:'15', bind:'1' }) + termScopeQuery(startedAt,sessionId);
     const fresh = () => seq===ticket && currentView();
     let current;
-    try { current = await api('/api/term/'+endpoint+'?'+query, { requireOk:true }); }
+    const localOnly = diagnose && (IS_REMOTE || window.HUB_RELAY);
+    try { current = localOnly ? {rows:[]} : await api('/api/term/'+endpoint+'?'+query, { requireOk:true }); }
     catch (error) { return fresh() && reset(error.message); }
     if (!fresh()) return false;
+    if (diagnose) {
+      lines = terminalDeliverySummary(current.rows || [],id,startedAt,sessionId);
+      output.innerHTML = lines.map(line => '<li>'+esc(line)+'</li>').join('');
+      quote.disabled = !lines.length;
+      status.textContent = !lines.length ? '전송 기록이 없습니다.' : localOnly ? '이 기기의 기록만 표시합니다.' : '최근 전송 기록';
+      return;
+    }
     if ((startedAt && current.startedAt!==startedAt) || (sessionId && current.sessionId!==sessionId) ||
         (current.id!=null && String(current.id)!==String(id))) return reset(changed);
     startedAt ||= current.startedAt;
@@ -216,6 +314,16 @@ function openChatTerminalControls(term, id) {
   }
   const refresh = () => { if (!sending) void load(); };
   $('[data-terminal-control-refresh]', drawer).onclick = refresh;
+  $('[data-terminal-trace]', drawer)?.addEventListener('click', () => {
+    if (sending || !currentView()) return;
+    drawer.close();
+    openChatTerminalControls({...term,startedAt,sessionId}, id, addTrace, true);
+  });
+  quote?.addEventListener('click', () => {
+    if (!lines.length || !currentView()) return;
+    drawer.close();
+    addTrace('[터미널 전송 기록]\n'+lines.join('\n'));
+  });
   drawer.onclick = async event => {
     const key = event.target.closest('[data-terminal-key]');
     if (!key || key.disabled || sending) return;

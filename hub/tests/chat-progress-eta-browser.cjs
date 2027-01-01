@@ -1,13 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {chromium}=require(process.env.HUB_PLAYWRIGHT || 'playwright');
-
-(async()=>{
-  const app=await require('./chat-progress-fixture.cjs')('ko');
-  const browser=await chromium.launch({args:['--disable-gpu']});
-  try {
-    const p=await browser.newPage({reducedMotion:'reduce'});
-    await p.goto(app.url);
+require('./phase-fixture.cjs')(()=>{},async({open})=>{
+    const p=await open(1280,page=>page.emulateMedia({reducedMotion:'reduce'}));
     await p.waitForFunction(()=>state.chatEventsOnline);
     await p.evaluate(()=>{
       const panel=document.createElement('section');
@@ -68,5 +62,4 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT || 'playwright');
       assert.deepEqual(result,['예상 완료 23:56~내일 00:00','예상 완료 23:56~내일 00:00','예상 완료 23:59~내일 00:07','예상 완료 내일 00:03','예상 완료 00:03','예상 완료 00:07 (+4분)',true,'시각 재산정 중','']);
       console.log('PASS SMART ETA',width);
     }
-  }finally{await browser.close();await app.close();}
-})().catch(e=>{console.error(e);process.exitCode=1;});
+}).catch(e=>{console.error(e);process.exitCode=1});

@@ -10,7 +10,7 @@ pub struct Viewer{
     pub lease:Option<tokio::time::Instant>,
     pub visible:Option<tokio::sync::watch::Receiver<()>>,
     pub hidden:bool,pub preview:bool,pub ack:bool,pub seq:u64,
-    pub offset:u64,pub size:(u16,u16),pub deferred:bool,pub exited:bool,
+    pub resume:Option<String>,pub offset:u64,pub size:(u16,u16),pub deferred:bool,pub exited:bool,
 }
 pub async fn open(State(host):State<Host>,Query(q):Query<HashMap<String,String>>,ws:WebSocketUpgrade)->Response{
     ws.max_message_size(2_000_000).on_upgrade(move |mut socket|async move{
@@ -27,7 +27,8 @@ pub async fn open(State(host):State<Host>,Query(q):Query<HashMap<String,String>>
         let flag=|k:&str|q.get(k).is_some_and(|v|v=="1");
         let lease=(flag("heartbeat")&&!flag("preview")).then(tokio::time::Instant::now);
         let mut view=Viewer{host,id,generation,lease,visible:None,hidden:flag("hidden"),preview:flag("preview"),
-            ack:start.is_some()&&!flag("preview"),seq:0,offset:0,size:(0,0),deferred:false,exited:false};
+            ack:start.is_some()&&!flag("preview"),seq:0,
+            resume:q.get("cursor").filter(|v|start.is_some()&&!flag("preview")&&v.len()<=100).cloned(),offset:0,size:(0,0),deferred:false,exited:false};
         if flag("answer")||flag("preview")&&flag("text"){
             if flag("answer")&&start.is_none(){return}
             return view.text(socket,rx,flag("answer"),flag("delta")).await;

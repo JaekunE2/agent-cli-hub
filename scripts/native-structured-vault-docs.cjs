@@ -17,7 +17,11 @@ module.exports=async({post,route,root})=>{
   await post('skill/check',{name,content},400);
   await post('skill',{action:'save',name,enabled:true,targets:['local'],sync:false});
   await post('skill/check',{name,content:' '},400);
-  await post('skill/check',{name,content},503);
+  const checked=await post('skill/check',{name,content});
+  a.equal(checked.check.engine,'local');
+  a.equal(checked.check.status,'passed');
+  a.equal(checked.check.fallbackReason,'uvx_missing');
+  await post('skill-check/config',{runner:'skillevaluator'},400);
   const rule={name:'policy',action:'save-rule',content:'policy body',targets:['codex','local'],createOnly:true};
   const stored=(await post('harness',rule)).state.rules[0];
   a.deepEqual(stored.targets,['codex']);

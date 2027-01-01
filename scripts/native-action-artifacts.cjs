@@ -24,6 +24,9 @@ module.exports=async({h,key,sid,cwd})=>{
   a.equal((await res.text()).trim(),'ok');
   const part=await api(get,206,{headers:{range:'bytes=0-1'}});
   a.equal(await part.text(),'ok');
+  const slice=await api(get+'&hub_menu=1',206,{headers:{range:'bytes=0-1'}});
+  a.doesNotMatch(slice.headers.get('content-security-policy'),/allow-scripts/);
+  a.equal(await slice.text(),'ok');
   await api(get,416,{headers:{range:'bytes=9999-'}});
   await call('check',path.join(cwd,'.env'),403);
   const temp=path.join(cwd,'first.md'),next=path.join(cwd,'second.md');

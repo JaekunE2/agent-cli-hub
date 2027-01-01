@@ -23,6 +23,7 @@ pub(super) async fn handoff(h:&Hub,b:&V,mut spec:V,account:V,prompt:String,remot
     v["followUpSubmitted"]=json!(v.get("deliveryError").is_none());
     v["account"]=account;
     v["crossAgent"]=true.into();
+    v["crossPlatform"]=true.into(); // Existing clients must not reuse the parent history.
     Ok(v)
 }
 pub(super) async fn send(h:&Hub,out:&mut V,prompt:String){

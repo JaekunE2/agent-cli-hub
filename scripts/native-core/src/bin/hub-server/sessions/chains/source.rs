@@ -1,6 +1,7 @@
 use super::*;
 use crate::history;
 use std::io::{Read,Seek,SeekFrom};
+mod claude;
 pub fn idle(t:&V)->bool{
     t["status"]!="busy"&&t["queuedChatCount"]==0&&t["startupBlock"].is_null()&&
         ["turnAborted","turnActive","needsInput","startupHandling","dispatchPending"].iter().all(|k|t[*k]!=true)&&
@@ -9,7 +10,9 @@ pub fn idle(t:&V)->bool{
 pub fn last(t:&V,since:u64,token:&str)->Option<String>{
     if !idle(t){return None}
     let sid=text(&t["sessionId"]);
-    let src=history::catalog::current(sid)?;
+    let src=history::catalog::current(sid).or_else(||{
+        if t["agent"]=="claude"{claude::pending(sid)}else{None}
+    })?;
     if src.agent!=text(&t["agent"]){return None}
     let mut file=src.file()?;
     let n=file.metadata().ok()?.len();
@@ -28,6 +31,7 @@ pub fn last(t:&V,since:u64,token:&str)->Option<String>{
         if m["role"]!="assistant"||!crate::project_memory::finished(src.agent,&e){return None}
         let at=chrono::DateTime::parse_from_rfc3339(text(&m["ts"])).ok()?.timestamp_millis() as u64;
         if at<=floor||at>now()+1000{return None}
+        if src.agent=="claude"{claude::verify(t,&e)?;}
         let reply=crate::redaction::clean(text(&m["text"]).trim(),token);
         return (!reply.is_empty()&&!reply.starts_with('⚙')).then(||cut(&reply,4000))
     }

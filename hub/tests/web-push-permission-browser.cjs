@@ -5,7 +5,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
   const site=await require('./web-push-site')();
   const b=await chromium.launch({args:['--disable-gpu']});
   try {
-    const p=await b.newPage();
+    const p=await site.open(b);
     p.setDefaultTimeout(5000);
     await p.addInitScript(()=>{
       window.allowed=new URL(location.href).searchParams.get('allowed')||'denied';
@@ -13,6 +13,8 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
         static get permission() {return allowed;}
         constructor(){window.shown=true;}
       };
+      PushManager.prototype.getSubscription=async()=>null;
+      PushManager.prototype.subscribe=async()=>{throw Error('unexpected subscription')};
       localStorage.setItem('ach-notify','1');
       localStorage.setItem('ach-session-push','1');
     });

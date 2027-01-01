@@ -1,4 +1,5 @@
 use super::*;
+mod ast;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -10,7 +11,7 @@ fn is_supply_chain_bidi(c:char)->bool{
     matches!(c,'\u{200b}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }
 
-fn scan_supply_chain_text(label:&str,content:&str,push:&mut dyn FnMut(&str,&str,Option<usize>,&str))->bool{
+fn scan_supply_chain_text(label:&str,content:&str,script:bool,push:&mut dyn FnMut(&str,&str,Option<usize>,&str))->bool{
     static SECRET_RE:LazyLock<Regex>=LazyLock::new(||{
         Regex::new(r"\bsk-[A-Za-z0-9_-]{12,}|\bghp_[A-Za-z0-9]{16,}|\bAKIA[0-9A-Z]{16}\b|BEGIN [A-Z0-9 ]*PRIVATE KEY").unwrap()
     });
@@ -24,7 +25,7 @@ fn scan_supply_chain_text(label:&str,content:&str,push:&mut dyn FnMut(&str,&str,
             ok=false;
             push("critical","supply_chain_secret",line_no,&format!("{label}에서 하드코딩된 시크릿 패턴이 감지되었습니다."));
         }
-        if EXEC_RE.is_match(line){
+        if !script&&EXEC_RE.is_match(line){
             ok=false;
             push("high","supply_chain_exec",line_no,&format!("{label}에서 위험한 원격 실행/동적 평가 패턴이 감지되었습니다."));
         }
@@ -146,14 +147,24 @@ pub(super) fn run(id:&Path,v:&snapshot::Snapshot,draft:Option<&str>,rules:&V)->R
     }
 
     // 5. Supply-Chain & Security check (OMH-09 C3)
-    let mut supply_ok=scan_supply_chain_text("SKILL.md",&raw,&mut push);
+    let mut supply_ok=scan_supply_chain_text("SKILL.md",&raw,false,&mut push);
     for (rel,data) in &v.files{
         let Some(bytes)=data.as_deref() else{continue};
         let is_root_skill=rel.components().count()==1&&rel.file_name().and_then(|s|s.to_str())==Some("SKILL.md");
         if is_root_skill{continue}
-        let Ok(content)=std::str::from_utf8(bytes) else{continue};
-        let label=rel.to_string_lossy();
-        if !scan_supply_chain_text(&label,content,&mut push){
+        let language=ast::language(rel);
+        let content=std::str::from_utf8(bytes);
+        if let Some(lang)=language{
+            if let Err(line)=content.map_err(|_|None).and_then(|src|ast::check(src,lang)){
+                supply_ok=false;
+                let hint=if line.is_some(){"스크립트의 동적 코드 실행을 확인하세요."}
+                    else{"스크립트의 구문·크기·인코딩을 확인하세요. AST 검사를 끝내지 못했습니다."};
+                push("high","supply_chain_ast",line,hint);
+            }
+        }
+        let Ok(content)=content else{continue};
+        let label=crate::redaction::clean(&rel.to_string_lossy(),"");
+        if !scan_supply_chain_text(&label,content,language.is_some(),&mut push){
             supply_ok=false;
         }
     }

@@ -2,6 +2,7 @@ use super::*;
 use crate::archive;
 use axum::response::{IntoResponse,Response};
 mod serve;
+mod failure;
 fn apps()->Option<V>{
     crate::native_events::feed::read(std::path::Path::new("data/apps.json")).ok()?
 }
@@ -15,7 +16,7 @@ pub fn attach(body:&mut V,runs:&[V],list:bool){
     let Some(items)=body["items"].as_array_mut()else{return};
     let mut selected:HashMap<&str,&V>=HashMap::new();
     for r in runs{
-        if r["targetSnapshot"]["appId"].is_string()&&r["status"]=="succeeded"{
+        if r["targetSnapshot"]["appId"].is_string()&&(r["status"]=="succeeded"||r["reason"]=="APP_FAILED"){
             if let Some(id)=r["id"].as_str(){selected.insert(id,r);}
         }
     }
@@ -25,6 +26,7 @@ pub fn attach(body:&mut V,runs:&[V],list:bool){
     for entry in items{
         let row=if list{&mut entry["lastRun"]}else{entry};
         let Some(r)=row["id"].as_str().and_then(|id|selected.get(id))else{continue};
+        if r["reason"]=="APP_FAILED"{failure::attach(row,r,&mut cache);continue}
         let data=store.get_or_insert_with(||apps().unwrap_or_default());
         row["appOutputStatus"]=json!("unavailable");
         let Some(info)=archive::lookup(data,r,history(r,&mut cache))else{continue};

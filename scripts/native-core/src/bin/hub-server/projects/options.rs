@@ -26,6 +26,12 @@ pub(crate) async fn relay_catalog()->Reply{
     }).await.unwrap_or_else(|_|deny(IO))
 }
 mod models;
+pub(super) fn fast_supported(model:&str)->bool{
+    let catalog=models::read(&V::Null);
+    let options=&catalog["codex"];
+    let id=if model.is_empty(){s(&options["defaultModel"])}else{model};
+    !list(&options["models"]).iter().any(|m|m["id"]==id&&m["supportsFast"]==false)
+}
 pub(super) fn candidate_models()->V{models::read(&prefs::read(None).unwrap_or_default())}
 mod config;
 pub(super) mod choices;

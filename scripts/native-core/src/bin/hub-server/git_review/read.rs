@@ -39,6 +39,10 @@ pub(super) fn run(op:&str,q:&V,remote:bool,terms:&[V],write:bool)->Result<(V,Opt
                 v["checkpoints"]=if remote{json!([])}else{write::backup::list(&r).unwrap_or_else(|_|json!([]))};
             }else if q["view"]=="checkpoints"&&v["readOnly"]==false{
                 v["checkpoints"]=write::backup::list(&r)?;
+                v["singleFileRestore"]=json!(!s.remote);
+                if let Some(id)=q.get("checkpointId"){
+                    v["checkpointFiles"]=write::backup::last::selected(&r,&s,id)?;
+                }
             }
             v["backups"]=json!(v["readOnly"]==false);
             v["treeOps"]=json!(v["readOnly"]==false);

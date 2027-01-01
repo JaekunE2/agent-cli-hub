@@ -16,6 +16,7 @@ mod reconcile;
 pub use reconcile::recover;
 pub async fn run(State(h):State<Hub>,Path(id):Path<String>,req:Request)->Reply{
     if !crate::instance::enabled(h.port,"CCD_SCHEDULES"){return respond(Err(DISABLED))}
+    let requested=now();
     let body=match input(req,"runNow").await{Ok(v)=>v,Err(e)=>return e};
     respond(tokio::spawn(async move{
         let info=h.host.info(&h.auth.token).await.map_err(|_|BUSY)?;
@@ -23,7 +24,7 @@ pub async fn run(State(h):State<Hub>,Path(id):Path<String>,req:Request)->Reply{
         let hub=h.clone();
         let plan=tokio::task::spawn_blocking(move||{
             let _guard=guard;
-            prepare::reserve(&hub,&id,&body,info["terms"].as_array().ok_or(BUSY)?)
+            prepare::reserve(&hub,&id,&body,requested,info["terms"].as_array().ok_or(BUSY)?)
         }).await.map_err(|_|BUSY)??;
         dispatch(h,plan).await
     }).await.unwrap_or(Err(BUSY)))
@@ -54,43 +55,24 @@ fn reply(status:Status,row:&V,seq:&V)->Reply{
     (status,Json(json!({"run":view::run(row,true),"seq":seq})))
 }
 fn now()->i64{crate::usage::millis()}
-fn ms(v:&V)->Option<i64>{
+pub(super) fn ms(v:&V)->Option<i64>{
     chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|v|v.timestamp_millis())
 }
-fn held_skip(s:&mut V,at:i64)->bool{
-    if s["held"]!=true{return false}
-    if let Some(until)=s.get("holdUntil").and_then(ms){
-        if until<=at{
-            s["held"]=json!(false);
-            if let Some(o)=s.as_object_mut(){o.remove("holdUntil");}
-            return false
-        }
-    }
-    true
+fn hold_end(s:&V)->Option<i64>{
+    if s["state"]=="archived"||s["held"]!=true{return None}
+    ms(&s["holdUntil"])
 }
 
 #[cfg(test)]
-mod tests{
-    use super::*;
-
-    #[test]
-    fn held_skip_checks_expiry_and_clears(){
-        let at=chrono::DateTime::parse_from_rfc3339("2026-12-30T10:00:00Z").unwrap().timestamp_millis();
-
-        let mut plain=json!({"held":false});
-        assert!(!held_skip(&mut plain,at));
-
-        let mut indefinite=json!({"held":true});
-        assert!(held_skip(&mut indefinite,at));
-        assert_eq!(indefinite["held"],true);
-
-        let mut future=json!({"held":true,"holdUntil":"2026-12-30T11:00:00Z"});
-        assert!(held_skip(&mut future,at));
-        assert_eq!(future["held"],true);
-
-        let mut expired=json!({"held":true,"holdUntil":"2026-12-30T10:00:00Z"});
-        assert!(!held_skip(&mut expired,at));
-        assert_eq!(expired["held"],false);
-        assert!(expired.get("holdUntil").is_none());
-    }
+#[test]
+fn hold_end_ignores_released_and_archived_schedules(){
+    let mut s=json!({"held":true});
+    assert_eq!(hold_end(&s),None);
+    s["holdUntil"]=json!("2026-12-30T10:00:00Z");
+    assert_eq!(hold_end(&s),ms(&s["holdUntil"]));
+    s["held"]=json!(false);
+    assert_eq!(hold_end(&s),None);
+    s["state"]=json!("archived");
+    s["held"]=json!(true);
+    assert_eq!(hold_end(&s),None);
 }

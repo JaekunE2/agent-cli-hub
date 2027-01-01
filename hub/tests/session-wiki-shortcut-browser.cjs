@@ -2,9 +2,10 @@
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 (async()=>{
-  const f=await require('./wiki-fixture')();
   const b=await chromium.launch({args:['--disable-gpu']});
+  let f;
   try {
+    f=await require('./wiki-fixture')();
     for(const [width,tab] of [[320,'chat'],[390,'screen'],[1280,'chat']]){
       const mobile=width<760;
       const p=await b.newPage({viewport:{width,height:780},hasTouch:mobile,isMobile:mobile});
@@ -60,5 +61,5 @@ const {chromium}=require('playwright');
       console.log('PASS session wiki',width,tab);
       await p.close();
     }
-  } finally {await b.close();await f.close()}
+  } finally {try{await b.close()}finally{await f?.close()}}
 })().catch(e=>{console.error(e);process.exitCode=1});

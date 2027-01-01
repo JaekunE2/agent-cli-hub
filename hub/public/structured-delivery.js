@@ -1,77 +1,64 @@
 'use strict';
 
-// Keep a pending request across view changes. Reconnects only look up the receipt.
+// Persist only the receipt ID. A restored view must never replay the request body.
 const pendingStructuredSends = new Map();
 
 function structuredDelivery(id,post) {
   const check = () => pendingStructuredSends.get(id);
-  async function confirmed(body) {
+  const key = 'ach-delivery:' + id;
+  try {
+    const deliveryId=sessionStorage.getItem(key);
+    if(!check() && /^[a-f0-9]{32}$/.test(deliveryId)) pendingStructuredSends.set(id,{deliveryId});
+  } catch {}
+  function clear(item) {
+    if (check()!==item) return;
+    pendingStructuredSends.delete(id);
+    try { sessionStorage.removeItem(key); } catch {}
+  }
+  const unknown = () => Object.assign(new Error('전송 결과 미확인 · 자동으로 다시 보내지 않습니다.'),{delivery:'unconfirmed'});
+  async function read(body) {
     const view=await post(body);
-    if (view?.id!==id || !Array.isArray(view.messages))
-      throw Error('전송 결과를 확인할 수 없습니다. 연결 복구 후 대화 기록을 확인하세요.');
+    if (view?.id!==id || !Array.isArray(view.messages)) throw unknown();
     return view;
   }
-  const clear = item => {
-    if (check()===item) pendingStructuredSends.delete(id);
-  };
   async function receipt(item) {
-    const view=await confirmed({action:'receipt',id,deliveryId:item.body.deliveryId});
+    const view=await read({action:'receipt',id,deliveryId:item.deliveryId,probe:true});
+    const row=view.deliveryReceipt;
+    if (row && (row.deliveryId!==item.deliveryId || !['accepted','queued','done','failed','stopped','cancelled'].includes(row.state))) throw unknown();
     clear(item);
+    if (row?.state==='cancelled') throw Error('대기 중 취소된 전송입니다. 내용을 확인하세요.');
     return view;
   }
   async function recover(item) {
     const pending=item.sending;
     try { return await receipt(item); }
     catch (error) {
-      if (error.status!==409) throw error;
-      if (!pending) { item.unconfirmed=true; throw error; }
+      if (check()!==item) throw error;
+      if (!pending) throw unknown();
       // The old view's response is relative to its own message cursor.
       await pending;
       return receipt(item);
     }
   }
-  async function submit(item) {
-    const write=async()=>{
-      try {
-        const view=await confirmed(item.body);
+  async function send(input,context) {
+    if(check()) throw unknown();
+    const deliveryId=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
+    const item={deliveryId,...context};
+    pendingStructuredSends.set(id,item);
+    try { sessionStorage.setItem(key,deliveryId); } catch {}
+    item.sending=read({...input,deliveryId}).then(view=>{
+      clear(item);
+      return view;
+    },async error=>{
+      if (error.status && error.status<500 && error.status!==408) {
         clear(item);
-        return view;
-      } catch (error) {
-        if (error.status && error.status<500) clear(item);
         throw error;
       }
-    };
-    try { return await write(); }
-    catch (error) {
-      if (error.status && error.status<500) throw error;
       try { return await receipt(item); }
-      catch (lookup) {
-        if (lookup.status===409) {
-          await new Promise(resolve=>setTimeout(resolve,650));
-          if (check()===item) return write();
-        }
-        throw Error('전송 결과를 확인할 수 없습니다. 연결 복구 후 대화 기록을 확인하세요.');
-      }
-    }
-  }
-  async function send(input,context) {
-    const {revision,action,...content}=input;
-    const key=JSON.stringify(content);
-    let item=check();
-    if(item?.unconfirmed && item.key!==key)item=null;
-    if(item && item.key!==key) {
-      throw Error('이전 전송을 확인한 뒤 다음 메시지를 보내세요.');
-    }
-    if(!item) {
-      const deliveryId=Array.from(crypto.getRandomValues(new Uint32Array(4)),n=>n.toString(16).padStart(8,'0')).join('');
-      item={key,body:{...input,deliveryId},...context};
-      pendingStructuredSends.set(id,item);
-    }
-    if (item.sending) return recover(item);
-    item.unconfirmed=false;
-    item.sending=submit(item);
+      catch (lookup) { throw check()===item ? unknown() : lookup; }
+    });
     try { return await item.sending; }
     finally { delete item.sending; }
   }
-  return {check,recover,send};
+  return {check,recover,send,clear};
 }

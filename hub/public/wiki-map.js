@@ -1,4 +1,10 @@
 'use strict';
+function loadWikiStyle(){
+  if(document.querySelector('link[data-wiki-style]'))return;
+  const link=document.createElement('link');
+  link.rel='stylesheet';link.href=hubRelayPrefix+'/wiki-blocks.css';
+  link.dataset.wikiStyle='';document.head.append(link);
+}
 function wikiMap(pages,open){
   const d=openDrawer({title:'전체 연결 지도',width:820,focus:true,bodyHTML:
     '<div class="shared-editor"><input type="search" placeholder="제목이나 경로 검색" aria-label="지도 검색"><select aria-label="지도 분류"><option value="">전체 분류</option></select><small role="status"></small><div data-map></div></div>'});
@@ -14,6 +20,7 @@ function wikiMap(pages,open){
     const shown=items.filter(p=>(!filter.value||p.group===filter.value)&&(p.id+' '+p.title).toLowerCase().includes(word));
     host.replaceChildren();
     q('[role=status]').textContent=shown.length+'개 · 연결 없는 문서 '+shown.filter(p=>!p.count).length+'개 · 번호는 연결 문서 수';
+    if(!shown.length){host.textContent='일치하는 문서가 없습니다.';return}
     const positions=new Map(shown.map((p,i)=>[p.id,i*44+22]));
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
     svg.setAttribute('viewBox','0 0 100 '+Math.max(1,shown.length*44));
@@ -27,7 +34,7 @@ function wikiMap(pages,open){
       b.className='ghost';
       b.style.cssText='width:72%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left';
       b.textContent=p.count+' · '+(labels[p.group]||p.group)+' · '+p.title;
-      b.title=p.id;
+      b.title=p.title+' · '+p.id;
       b.onclick=()=>{d.close(true);open(pages.find(x=>x.id===p.id))};
       line.append(b);host.append(line);
     }

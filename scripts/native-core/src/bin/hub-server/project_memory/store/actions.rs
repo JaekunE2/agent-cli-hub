@@ -22,6 +22,8 @@ impl Store{
             "auto"=>auto::state(&self,b,local),
             "list" if self.root.is_none()=>Ok(json!({"notes":[],"groups":[]})),
             _ if self.root.is_none()=>Err("저장소를 먼저 연결하세요.".into()),
+            "daily" if local=>lookup::day(&self,b,token),
+            "transcript-link" if local=>lookup::transcript_link(&self,b),
             "wiki-learning"=>wiki::policy(&self,b),
             "wiki"=>wiki::inspect(&self,token),
             "save"|"list"|"read"|"remove"=>notes::run(&self,b,token,None),

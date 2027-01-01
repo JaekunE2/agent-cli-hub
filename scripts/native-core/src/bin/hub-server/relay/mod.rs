@@ -34,7 +34,7 @@ pub(crate) mod config;
 pub(crate) mod board;
 mod manage;
 mod remote;
-pub(crate) use remote::client as http_client;
+pub(crate) use remote::{client as http_client,replies::reply_access,device_id};
 mod qr;
 pub(crate) use request::handle as proxy_request;
 pub(crate) use sockets::Sockets;
@@ -60,6 +60,16 @@ impl Control{
         });
         (online,external)
     }
+    // A fixed address still requires a paired device. Never issue a pairing code here.
+    pub(crate) fn phone_link(&self)->Option<Value>{
+        let (cfg,online)=self.snapshot()?;
+        if !cfg.enabled||!online.load(Ordering::Acquire)||!cfg.base.starts_with("https://"){return None}
+        let mut info=remote::summary(&cfg);
+        let qr=qr_image(info["fixedUrl"].as_str()?)?;
+        info["qr"]=json!(qr);
+        info["connected"]=json!(true);
+        Some(info)
+    }
     fn snapshot(&self)->Option<(Arc<Config>,Arc<AtomicBool>)>{
         self.current.lock().ok()?.as_ref().map(|r|(r.cfg.clone(),r.online.clone()))
     }
@@ -80,6 +90,7 @@ pub fn start(h:Hub){
 }
 fn install(h:&Hub,c:Config,mut first:Option<tunnel::Socket>){
     let mut current=h.relay.current.lock().unwrap();
+    crate::push::revoke_replies(None);
     if let Some(task)=current.take().and_then(|r|r.task){task.abort()}
     let cfg=Arc::new(c);
     let online=Arc::new(AtomicBool::new(first.is_some()));

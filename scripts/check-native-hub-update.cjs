@@ -45,7 +45,12 @@ function startMockGitHub() {
                 'https://github.com/example/agent-cli-hub/releases/download/v9.2.0/AgentCLIHub-9.2.0-setup.exe',
               size: 12345,
               state: 'uploaded',
+              digest: 'sha256:'+'a'.repeat(64),
             },
+            {name:'Setup.exe.sha256',state:'uploaded'},
+            {name:'Update.zip',state:'uploaded',size:101,digest:'sha256:'+'b'.repeat(64)},
+            {name:'Update.zip.sha256',state:'uploaded'},
+            {name:'update-manifest.json',state:'uploaded'},
           ],
         }),
       );
@@ -113,6 +118,7 @@ async function startHub(cwd, key, apiBase) {
   const id = await (await api('desktop/identity')).json();
   const stop = async () => {
     assert.equal(child.pid, id.pid);
+    require('./native-server-fixture.cjs').verify(id,port,process.pid,bin);
     const res = await api('desktop/shutdown', {
       method: 'POST',
       headers: {
@@ -147,8 +153,9 @@ async function main() {
     fs.writeFileSync(path.join(dir, '.token'), key, { flag: 'wx', mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'config.json'), '{}');
     fs.writeFileSync(path.join(dir, 'VERSION'), '1.0.0\n');
-    fs.writeFileSync(path.join(dir, '.gitignore'), '.token\nconfig.json\n');
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.token\n.import-lock\nconfig.json\ndata/\nsession-groups.json\nui-prefs.json\n');
     git(dir, ['init']);
+    git(dir, ['config', 'commit.gpgsign', 'false']);
     git(dir, ['config', 'user.email', 'test@example.com']);
     git(dir, ['config', 'user.name', 'Test']);
     git(dir, ['add', 'VERSION', '.gitignore']);
@@ -170,6 +177,11 @@ async function main() {
     assert.equal(check1Res.status, 200);
     const check1 = await check1Res.json();
     assert.equal(check1.available.version, '9.2.0');
+    assert.equal(check1.available.desktopAsset.sha256,'a'.repeat(64));
+    assert.equal(check1.available.updateAsset.sha256,'b'.repeat(64));
+    assert.equal(check1.available.checksumAsset.name,'Update.zip.sha256');
+    assert.equal(check1.available.manifestAsset.name,'update-manifest.json');
+    assert.equal(check1.audit.hasManifestAsset,true);
     assert.equal(check1.pending, true);
     assert.equal(check1.capabilities.cachedOnly, false);
     assert.equal(check1.capabilities.check, true);
@@ -216,6 +228,13 @@ async function main() {
     });
     assert.equal(remoteRes.status, 403);
 
+    await require('./native-update-recovery.cjs')(dir,git,host,async replay=>{
+      await host.stop();
+      host=null;
+      replay();
+      host=await startHub(dir,key,'http://127.0.0.1:'+mock.port);
+      return host;
+    });
     console.log('PASS native hub update preflight, check (ETag 304), dirty apply 409, rollback 400, remote 403');
   } finally {
     if (host) await host.stop();

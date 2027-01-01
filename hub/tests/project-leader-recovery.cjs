@@ -1,0 +1,37 @@
+'use strict';
+module.exports=async({a,input,historyButton,history,page,board,inputs,runs})=>{
+  await page.setViewportSize({width:360,height:740});
+  await input.waitFor();
+  await historyButton.click();
+  const retry=history.locator('[data-retry-dispatch]');
+  await retry.waitFor();
+  await history.getByText('검증 통과 0/4건 · 확인 전 4',{exact:true}).waitFor();
+  await page.evaluate(()=>{window.copyText=text=>window.reportText=text});
+  await history.getByText('결과 복사',{exact:true}).click();
+  a.match(await page.evaluate(()=>window.reportText),/선행 작업 대기 · 서버 전송/);
+  a.equal(runs.length,0);
+  await retry.click();
+  await retry.waitFor({state:'detached'});
+  const until=Date.now()+7000;
+  while(!runs.length&&Date.now()<until)await require('node:timers/promises').setTimeout(50);
+  a.equal(runs.length,1);
+  a.match(runs[0],/서버 전송/);
+  const {tasks}=await board();
+  a.equal(tasks.find(t=>t.id==='manual').stage,'planned');
+  a.equal(tasks.find(t=>t.id==='b').stage,'planned');
+  a.ok(tasks.find(t=>t.id==='a').lastRun.apiChatId);
+  a.equal(inputs().length,0);
+  a.ok(await history.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  console.log('PASS scoped recovery from mobile and per-goal report');
+};
+module.exports.seed=({cwd,execution,reviewSettings},dir)=>{
+  const id='c'.repeat(32),pid='recovery';
+  const manual={id:'manual',title:'Manual card',after:[],stage:'planned',writePaths:[]};
+  const task={...manual,checks:['전송 확인','오류 확인'],leaderTurnId:id,apiExecution:execution.card};
+  const a={...task,id:'a',title:'서버 전송',launchBlock:{message:'배정 실패 예시'}};
+  const b={...task,id:'b',title:'휴대폰에서 점검',after:['a']};
+  const turn={id,version:'',prompt:'복구',at:Date.now(),state:'delegated',reply:'등록',taskIds:['a','b']};
+  const p={id:pid,name:'Recovery',agent:'codex',cwd,termIds:[],revision:1,tasks:[manual,a,b],reviewSettings,execution};
+  require('node:fs').writeFileSync(dir+'/data/projects.json',JSON.stringify({projects:[p],links:{[pid]:{leaderTurns:[turn]}}}));
+  return p;
+};

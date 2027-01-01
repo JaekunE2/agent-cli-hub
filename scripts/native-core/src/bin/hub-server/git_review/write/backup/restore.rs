@@ -1,4 +1,5 @@
 use super::*;
+mod atomic;
 const COLLISION:Failure=(StatusCode::CONFLICT,"백업에 없는 파일·폴더와 겹쳐 복원을 중단했습니다.");
 fn inspect(d:&str,n:&str,new:bool)->Result<()>{
     if !valid_file(n)||!stats::allowed(n){return Err(DENIED)}
@@ -31,18 +32,16 @@ pub(super) fn one(idx:&Index,backup:&V,target:&str,file:&str)->Result<usize>{
     let tree=text(&backup["treeSha"]);
     let diff=idx.run(&["diff","--raw","--no-abbrev","--no-ext-diff","--no-textconv","--no-renames","-z",tree,target,"--",clean])?;
     let mut fields=diff.split_terminator('\0');
-    let mut removed=0;
-    if let Some(header)=fields.next(){
-        let path=fields.next().ok_or(FAILED)?;
-        let mut meta=header.split_whitespace();
-        let valid=|mode:&str|matches!(mode.trim_start_matches(':'),"100644"|"100755"|"000000");
-        if !meta.next().is_some_and(valid)||!meta.next().is_some_and(valid){return Err(DENIED)}
-        let status=meta.next_back().ok_or(FAILED)?;
-        if status=="D"{removed=1}
-        inspect(idx.dir,path,status=="A")?;
-    }
-    capture::paths(idx,&["restore","--worktree",&format!("--source={target}"),"--"],&[clean])?;
-    Ok(removed)
+    let Some(header)=fields.next()else{
+        let entry=idx.run(&["ls-tree","-z",tree,"--",clean])?;
+        if !entry.starts_with("100644 blob ")&&!entry.starts_with("100755 blob "){return Err(DENIED)}
+        return Ok(0)
+    };
+    if fields.next()!=Some(clean)||fields.next().is_some(){return Err(DENIED)}
+    let meta=header.split_whitespace().collect::<Vec<_>>();
+    let valid=|mode:&str|matches!(mode.trim_start_matches(':'),"100644"|"100755"|"000000");
+    if meta.len()!=5||!valid(meta[0])||!valid(meta[1])||!oid(meta[2])||!matches!(meta[4],"A"|"D"|"M"){return Err(DENIED)}
+    atomic::apply(idx,target,clean,meta[2],meta[4])
 }
 pub(super) fn all(idx:&Index,backup:&V,target:&str)->Result<usize>{
     let tree=text(&backup["treeSha"]);

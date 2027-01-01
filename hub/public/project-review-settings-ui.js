@@ -22,18 +22,27 @@ function projectReviewSettingsForm(project) {
     <p class="ums" data-review-route role="status"></p>
     <div data-review-fallbacks></div>
     <button type="button" class="btn-sm" data-review-add>대체 검토 추가</button>
-    <label class="row"><input type="checkbox" name="reviewFallback">설정한 순서 이후 여유 모델·등록 계정도 자동 시도</label>`, async () => {
+    <label class="row"><input type="checkbox" name="reviewFallback">같은 계정에서 여유 모델 자동 시도</label>
+    <small class="ums">자동 시도 시 남은 사용량이 5% 이하면 여유 모델을 먼저 사용합니다. CLI마다 첫 계정을 유지하며 다른 계정은 건너뜁니다.</small>`, async () => {
     const read = row => {
       const value = name => row.querySelector(`[name="${name}"]`)?.value || '';
       const agent = value('agent');
       if (projectApiMode(agent)) return { agent, model: value('apiModel'), effort: value('apiEffort'),
         ...(agent === 'local' ? { serverId: value('apiServer') } : {}) };
       return { agent, account: value('account') === 'inherit' ? project.account || '' : value('account'),
-        model: value('model').trim(), effort: value('effort') };
+        model: value('model').trim(), effort: value('effort'), serviceTier: projectServiceTier(row,agent) };
     };
     const reviewSettings = { source: source.value, autoFallback: auto.checked,
       ...(source.value === 'custom' ? { target: read(primary.firstElementChild) } : {}),
       fallbacks: [...fallbacks.children].map(read) };
+    const accounts = new Map();
+    for (const entry of [reviewSettings.target, ...reviewSettings.fallbacks]) {
+      if (!entry || projectApiMode(entry.agent)) continue;
+      const key = ['default', '__cli__:' + entry.agent].includes(entry.account) ? '' : entry.account;
+      if (accounts.has(entry.agent) && accounts.get(entry.agent) !== key)
+        throw new Error('같은 CLI에서는 검토 계정을 하나만 지정하세요.');
+      accounts.set(entry.agent, key);
+    }
     const latest = (await api(projectBoardUrl(project.id), { requireOk: true })).projects.find(p => p.id === project.id && !p.summaryOnly);
     if (!latest) throw new Error('프로젝트를 찾을 수 없습니다.');
     if (JSON.stringify(latest.reviewSettings) !== JSON.stringify(project.reviewSettings))
@@ -56,9 +65,9 @@ function projectReviewSettingsForm(project) {
     for (const button of quick) button.setAttribute('aria-pressed', String(selected === button.dataset.reviewQuick));
     const base = source.value === 'custom' ? primary.querySelector('[data-review-summary]')?.textContent : source.selectedOptions[0]?.textContent;
     const next = [...fallbacks.querySelectorAll('[data-review-summary]')].map(el => el.textContent);
-    if (auto.checked) next.push('가능하면 여유 모델·계정 자동 시도');
+    if (auto.checked) next.push('같은 계정의 여유 모델');
     route.textContent = next.length
-      ? `${base} → 연결·인증·한도 오류 시 ${next.join(' → ')} · 중복 제외`
+      ? `${base} → 모델 없음·인증·한도 오류 시 ${next.join(' → ')} · 중복 제외`
       : `${base} · 대체 검토 없이 종료`;
   };
   const renumber = () => {
@@ -103,7 +112,7 @@ function projectReviewSettingsForm(project) {
     new MutationObserver(summarize).observe(row.querySelector('.pj-review-target-fields'), { childList: true, subtree: true });
     row.addEventListener('invalid', () => { row.querySelector('details').open = true; }, true);
     bindProjectAccounts(row, settings.account || '', project, settings.model, settings.effort,
-      { ignoreAgent: projectApiMode });
+      { ignoreAgent: projectApiMode, initServiceTier: settings.serviceTier });
     bindProjectApiFields(row, agent, cli, settings);
     summarize();
     if (removable) {

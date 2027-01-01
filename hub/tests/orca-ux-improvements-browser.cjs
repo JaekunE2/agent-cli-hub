@@ -5,25 +5,36 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 (async () => {
-  const artifactsSrc = fs.readFileSync(path.join(__dirname, '..', 'artifacts.js'), 'utf8');
-  const bridgeMatch = artifactsSrc.match(/const REVIEW_ELEMENT_BRIDGE = `([\s\S]*?)`;/);
-  assert.ok(bridgeMatch, 'REVIEW_ELEMENT_BRIDGE not found');
-  const bridgeHtml = bridgeMatch[1].replace(/\\\\/g, '\\');
-
+  const bridge = fs.readFileSync(path.join(__dirname, '..', 'public', 'artifact-element-bridge.js'), 'utf8');
+  // Keep the filter rows in every overview, including refreshes started before step 7.
+  const terms = [
+    { id: '55', agent: 'codex', title: '실행중세션', cwd: 'D:/repo-main', startedAt: 5500, exited: null, status: 'busy', subagents: { running: 1, total: 2 } },
+    { id: '56', agent: 'claude', title: '확인필요세션', exited: null, status: 'idle', needsInput: true, cwd: 'D:/repo-main' },
+    { id: '57', agent: 'agy', title: '완료세션', exited: null, status: 'idle', unreadDone: true, cwd: 'D:/repo-main' },
+  ];
+  const subagents = [
+    { id: 'sub-1', name: 'Codebase Researcher', status: 'running', description: '검색 중' },
+    { id: 'sub-2', name: 'UI Verifier', status: 'done', description: '검증 완료' },
+  ];
   const reviewQueries = [];
   const removedWorktrees = [];
   const app = await require('./browser-fixture')({ list: () => [], hidden: () => new Set() }, async (url, req, res) => {
-    if (url.pathname === '/fixture-design.html') {
+    if (url.pathname === '/fixture-design.html' && url.searchParams.get('hub_menu') === '1') {
       res.setHeader('content-type', 'text/html; charset=utf-8');
-      res.end(`<!doctype html><html><body><main><div class="card"><button class="primary save-btn" style="padding:8px 16px;border-radius:6px;font-size:14px">저장하기</button></div></main>${bridgeHtml}</body></html>`);
+      res.end(`<!doctype html><main><div class="card">
+        <button class="primary save-btn" style="padding:8px 16px;border-radius:6px;font-size:14px"
+          value="private-value">저장하기<span hidden>private-text</span></button>
+      </div><input id="draft" style="position:absolute;top:80px;left:8px" value="private-input"></main><script>${bridge}</script>`);
+      return true;
+    }
+    if (url.pathname === '/api/overview') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({terms, live:[], consoles:[], consolesOff:true}));
       return true;
     }
     if (url.pathname === '/api/session/subagents') {
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify([
-        { id: 'sub-1', name: 'Codebase Researcher', status: 'running', description: '검색 중' },
-        { id: 'sub-2', name: 'UI Verifier', status: 'done', description: '검증 완료' },
-      ]));
+      res.end(JSON.stringify({subagents}));
       return true;
     }
     if (url.pathname === '/api/sessions/term%3A55/folders') {
@@ -68,11 +79,15 @@ const path = require('node:path');
     }
   });
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({args:['--disable-gpu']});
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({serviceWorkers:'block'});
     page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on('pageerror',e=>errors.push(e.message));
+    page.on('console',m=>{ if(m.type()==='error') errors.push(m.text()); });
     await page.goto(app.url);
+    await page.waitForFunction(()=>booted && state.terms.length===3 && state.unreadTerms.has('57'));
 
     // 1. Diff inline comments batch send
     await page.evaluate(() => {
@@ -99,35 +114,49 @@ const path = require('node:path');
     assert.equal(await page.locator('#f1 .has-note').count(), 0);
     await page.keyboard.press('Escape');
 
-    // 2. Design Mode Element Picker (non-#id element with CSS & HTML metadata)
-    const designResult = await page.evaluate(async () => {
-      const iframe = document.createElement('iframe');
-      iframe.src = '/fixture-design.html';
-      iframe.style.cssText = 'position:fixed;left:0;top:0;width:400px;height:200px;border:0;z-index:9999';
-      document.body.append(iframe);
-      await new Promise((r) => { iframe.onload = r; });
-      const btnRect = iframe.contentDocument.querySelector('button.save-btn').getBoundingClientRect();
-      return await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('bridge timeout')), 3000);
-        window.addEventListener('message', (ev) => {
-          if (ev.data?.type === 'hub-review-element' && ev.data.request === 42) {
-            clearTimeout(timer);
-            iframe.remove();
-            resolve(ev.data);
-          }
-        });
-        iframe.contentWindow.postMessage({
-          type: 'hub-review-element-request',
-          request: 42,
-          x: btnRect.left + btnRect.width / 2,
-          y: btnRect.top + btnRect.height / 2,
-        }, '*');
+    // 2. Region picker, sandboxed preview and comment metadata
+    await page.evaluate(() => {
+      const d = openDrawer({title:'design', bodyHTML:
+        '<div><iframe sandbox="allow-scripts"></iframe></div><div id="controls"></div>'});
+      d.querySelector('iframe').src = artifactPreviewUrl('/fixture-design.html');
+      const dispose = startArtifactRegionReview({
+        initial:d.querySelector('iframe'), slot:d.querySelector('#controls'), item:{kind:'html'},
+        isActive:()=>d.isConnected, onStop:()=>d.close(), onSubmit:message=>{window.designNote=message;},
       });
+      d.addEventListener('close',dispose,{once:true});
     });
-    assert.match(designResult.selector, /button\.primary\.save-btn/);
-    assert.equal(designResult.meta.text, '저장하기');
-    assert.equal(designResult.meta.styles.fontSize, '14px');
-    assert.equal(designResult.meta.styles.borderRadius, '6px');
+    await page.frameLocator('.review-stage iframe').locator('.save-btn').waitFor();
+    await page.getByRole('button',{name:'요소 지정'}).click();
+    await page.locator('.review-overlay').click({position:{x:22,y:20}});
+    const outline = page.locator('.review-element-outline');
+    await outline.waitFor();
+    const selected = await outline.boundingBox();
+    // A different request must not move the current outline or expose input values.
+    await page.evaluate(() => {
+      const frame = document.querySelector('.review-stage iframe').contentWindow;
+      const request = Number.MAX_SAFE_INTEGER;
+      window.addEventListener('message', function capture({source,data}) {
+        if (source !== frame || data?.type !== 'hub-review-element' || data.request !== request) return;
+        window.removeEventListener('message', capture);
+        window.otherElement = data;
+      });
+      frame.postMessage({type:'hub-review-element-request', request, x:20, y:90}, '*');
+    });
+    await page.waitForFunction(()=>window.otherElement);
+    const other = await page.evaluate(()=>window.otherElement);
+    assert.equal(other.selector, '#draft');
+    assert.doesNotMatch(JSON.stringify(other), /private-input/);
+    assert.deepEqual(await outline.boundingBox(), selected);
+    await page.locator('.review-controls textarea').fill('여백 줄이기');
+    await page.locator('.review-controls button.primary').click();
+    const note = await page.evaluate(()=>window.designNote);
+    assert.match(note, /HTML 요소: button\.primary\.save-btn/);
+    assert.match(note, /텍스트: "저장하기"/);
+    assert.match(note, /font:14px .*radius:6px/);
+    assert.match(note, /HTML: `<button>`/);
+    assert.doesNotMatch(note, /private-value|private-text/);
+    assert.match(note, /코멘트: 여백 줄이기/);
+    await page.keyboard.press('Escape');
 
     // 3. Command Palette Attention group & Alt+A cycle
     await page.evaluate(() => {
@@ -153,23 +182,24 @@ const path = require('node:path');
     await page.locator('.cmdk-item', { hasText: 'Alpha 세션' }).waitFor();
     await page.keyboard.press('Escape');
 
-    // 4. Sidebar subagent live badge & quick jump
-    await page.evaluate(() => {
-      state.terms = [{
-        id: '55', agent: 'codex', title: '메인 작업', exited: null, status: 'busy',
-        cwd: 'D:/repo-main', subagents: { running: 1, total: 2 },
-      }];
-      renderSide();
-    });
-    const subBadge = page.locator('#side [data-side-subagents="55"]');
-    await subBadge.waitFor();
-    assert.match(await subBadge.textContent(), /서브 1 실행/);
-    await subBadge.click();
-    await page.getByText('Codebase Researcher').waitFor();
-    await page.getByText('검색 중', {exact:true}).waitFor();
+    // 4. Active session subagent shortcut, details and finished state
+    await page.evaluate(()=>select({kind:'term',id:'55'},'chat'));
+    const subBadge = page.locator('[data-ts-subagents]');
+    await subBadge.press('Enter');
+    const live = page.locator('.ts-subagent-list [data-ts-item="sub-1"]');
+    await live.waitFor();
+    assert.equal(await subBadge.getAttribute('aria-label'), '실행 중인 서브에이전트 1개 보기');
+    assert.match(await live.textContent(), /Codebase Researcher/);
+    assert.match(await live.textContent(), /검색 중/);
     await page.keyboard.press('Escape');
-    await page.evaluate(() => { state.terms[0].subagents.running=0; renderSide(); });
-    await subBadge.waitFor({state:'detached'});
+    assert.equal(await subBadge.getAttribute('aria-expanded'),'false');
+    subagents[0].status = 'done';
+    terms[0].subagents.running = 0;
+    await subBadge.press('Enter');
+    await page.locator('[data-ts-subagents][aria-label="서브에이전트"]').waitFor();
+    assert.equal(await subBadge.locator('.dot').isVisible(),false);
+    assert.equal(await page.locator('.subagent-jump').isVisible(), false);
+    await page.keyboard.press('Escape');
 
     // 5. New term drawer isolated worktree toggle
     await page.evaluate(() => openNewTermDrawer('D:/repo-main'));
@@ -177,11 +207,12 @@ const path = require('node:path');
     await wtCheck.waitFor();
     await wtCheck.check();
     assert.match(await page.locator('.nt-summary summary').textContent(), /격리 worktree/);
+    await wtCheck.uncheck();
+    assert.doesNotMatch(await page.locator('.nt-summary summary').textContent(), /격리 worktree/);
     await page.keyboard.press('Escape');
 
     // 6. Multi-repo Git review selector & post-push worktree cleanup prompt
     await page.evaluate(() => {
-      window.confirmHubAction = async () => true;
       const d = openDrawer({ title: 'git-multi', bodyHTML: '<div id="grHost"></div>' });
       mountGitReviewPanel(d.querySelector('#grHost'), { cwd: 'D:/repo-main', compact: true, sessionKey: 'term:55' });
     });
@@ -191,25 +222,27 @@ const path = require('node:path');
     await page.getByText('ref-branch', { exact: true }).waitFor();
     await repoSel.selectOption('D:/repo-main');
     await page.getByText('hub-branch-123').first().waitFor();
+    assert.deepEqual(reviewQueries.slice(-3), ['D:/repo-main','D:/repo-ref','D:/repo-main']);
     await page.click('[data-gr-push]');
+    await page.click('.hub-confirm [value=ok]');
     await page.locator('[data-gr-post-push-rm]').waitFor();
     await page.click('[data-gr-post-push-rm]');
+    await page.locator('.hub-confirm [value=ok]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.hub-confirm').waitFor({state:'detached'});
+    assert.equal(removedWorktrees.length, 0);
+    await page.click('[data-gr-post-push-rm]');
+    await page.click('.hub-confirm [value=ok]');
     await page.locator('[data-gr-post-push-rm]').waitFor({ state: 'detached' });
     assert.equal(removedWorktrees.length, 1);
     assert.equal(removedWorktrees[0].path, 'D:/repo-main');
+    assert.equal(removedWorktrees[0].ownerTerm, '55');
+    assert.equal(removedWorktrees[0].ownerStarted, 5500);
+    assert.equal(removedWorktrees[0].force, false);
     await page.keyboard.press('Escape');
 
     // 7. Sidebar 1-click status filter chips (replacing old hint text)
-    await page.evaluate(() => {
-      state.sideStatusFilter = '';
-      state.unreadTerms = new Set(['57']);
-      state.terms = [
-        { id: '55', agent: 'codex', title: '실행중세션', exited: null, status: 'busy', cwd: 'D:/repo-main' },
-        { id: '56', agent: 'claude', title: '확인필요세션', exited: null, status: 'idle', needsInput: true, cwd: 'D:/repo-main' },
-        { id: '57', agent: 'agy', title: '완료세션', exited: null, status: 'idle', cwd: 'D:/repo-main' },
-      ];
-      renderSide();
-    });
+    await page.locator('#side [data-sfilt=""][aria-pressed=true]').waitFor();
     assert.equal(await page.locator('#side .side-filter-hint').count(), 0);
     await page.locator('#side [data-sfilt="busy"]').click();
     assert.equal(await page.locator('#side .side-history .srow').count(), 1);
@@ -243,6 +276,7 @@ const path = require('node:path');
     assert.match(await page.locator('#cbHost [data-chat-conn]').textContent(), /전송 시 대기열/);
     await page.keyboard.press('Escape');
 
+    assert.deepEqual(errors,[]);
     console.log('PASS all 8 Orca + Convenience UX improvements');
   } finally {
     await browser.close();

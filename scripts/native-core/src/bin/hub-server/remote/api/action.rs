@@ -15,6 +15,7 @@ pub(super) fn apply(action:&str,b:&V,terms:&V,port:u16)->Result<V>{
                 let r=probe::run(text(&saved["id"]),true)?;
                 saved["reachable"]=r["ok"].clone();
                 saved["error"]=r["error"].clone();
+                saved["errorCode"]=r["errorCode"].clone();
             }
             Ok(saved)
         }

@@ -4,6 +4,7 @@ use crate::{Hub,archive};
 #[path="../../../scheduler/failure.rs"] mod failure;
 mod view;
 pub(super) mod logs;
+pub(crate) use logs::scheduled_failure;
 const FILE:&str="app-runs.json";
 
 fn missing()->Fail{fail(Code::NOT_FOUND,"실행 기록을 찾을 수 없습니다.")}

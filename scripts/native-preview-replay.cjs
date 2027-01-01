@@ -7,6 +7,7 @@ module.exports=async({post,scope,active,cwd})=>{
   a.deepEqual(results.map(x=>x.width),[1280,390]);
   a(report.passed,JSON.stringify(report.devices));a(report.replayable);
   for(const view of results){
+    a.deepEqual(view.visualQa,{viewport:view.width+'x'+view.height,overflow:false,consoleErrors:0,pageErrors:0,status:'pass'});
     a.equal(view.network.length,1);
     a.equal(view.network[0].status,200);
     a.deepEqual(Object.keys(view.network[0]).sort(),['method','ms','status','step']);
@@ -22,5 +23,14 @@ module.exports=async({post,scope,active,cwd})=>{
   await post('report',{...scope,id:report.id},404);
   a.equal((await post('history',scope)).total,1);
   await require('./native-preview-observe.cjs')({post,scope,id:again.id});
+  const file=cwd+'/index.html',source=fs.readFileSync(file,'utf8');
+  try {
+    fs.appendFileSync(file,'<div style="width:1600px;height:20px">wide</div><script>for(let i=0;i<2;i++)console.error("test");throw Error("test")</script>');
+    const failed=await post('replay',{...scope,id:again.id});
+    a.equal(failed.passed,false);
+    for(const d of failed.devices){
+      a.deepEqual(d.visualQa,{viewport:d.width+'x'+d.height,overflow:true,consoleErrors:2,pageErrors:1,status:'fail'});
+    }
+  } finally { fs.writeFileSync(file,source); }
   console.log('PASS desktop/mobile Korean form, screenshot, transient input, replay and removal');
 };

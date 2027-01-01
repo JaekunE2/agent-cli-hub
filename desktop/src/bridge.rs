@@ -4,6 +4,12 @@ use tauri::{ipc::CapabilityBuilder, DragDropEvent, Manager, WebviewEvent, Window
 
 pub fn grant(app: &tauri::App, port: u16) -> tauri::Result<()> {
     app.add_capability(
+        CapabilityBuilder::new("mini-notes")
+            .webview("mini-*").local(false)
+            .remote(format!("http://127.0.0.1:{port}/"))
+            .permission("allow-window-action"),
+    )?;
+    app.add_capability(
         CapabilityBuilder::new("hub-folder")
             .webview("main")
             .local(false)
@@ -18,6 +24,30 @@ pub fn grant(app: &tauri::App, port: u16) -> tauri::Result<()> {
 
 #[tauri::command]
 pub async fn window_action(window: tauri::WebviewWindow, action: String) -> Result<(), String> {
+    if window.label().starts_with("mini-") {
+        let page=window.url().map_err(|e|e.to_string())?;
+        if page.origin()!=crate::hub::base_url()?.origin() || page.path()!="/mini.html" {
+            return Err("Invalid mini page".into())
+        }
+    }
+    if let Some(id)=action.strip_prefix("note:") {
+        return crate::mini::open(window.app_handle(),id)
+    }
+    if window.label().starts_with("mini-") {
+        if let Some(spec)=action.strip_prefix("layout:"){return crate::mini::layout(&window,spec)}
+        if action=="restore" {crate::tray::restore(window.app_handle());return Ok(())}
+        #[cfg(windows)]
+        if let Some(sound)=action.strip_prefix("sound:"){
+            use windows::Win32::{System::Diagnostics::Debug::MessageBeep,UI::WindowsAndMessaging::*};
+            let kind=match sound {
+                "info"=>MB_ICONINFORMATION, "warning"=>MB_ICONWARNING, "error"=>MB_ICONERROR,
+                _=>return Err("Unknown alert sound".into())
+            };
+            // MessageBeep accepts a system sound identifier and requires no pointers.
+            return unsafe { MessageBeep(kind) }.map_err(|e|e.to_string())
+        }
+        if action=="dismiss" {return window.close().map_err(|e|e.to_string())}
+    }
     match action.as_str() {
         "drag" => window.start_dragging().map_err(|e| e.to_string()),
         "minimize" => {

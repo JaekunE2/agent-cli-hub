@@ -745,7 +745,7 @@
         if (!selected) throw new Error('예약할 수 있는 실행 동작이 없습니다.');
         const last = app.latestRun;
         const action = last?.status === 'ok' && !last.scheduled && selected.actions.find(a => a.id === last.actionId);
-        openScheduleForm({ projects, capabilities: cli, apps, schedules:schedule.items, activateOnSave, defaults: {
+        openScheduleForm({ projects, capabilities: cli, support:schedule.capabilities, apps, schedules:schedule.items, activateOnSave, defaults: {
           name: action ? (app.name + ' · ' + action.label).slice(0,120) : app.name,
           target: { appId: app.id, actionId: action?.id || (selected.actions.length === 1 ? selected.actions[0].id : undefined) },
           trigger: { kind: 'cron', expression: '0 9 * * *', timeZone: 'Asia/Seoul' },

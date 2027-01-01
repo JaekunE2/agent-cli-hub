@@ -17,11 +17,14 @@ const assert=require('node:assert/strict');
   });
   const b=await chromium.launch({args:['--disable-gpu']});
   try{
-    const p=await b.newPage({viewport:{width:390,height:680}});
+    const p=await b.newPage({serviceWorkers:'block',viewport:{width:390,height:680}});
+    await p.route('**/*',r=>new URL(r.request().url()).origin===app.url?r.continue():r.abort());
+    p.on('console',m=>{if(m.type()==='error')errors.push(m.text().split('?')[0])});
     const errors=[];
     p.on('pageerror',e=>errors.push(e.message));
     p.setDefaultTimeout(4800);
-    await p.goto(app.url);
+    await p.goto(app.url+'/?t=fixture');
+    await p.waitForFunction(()=>booted);
     await p.evaluate(()=>{
       localStorage.setItem('pickle.float.sel','p1');
       const interval=window.setInterval;

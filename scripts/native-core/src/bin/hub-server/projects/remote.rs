@@ -15,6 +15,7 @@ pub(super) fn project(p:&V,full:bool)->V{
         if let Some(deps)=t.get("after"){card["after"]=deps.clone()}
         if full{
             view::review::show(&mut card,t,true);
+            if t["childResults"].is_object(){card["childResults"]=t["childResults"].clone()}
             links::activity::restore(&mut card,t);
             let fields=pick(t,"detail role agent model effort termId lastSessionId leaderTurnId autoExclude retryCount dispatchWait");
             card.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
@@ -31,9 +32,10 @@ pub(super) fn project(p:&V,full:bool)->V{
     out["resources"]=json!([]);
     if full{
         for k in ["goal","planFirst","worktreeIsolation","useWiki","autoModel","model","effort","maxConcurrent",
-            "termIds","sessionIds","subChats","attempts","linkedProjects","tokens"]{
+            "termIds","sessionIds","subChats","linkedProjects","tokens"]{
             if let Some(v)=p.get(k){out[k]=v.clone()}
         }
+        if let Some(attempts)=p.get("attempts"){out["attempts"]=array(attempts,links::PUBLIC_ATTEMPT);}
         out["sessionRuns"]=array(&p["sessionRuns"],"sessionId taskId updatedAt status agent");
         out["resources"]=array(&p["resources"],"id name title type kind label role");
     }else{
@@ -51,4 +53,17 @@ pub(crate) async fn write(h:crate::Hub,path:&str,input:V)->Reply{
     let (status,Json(mut result))=edit::save(h,path.to_owned(),input,true).await;
     if result["project"].is_object(){result["project"]=project(&result["project"],true)}
     (status,Json(result))
+}
+
+#[test]
+fn api_attempts_keep_local_model_private_and_skip_hidden_sessions(){
+    let mut local=json!({"id":"fixture","tasks":[]});
+    let link=json!({"attempts":[
+        {"sessionId":"chat","taskId":"a","apiState":"done","apiAttemptId":"unique","model":"demo","input":"private"},
+        {"sessionId":"hidden","taskId":"b","apiState":"failed","apiAttemptId":"other","model":"demo"}
+    ]});
+    links::apply(&mut local,&link,&HashSet::from(["hidden"])).unwrap();
+    assert_eq!(local["attempts"],json!([{"sessionId":"chat","taskId":"a","apiState":"done","apiAttemptId":"unique","model":"demo"}]));
+    assert_eq!(project(&local,true)["attempts"],json!([{"sessionId":"chat","taskId":"a","apiState":"done"}]));
+    assert!(project(&local,false).get("attempts").is_none());
 }

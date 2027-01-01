@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::HashSet;
 mod target;
+mod tree;
+pub(crate) use tree::read as working_tree;
 mod dependencies;
 mod execute;
 mod history;
@@ -40,14 +42,16 @@ pub(in crate::projects) fn report(p:&V,t:&V,relay:bool,data:&[V])->Option<V>{
     let mut fail=false;
     let mut running=false;
     let mut runs=vec![];
+    let mut snapshot=None;
     for r in data.iter().filter(|r|r["project"]==p["id"]&&r["task"]==t["id"]&&r.get("candidateId").is_none()){
         let fresh=r["createdAt"].as_u64()? >=start;
-        let mut row=pick(r,"id project task kind group status createdAt endedAt commit previousId");
+        let mut row=pick(r,"id project task kind group status createdAt endedAt commit previousId failureOrigin workspaceChanged");
         if row["status"]=="running"&&crate::usage::millis().saturating_sub(r["createdAt"].as_i64()?)>120_000{
             row["status"]=json!("unknown");
         }
         if !relay{
             row["path"]=r["path"].clone();
+            if r["workingTree"].is_object(){row["workingTree"]=r["workingTree"].clone()}
             if r["evidence"].is_object(){row["evidence"]=pick(&r["evidence"],"exitCode summary command")}
         }
         row["criteria"]=pick(&r["criteria"],"behavior expected");
@@ -55,22 +59,31 @@ pub(in crate::projects) fn report(p:&V,t:&V,relay:bool,data:&[V])->Option<V>{
             .iter().any(|k|r["taskScope"][*k]!=scope[*k])||scope["completedCommit"]!=""&&r["status"]!="running"&&r["commit"]!=scope["completedCommit"];
         row["older"]=json!(old);
         if fresh&&r["kind"]=="behavior"&&groups.insert(text(&r["group"]))&&!old{
-            fail|=row["status"]=="fail";
+            if r["workspace"].is_string()&&matches!(text(&row["status"]),"pass"|"fail")&&
+                !current(p,t,r,&mut snapshot){
+                row["workspaceChanged"]=json!(true);
+            }
+            fail|=row["status"]=="fail"&&row["workspaceChanged"]!=true;
             running|=row["status"]=="running";
-            if row["status"]=="pass"{passed+=1}
+            if row["status"]=="pass"&&row["workspaceChanged"]!=true{passed+=1}
         }
         runs.push(row);
     }
     let state=if fail{"fail"}else if running{"running"}else if passed>0&&passed==groups.len(){"pass"}else{"unknown"};
-    Some(json!({"runs":runs,"taskScope":scope,"behavior":state}))
+    use contract::{EvidenceTier as Tier,lint_false_completion};
+    let output=text(&t["lastOutput"]);
+    let tier=if state=="pass"{Tier::Verified}else if fail||t["stage"]=="done"||!output.is_empty(){
+        Tier::Observed
+    }else{Tier::Prepared};
+    let warning=!lint_false_completion(output,tier.is_verified()).is_empty();
+    Some(json!({"runs":runs,"taskScope":scope,"behavior":state,"evidenceTier":tier.as_str(),"completionWarning":warning}))
 }
-pub(in crate::projects) fn current(p:&V,t:&V,r:&V,head:&mut Option<Option<String>>)->bool{
+pub(in crate::projects) fn current(p:&V,t:&V,r:&V,snapshot:&mut Option<Option<V>>)->bool{
     let Some(root)=crate::projects::edit::run::chat_folder(p,t)else{return false};
     let Some(cwd)=root.to_str()else{return false};
     if r["workspace"]!=cwd{return false}
-    if let Some(expected)=r["commit"].as_str(){
-        if head.get_or_insert_with(||target::commit(cwd)).as_deref()!=Some(expected){return false}
-    }
-    target::verify(&root,text(&r["path"])).is_some_and(|(_,hash)|r["version"]==hash)&&
+    if !target::verify(&root,text(&r["path"])).is_some_and(|(_,hash)|r["version"]==hash){return false}
+    let expected=if r["workingTree"].is_object(){&r["workingTree"]}else{&r["commit"]};
+    snapshot.get_or_insert_with(||tree::read(cwd)).as_ref()==Some(expected)&&
         (r["packageFingerprint"].is_null()||dependencies::approved(p,t,&root,text(&r["path"])).is_some_and(|m|r["packageFingerprint"]==m.key))
 }

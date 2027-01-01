@@ -419,7 +419,11 @@ async function viewPickle(keepScroll = false, polling = false) {
   delete window.pickleChat.target;
   if(targetPrefs==='connection'&&!connOpen)pkConnection(r);
   if(targetPrefs)$(targetPrefs==='permissions'?'#pkMode':'#pkConnBtn')?.focus();
-  $('#pkFloatBtn').onclick = () => { const off = localStorage.getItem('pickle.float') === 'off'; localStorage.setItem('pickle.float', off ? 'on' : 'off'); toast(off ? '🥒 플로팅 버튼을 켰습니다 (다른 화면 상단)' : '🥒 플로팅 버튼을 껐습니다', 3000); viewPickle(true); };
+  const floatButton = $('#pkFloatBtn');
+  if (window.openRelayFloat && document.body.classList.contains('unified-assistant')) {
+    floatButton.title = floatButton.textContent = 'AI 릴레이 팝업';
+    floatButton.onclick = () => window.openRelayFloat('pickle', pkSel);
+  } else floatButton.onclick = () => { const off = localStorage.getItem('pickle.float') === 'off'; localStorage.setItem('pickle.float', off ? 'on' : 'off'); toast(off ? '🥒 플로팅 버튼을 켰습니다 (다른 화면 상단)' : '🥒 플로팅 버튼을 껐습니다', 3000); viewPickle(true); };
   // replies arrive while the view is open (never steal focus while typing in the view or connection panel)
   schedulePoll(pend.length ? 5000 : 15000);
 }
@@ -714,25 +718,27 @@ HubPlugins.register({
     + '#pkFloat .pkf-fab:hover{border-color:#1a7f37}#pkFloat .pkf-n{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#ef4444;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;box-sizing:border-box}'
     + '#pkFloat .pkf-panel{position:absolute;right:0;bottom:58px;width:min(380px,calc(100vw - 24px));height:min(540px,calc(100vh - 110px));display:flex;flex-direction:column;background:var(--panel,#17181c);border:1px solid var(--line-strong,#444);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.35);overflow:hidden}'
     + '#pkFloat.pkf-left .pkf-panel{right:auto;left:0}#pkFloat.pkf-top .pkf-panel{bottom:auto;top:58px}'
-    + '#pkFloat .pkf-hd{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line,#333)}#pkFloat .pkf-hd select{flex:1;min-width:0}'
-    + '#pkFloat .pkf-log{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:7px}'
+    + '#pkQuickChat .pkf-hd{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line,#333)}#pkQuickChat .pkf-hd select{flex:1;min-width:0}'
+    + '#pkQuickChat .pkf-log{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:7px}'
     + '#pkFloat [data-pk-relay]:not(:empty){padding:var(--sp-2);font-size:12px;overflow-wrap:anywhere}'
     + '#pkFloat .pkf-b{max-width:85%;padding:7px 11px;border-radius:14px;font-size:13px;white-space:pre-wrap;word-break:break-word}'
-    + '#pkFloat .pkf-b small{display:block;font-size:10.5px;opacity:.65}#pkFloat .pkf-me{align-self:flex-end;background:color-mix(in srgb,var(--accent,#0969da) 18%,var(--panel,#222));border-bottom-right-radius:4px}'
-    + '#pkFloat .pkf-pk{align-self:flex-start;background:var(--panel2,#262730);border-bottom-left-radius:4px}#pkFloat .pkf-sys{align-self:center;font-size:11px;color:var(--muted,#999);text-align:center}'
-    + '#pkFloat .pkf-ask{border:1px solid #d29922;border-radius:10px;padding:7px 9px;font-size:12.5px}'
-    + '#pkFloat .pkf-in{display:flex;gap:6px;align-items:flex-end;padding:8px;border-top:1px solid var(--line,#333)}#pkFloat .pkf-in textarea{flex:1;resize:none;min-height:36px;max-height:140px;border-radius:12px}';
+    + '#pkFloat .pkf-b small{display:block;font-size:10.5px;opacity:.65}#pkQuickChat .pkf-me{align-self:flex-end;background:color-mix(in srgb,var(--accent,#0969da) 18%,var(--panel,#222));border-bottom-right-radius:4px}'
+    + '#pkQuickChat .pkf-pk{align-self:flex-start;background:var(--panel2,#262730);border-bottom-left-radius:4px}#pkQuickChat .pkf-sys{align-self:center;font-size:11px;color:var(--muted,#999);text-align:center}'
+    + '#pkQuickChat .pkf-ask{border:1px solid #d29922;border-radius:10px;padding:7px 9px;font-size:12.5px}'
+    + '#pkQuickChat .pkf-in{display:flex;gap:6px;align-items:flex-end;padding:8px;border-top:1px solid var(--line,#333)}#pkQuickChat .pkf-in textarea{flex:1;resize:none;min-height:36px;max-height:140px;border-radius:12px}';
   css.textContent += `
+    #dotsFloat #pkQuickChat { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden }
+    #dotsFloat #pkQuickChat .pkf-hd :is(b,[data-close],[data-big]) { display:none }
     #pkNew { width:100%;margin-bottom:6px }
     #pkFloat.pkf-docked { position:relative; inset:auto; z-index:auto; flex:none }
     #pkFloat.pkf-docked .pkf-fab { width:32px; height:32px; padding:0; font-size:17px; box-shadow:none; background:transparent; border-radius:var(--radius-md) }
     #pkFloat .pkf-panel { position:fixed; inset:auto; z-index:61; max-width:calc(100vw - 16px) }
     #pkFloat .pkf-panel[hidden], #pkFloat .pkf-n[hidden], #pkListMenu { display:none }
-    #pkFloat .pkf-in textarea { min-width:0 }
+    #pkQuickChat .pkf-in textarea { min-width:0 }
     #pickleChat .pk-main, #pickleChat .chat-scroll { min-height:0 }
     @media(max-width:760px) {
       #pkFloat.pkf-docked .pkf-fab { width:40px; height:40px; font-size:20px }
-      #pkFloat .pkf-panel button { min-width:38px; min-height:38px }
+      #pkQuickChat button { min-width:38px; min-height:38px }
     }
     #view:has(#pickleChat) { container:pickle-view / inline-size }
     @container pickle-view (max-width:740px) {
@@ -782,7 +788,22 @@ HubPlugins.register({
     box.style.right = box.style.bottom = floating ? 'auto' : '';
     positionPanel();
   };
+  window.pickleChat.mountQuick = (host, id) => {
+    if (panel.parentElement !== host) {
+      open = false;
+      panel.removeAttribute('style');
+      host.appendChild(panel);
+    }
+    panel.hidden = false;
+    if (id) sel = id;
+    if (!data || (id && !data.items.some(x => x.id === id))) {
+      if (!data) panel.textContent = '피클 대화를 불러오는 중…';
+      void refresh(true);
+    } else if (!panel.querySelector('[data-send]')?.disabled) render(true);
+    return panel;
+  };
   const showPanel = (show) => {
+    if (show && window.openRelayFloat && document.body.classList.contains('unified-assistant')) return window.openRelayFloat('pickle', sel);
     open = show;
     panel.hidden = !show;
     fab.setAttribute('aria-expanded', String(show));
@@ -818,7 +839,7 @@ HubPlugins.register({
     place();
   });
   fab.onclick = e => { if (!moved || e.detail === 0) showPanel(!open); };
-  panel.onkeydown = e => { if (e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); showPanel(false); } };
+  panel.onkeydown = e => { if (open && e.key === 'Escape' && !e.isComposing) { e.stopPropagation(); showPanel(false); } };
   addEventListener('resize', place);
   window.visualViewport?.addEventListener('resize', positionPanel);
   window.visualViewport?.addEventListener('scroll', positionPanel);
@@ -837,7 +858,7 @@ HubPlugins.register({
     const last = [...(x.messages || [])].reverse().find((m) => m.from === 'pickle');
     const text = `🥒 피클 · ${x.title}: ${(last?.text || (x.origin === 'pickle' ? x.text : '') || PK_STATUS[x.status] || '').slice(0, 140)}`;
     const here = document.hasFocus() && (state.sel?.kind === 'pickle' ||
-      (open && sel === x.id && panel.getClientRects().length > 0));
+      (sel === x.id && panel.getClientRects().length > 0));
     if (!here) toast(text, 6500, 'default', { label: '열기', onClick: () => { sel = x.id; showPanel(true); } });
     if (here) return;
     unreadTitle++; document.title = `(${unreadTitle}) 🥒 ${baseTitle}`;
@@ -854,7 +875,7 @@ HubPlugins.register({
     const n = data.items.filter(unreadOf).length + asks().length;
     badge.hidden = !n; badge.textContent = n > 99 ? '99+' : String(n);
     box.style.display = state.sel?.kind === 'pickle' || localStorage.getItem('pickle.float') === 'off' ? 'none' : '';
-    if (!open) return;
+    if (!open && (panel.parentElement === box || !panel.getClientRects().length)) return;
     if (!scroll && (panel.querySelector('[data-send]')?.disabled ||
         panel.contains(document.activeElement) && document.activeElement.tagName==='SELECT' ||
         !getSelection()?.isCollapsed && panel.contains(getSelection()?.anchorNode))) return;
@@ -919,7 +940,10 @@ HubPlugins.register({
     if (typeof api !== 'function') return;
     const r = await pkReadInbox();
     if (r.error) {
-      if (!data) box.style.display = 'none';
+      if (!data) {
+        box.style.display = 'none';
+        if (panel.parentElement !== box) panel.textContent = r.error;
+      }
       return;
     }
     data = r;

@@ -1,0 +1,68 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async(p,mobile)=>{
+  const el=s=>p.locator(s);
+  const key=k=>p.keyboard.press(k);
+  const press=async b=>mobile?b.tap():b.press('Enter');
+  const action=name=>el('[data-id=s2][data-schedule-action='+name+']');
+  const name=el('.sch-editor [name=name]');
+  const save=el('[data-schedule-save]');
+  const search=el('[data-sch-search]');
+  await press(el('[data-schedule-create]:enabled'));
+  await name.fill('Discard');
+  await key('Escape');
+  await name.waitFor({state:'hidden'});
+  assert.equal(await el('.schedule-card').count(),3);
+  for(const [filter,count] of [['active',0],['paused',3],['held',0],['all',3]]){
+    const button=el('[data-sch-filt='+filter+']');
+    await press(button);
+    assert.equal(await button.getAttribute('aria-pressed'),'true');
+    assert.equal(await el('.schedule-card').count(),count);
+  }
+  for(const [q,count] of [['WorkspacePermissions',1],['주간',1],['missing',0],['',3]]){
+    await search.fill(q);
+    assert.equal(await el('.schedule-card').count(),count);
+    assert.ok(await search.evaluate(s=>s===document.activeElement));
+  }
+  await press(action('edit'));
+  const original=await name.inputValue();
+  await name.fill('');
+  await press(save);
+  assert.equal(await name.getAttribute('aria-invalid'),'true');
+  await el('[data-form-error]').waitFor();
+  await name.fill('Discard');
+  await el('.sch-editor [name=kind]').selectOption('cron');
+  const day=el('[data-sch-dow="2"]');
+  const before=await day.getAttribute('aria-pressed');
+  await press(day);
+  assert.notEqual(await day.getAttribute('aria-pressed'),before);
+  await key('Escape');
+  await press(action('edit'));
+  assert.equal(await name.inputValue(),original);
+  await name.fill('Review '+p.viewportSize().width);
+  await press(save);
+  await el('.schedule-card h3').filter({hasText:'Review '+p.viewportSize().width}).waitFor();
+  const hold=action('hold').and(el(':enabled'));
+  const toggle=()=>mobile?hold.tap():hold.click();
+  await toggle();
+  await el('[data-schedule-held]').waitFor();
+  await hold.waitFor();
+  assert.ok(await action('run').isDisabled());
+  if(process.env.ACH_LANG==='en')await require('./astra-boards-locale.cjs')(p,press);
+  await toggle();
+  await el('[data-schedule-held]').waitFor({state:'hidden'});
+  await hold.waitFor();
+  await press(action('history'));
+  await el('[data-run-empty]').waitFor();
+  await press(el('[data-sch-changes] summary'));
+  await el('[data-sch-changes] li').first().waitFor();
+  await key('Escape');
+  await el('.schedule-runs').waitFor({state:'detached'});
+  const manage=el('.schedule-card').filter({has:action('edit')}).locator('summary');
+  await press(manage);
+  if(mobile)await action('delete').tap();
+  else await action('delete').click();
+  await el('dialog.hub-confirm').waitFor();
+  await key('Escape');
+  assert.equal(await el('.schedule-card').count(),3);
+};

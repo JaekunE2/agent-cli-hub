@@ -6,11 +6,13 @@ mod store;
 mod wire;
 mod dispatch;
 mod api;
+mod replies;
+pub(crate) use replies::revoke_replies;
 mod observe;
 mod chat;
 pub(crate) use chat::chat;
 #[cfg(test)] mod tests;
-pub(crate) use api::{get,post,remote};
+pub(crate) use api::{get,post,remote,gate};
 pub(crate) type Reply=(Code,Json<V>);
 fn error(code:Code,name:&str)->Reply{(code,Json(json!({"error":name})))}
 fn text(v:&V)->&str{v.as_str().unwrap_or_default()}
@@ -31,6 +33,7 @@ impl Service{
         Some(Self{data:Mutex::new(data),signer,tests:Mutex::default(),pending:Mutex::default(),
             wake:tokio::sync::Notify::new(),requests:tokio::sync::Semaphore::new(4)})
     }
+    #[cfg(test)]
     fn devices(&self)->Vec<V>{
         self.data.lock().map(|s|s.devices.clone()).unwrap_or_default()
     }

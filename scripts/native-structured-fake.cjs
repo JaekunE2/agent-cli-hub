@@ -1,9 +1,14 @@
 'use strict';
 module.exports=state=>require('node:http').createServer(async(req,res)=>{
+  if(req.url==='/api/show'&&state.efforts)return res.end(JSON.stringify({thinking:{values:state.efforts}}));
   if(req.url!=='/v1/chat/completions'){res.writeHead(404);return res.end()}
   let raw='';req.setEncoding('utf8');for await(const s of req)raw+=s;
   const b=JSON.parse(raw);state.calls.push(b);
   const last=b.messages.at(-1),s=last.content;
+  if(b.stream===false&&s.includes('SKILL.md')&&s.includes('Return JSON only')){
+    const content=JSON.stringify({tasks:[{answer:'fixture skill response'}]});
+    return res.end(JSON.stringify({choices:[{message:{content}}]}));
+  }
   const line=delta=>'data: '+JSON.stringify({choices:[{delta}]})+'\r\n\r\n';
   if(!Array.isArray(s)&&require('./native-structured-wire-fake.cjs')(b,res,state,line))return;
   res.writeHead(200,{'content-type':'text/event-stream'});
@@ -35,6 +40,7 @@ module.exports=state=>require('node:http').createServer(async(req,res)=>{
     res.write(partial.subarray(0,split));
     return setImmediate(()=>res.write(partial.subarray(split)));
   }
+  if(b.model==='demo'&&s.includes('Question: mixed-review-fixture\n'))return finish('');
   if(s==='truncated')return res.end(line({content:'partial'}));
   if(s.startsWith('tool:')){
     const [,name,source]=s.split('|');

@@ -12,7 +12,12 @@ require('./sidechat-fixture.cjs')(async({p,feed,jobs,change,cancels,polls})=>{
     return jobs[n];
   };
   await feed.evaluate(el=>el._jumpToIndex(12));
-  await feed.locator('.msg.target').waitFor();
+  const landed=feed.locator('.msg-jump-flash[data-gi="12"]');
+  await landed.waitFor();
+  assert.ok(await landed.evaluate(node=>{
+    const box=node.closest('.chat-scroll').getBoundingClientRect(),r=node.getBoundingClientRect();
+    return Math.abs(box.top-r.top)<2&&r.bottom<=box.bottom+1;
+  }));
   const job=await start(0);
   assert.equal(job.payload.afterIndex,499);
   assert.equal(await feed.locator('.btn-latest').count(),0);

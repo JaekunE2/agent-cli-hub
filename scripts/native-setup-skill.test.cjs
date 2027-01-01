@@ -1,0 +1,64 @@
+'use strict';
+const fs=require('node:fs'),a=require('node:assert/strict');
+const fixture=require('./native-setup-skill-fixture.cjs');
+require('node:test')('setup updates native paths without replacing local skill edits',{skip:process.platform!=='win32'},t=>{
+  const {root,user,read,write,copy,ccd,probe,setup,uninstall}=fixture(t);
+  const skill=base=>user(base+'/skills/agent-cli-hub/SKILL.md');
+  const claude=skill('.claude'),codex=skill('.codex'),notes=user('.codex/AGENTS.md'),guide=user('.claude/CLAUDE.md');
+  const aux=p=>user('.claude/skills/chbook/'+p);
+  const source='skills/chbook/';
+  copy(source+'SKILL.md','standard');
+  copy(source+'nested/edit.md','installed');
+  copy(source+'clean.md','{{HUB}}');
+  write(aux('SKILL.md'),'existing custom');
+  write(aux('nested/local.md'),'local only');
+  const prefix='\uFEFFmy notes  \r\n\n';
+  write(notes,prefix);
+  write(claude,'---\r\nname: agent-cli-hub\r\n---\r\n"X:\\node.exe" "X:\\hub\\ccd.js" <command>\r\n  - **Solution**: Run ode hub/ccd.js up\\ via Node.\r\nlocal edits');
+  setup();
+  const files=[claude,codex,notes,guide];
+  const before=files.map(read);
+  for(const body of before){
+    a.ok(body.includes('& "'+ccd+'"'));
+    a.doesNotMatch(body,/ccd\.js|\{\{CCD\}\}/);
+  }
+  a.match(read(claude),/local edits$/);
+  a.ok(read(notes).startsWith(prefix));
+  probe(read(guide));
+  a.match(read(guide),/cmd\.exe omit/);
+  a.equal(read(aux('nested/edit.md')),'installed');
+  a.ok(fs.existsSync(aux('clean.md')));
+  write(aux('nested/edit.md'),'edited');
+  setup();
+  a.deepEqual(files.map(read),before);
+  fs.appendFileSync(notes,'my ending');
+  a.doesNotMatch(uninstall(false),/deleted fixture run/);
+  a.equal(read(notes),prefix+'my ending');
+  a.equal(read(guide),'');
+  a.equal(read(claude),before[0]);
+  a.ok(!fs.existsSync(codex));
+  a.ok(!fs.existsSync(aux('clean.md')));
+  a.equal(read(aux('SKILL.md')),'existing custom');
+  a.equal(read(aux('nested/edit.md')),'edited');
+  a.equal(read(aux('nested/local.md')),'local only');
+  a.match(uninstall(true),/deleted fixture run/);
+  const damaged=before[3].split('<!-- agent-cli-hub:end')[0]+'keep this note';
+  const edited=before[3].replace('## GPU','my local instructions\n## GPU');
+  write(notes,damaged);
+  write(guide,edited);
+  setup();
+  setup();
+  uninstall();
+  a.equal(read(notes),damaged);
+  a.equal(read(guide),edited);
+  const prior=before[3].replace(/^PowerShell uses .*\r?\n/m,'')
+    .replaceAll('& "'+ccd+'"','"'+ccd+'"')
+    .replace('" ls','" ls | read <target> | send <target> "text" | wait <target> | new claude|codex --cwd DIR | search "terms" | log <id>');
+  write(guide,prior.replaceAll(root,'X:\\이전 설치'));
+  write(codex,before[1].replaceAll(root,'X:\\이전 설치'));
+  write(notes,prior+prior);
+  setup();
+  a.equal(read(guide),before[3]);
+  a.equal(read(codex),before[1]);
+  a.equal(read(notes),prior+prior);
+});

@@ -52,6 +52,7 @@ fn apply(h:&Hub,mut b:V)->Answer{
         t["reviewNote"]=json!("");
     }
     append(t,match state{"accepted"=>"writing","queued"=>"reply-queued",_=>"awaiting-input"},false);
+    record::api_attempt(&mut data,i,j).map_err(deny)?;
     record::save(h,file,data,i).map_err(|_|unknown())?;
     Ok(state)
 }

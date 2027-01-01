@@ -14,13 +14,18 @@ window.ChatProgress = (() => {
     (target.termId && event.termId===String(target.termId));
   const read=(target,signal)=>api(url+'?'+new URLSearchParams(target),{requireOk:true,signal});
 
-  // Store revisions advance across requests. A native goal adds its own clock,
-  // so mounting or removing that overlay still follows read order.
+  // Terminal hints can advance updatedAt without changing the saved progress.
   function compareRevision(data,next) {
     if (!data.enabled || !next.enabled || !data.key || data.key!==next.key) return 0;
+    const stored=next.storeUpdatedAt-data.storeUpdatedAt;
+    if (stored) return stored;
+    const current=s=>s.recent?.find(r=>r.requestId===s.currentId);
     if (data.currentId!==next.currentId) {
-      const goal=s=>s.recent?.find(r=>r.requestId===s.currentId)?.channel==='goal';
-      if (goal(data)!==goal(next)) return next.storeUpdatedAt-data.storeUpdatedAt || 0;
+      if ((current(data)?.channel==='goal')!==(current(next)?.channel==='goal')) return 0;
+    } else if (stored===0) {
+      // Clearing a live hint restores the earlier timestamp. Follow read order.
+      const held=s=>['waiting','approval','reconnecting'].includes(current(s)?.status);
+      if (held(data) || held(next)) return 0;
     }
     return next.updatedAt-data.updatedAt || 0;
   }

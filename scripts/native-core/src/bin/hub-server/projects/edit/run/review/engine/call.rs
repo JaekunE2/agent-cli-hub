@@ -7,7 +7,10 @@ pub(in crate::projects::edit::run::review) async fn ask(h:Hub,t:&V,body:String)-
 pub(in crate::projects::edit::run::review) async fn with_schema(h:Hub,t:&V,body:String,schema:V)->Output{
     let stop=AtomicBool::new(false);
     if t["agent"]=="local"{
-        crate::projects::plan::local_api::plan(t,body,schema,&stop).await.map_err(|_|conflict("등록한 모델의 검토 응답을 확인하세요."))
+        crate::projects::plan::local_api::plan(t,body,schema,&stop).await.map_err(|err|{
+            if matches!(text(&(err.1).0["code"]),"MODEL_UNAVAILABLE"|"MODEL_RATE_LIMIT"){err}
+            else{conflict("등록한 모델의 검토 응답을 확인하세요.")}
+        })
     }else{
         static LIMIT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(2);
         let permit=LIMIT.acquire().await.map_err(|_|deny(IO))?;

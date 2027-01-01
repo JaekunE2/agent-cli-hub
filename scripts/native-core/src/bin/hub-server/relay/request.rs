@@ -75,6 +75,7 @@ async fn route(h:Hub,m:&Value)->Result<(StatusCode,Json<Value>),u16>{
             let Query(q)=Query::try_from_uri(&uri).map_err(|_|400u16)?;
             Ok(crate::lifecycle::child_summary(h,q,true).await)
         }
+        ("POST","/api/mini-note") if m["role"]=="full"=>Ok(crate::mini::sync(Json(body(m)?)).await),
         ("GET","/api/slash-commands") if m["role"]=="full"=>{
             let Query(q)=Query::try_from_uri(&uri).map_err(|_|400u16)?;
             let (status,Json(mut data))=crate::snippets::slash(h.clone(),q).await;
@@ -102,7 +103,7 @@ async fn route(h:Hub,m:&Value)->Result<(StatusCode,Json<Value>),u16>{
         }
         ("POST","/api/git/checkpoint"|"/api/git/checkpoint/restore"|"/api/git/revert-file"|"/api/git/worktree/remove"|"/api/git/worktree/prune-safe"|"/api/git/session"|"/api/git/range"|"/api/git/stage"|"/api/git/unstage"|"/api/git/commit-message"|"/api/git/commit"|"/api/git/push") if m["role"]=="full"=>
             Ok(crate::git_review::serve(h,uri.path(),body(m)?,true,true).await),
-        ("GET"|"POST","/api/plugins/mobile-web/push")=>Ok(crate::push::remote(m).await),
+        ("GET"|"POST","/api/plugins/mobile-web/push")=>Ok(crate::push::remote(&h,m).await),
         ("POST","/api/upload") if m["role"]=="full"=>crate::upload::remote(&uri,m).await,
         ("GET","/api/git/ci"|"/api/projects/ci") if m["role"]=="full"=>{
             let Query(q)=Query::<std::collections::HashMap<String,String>>::try_from_uri(&uri).map_err(|_|400u16)?;
@@ -190,7 +191,7 @@ async fn route(h:Hub,m:&Value)->Result<(StatusCode,Json<Value>),u16>{
         }
         ("GET","/api/recent"|"/api/transcript")=>{
             let Query(q)=Query::try_from_uri(&uri).map_err(|_|400u16)?;
-            Ok(crate::history::serve_for(q,uri.path()=="/api/transcript",true,Some(h.auth.clone())).await)
+            Ok(crate::history::serve_for(q,uri.path()=="/api/transcript",true,Some(&h)).await)
         }
         ("GET","/api/smart/health")=>{
             Ok(crate::smart_health::get(State(h),Query::try_from_uri(&uri).map_err(|_|400u16)?).await)

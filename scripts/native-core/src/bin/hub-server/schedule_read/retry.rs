@@ -19,7 +19,7 @@ pub fn candidates<'a>(items:&[V],runs:&'a[V])->HashMap<&'a str,&'a V>{
         let Some(&r)=latest.get(id)else{continue};
         let t=&s["target"];
         // Only native, pre-delivery failures are safe to resubmit.
-        if s["state"]=="archived"||r["status"]!="failed"||r["nativeDelivery"]!=true||
+        if s["state"]=="archived"||s["held"]==true||r["status"]!="failed"||r["nativeDelivery"]!=true||
             !matches!(r["reason"].as_str(),Some("TARGET_MISSING"|"TARGET_UNAVAILABLE"))||
             !r["deliveredAt"].is_null()||!r["verificationStatus"].is_null()||r["scheduleRevision"]!=s["revision"]||
             r["targetSnapshot"]!=*t||!t["termPid"].is_u64()||!t["termStartedAt"].is_u64()||

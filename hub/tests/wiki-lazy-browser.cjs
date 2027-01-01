@@ -2,9 +2,10 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 (async()=>{
-  const f=await require('./wiki-fixture')();
   const b=await chromium.launch({args:['--disable-gpu']});
+  let f;
   try {
+    f=await require('./wiki-fixture')();
     const p=await b.newPage({viewport:{width:360,height:780},hasTouch:true});
     p.setDefaultTimeout(6000);
     await p.goto(f.url+'/?open=t:1&tab=chat');
@@ -38,5 +39,5 @@ const assert=require('node:assert/strict');
     await p.locator('article').filter({hasText:'needle'}).first().waitFor();
     assert.deepEqual(reads,['index','search','page','page']);
     console.log('PASS mobile index, search, links, cached return');
-  }finally{await b.close();await f.close()}
+  }finally{try{await b.close()}finally{await f?.close()}}
 })();

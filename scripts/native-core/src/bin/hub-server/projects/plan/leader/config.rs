@@ -22,12 +22,15 @@ pub(super) fn effective(p:&V,link:&V)->V{
         if k=="account"&&val==format!("__cli__:{agent}"){val=""}
         value[k]=json!(val)
     }
+    if next.is_object()||p["autoModel"]!=true{
+        settings::tier::inherit(&mut value,&[next,p]);
+    }
     value
 }
 pub(super) fn summary(p:&V,link:&V,relay:bool)->V{
     let cfg=&link["leaderSettings"];
     let effective=effective(p,link);
-    let fields=if relay{"agent model effort"}else{"agent model effort account serverId"};
+    let fields=if relay{"agent model effort serviceTier"}else{"agent model effort serviceTier account serverId"};
     let cursor=summary::cursor();
     json!({"planApproval":true,"planEditing":true,"planSelection":true,"cursorPlan":cursor,
         "effectiveAgent":effective["agent"],"settings":cfg.is_object().then(||view::pick(cfg,fields)),

@@ -1,6 +1,8 @@
 use super::*;
 use std::{fs,io::{Read,Write},path::{Path,PathBuf},time::SystemTime};
 
+#[cfg(all(test,windows))]
+mod tests;
 type Stamp=(SystemTime,SystemTime,u64);
 const MAX:u64=32*1024*1024;
 fn stamp(path:&Path)->Result<Option<Stamp>>{
@@ -40,15 +42,29 @@ impl File{
         fs::remove_file(self.path).map_err(|_|IO)
     }
     pub fn save(&self,v:&V)->Result<()>{
+        self.save_with_retry(v,std::thread::sleep)
+    }
+    fn save_with_retry(&self,v:&V,mut wait:impl FnMut(std::time::Duration))->Result<()>{
         let data=serde_json::to_vec(v).map_err(|_|IO)?;
         if data.len() as u64>MAX{return Err((Code::PAYLOAD_TOO_LARGE,"저장할 데이터가 너무 큽니다."))}
         let dir=folder(&self.path);
         fs::create_dir_all(dir).map_err(|_|IO)?;
         let mut tmp=tempfile::NamedTempFile::new_in(dir).map_err(|_|IO)?;
         tmp.write_all(&data).and_then(|_|tmp.as_file().sync_all()).map_err(|_|IO)?;
-        if Self::open(self.path.clone())?.before!=self.before{return Err(CONFLICT)}
-        if self.before.is_some(){tmp.persist(&self.path).map_err(|_|IO)?;}
-        else{tmp.persist_noclobber(&self.path).map_err(|_|CONFLICT)?;}
-        Ok(())
+        // A Windows reader can briefly block replacement. Never replay the operation.
+        let mut delays=[4,12,24].into_iter();
+        loop{
+            if Self::open(self.path.clone())?.before!=self.before{return Err(CONFLICT)}
+            if self.before.is_none(){return tmp.persist_noclobber(&self.path).map(|_|()).map_err(|_|CONFLICT)}
+            match tmp.persist(&self.path){
+                Ok(_)=>return Ok(()),
+                Err(e) if cfg!(windows)&&matches!(e.error.raw_os_error(),Some(5|32|33))=>{
+                    let ms=delays.next().ok_or(IO)?;
+                    tmp=e.file;
+                    wait(std::time::Duration::from_millis(ms));
+                }
+                Err(_)=>return Err(IO),
+            }
+        }
     }
 }

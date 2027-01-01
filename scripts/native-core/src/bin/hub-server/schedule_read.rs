@@ -66,7 +66,8 @@ pub async fn sequence()->Option<u64>{
     }).await.ok()?
 }
 pub(crate) async fn read(id:Option<String>,q:Option<Params>,local:bool)->Reply{
-    if let Ok(permit)=LIMIT.try_acquire(){
+    // List and history refresh together after a change, often in more than one tab.
+    if let Ok(Ok(permit))=tokio::time::timeout(std::time::Duration::from_secs(2),LIMIT.acquire()).await{
         if let Ok(Some(reply))=tokio::task::spawn_blocking(move||{
             let _permit=permit;
             response::get(&load()?,id.as_deref(),q,local)

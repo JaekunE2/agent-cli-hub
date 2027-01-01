@@ -9,6 +9,7 @@ window.HUB_SHORTCUTS = (() => {
     { id: 'toggleSide', label: '사이드바 접기/펼치기', desc: '왼쪽 세션 목록 토글', chord: 'Ctrl+B', category: '화면' },
     { id: 'toggleFace', label: '터미널 ⇄ 채팅 전환', desc: 'TUI와 GUI 보기 전환', chord: 'Alt+J', category: '화면' },
     { id: 'attention', label: '확인 필요 세션 이동', desc: '승인 대기·완료 세션 순회', chord: 'Alt+A', category: '세션' },
+    { id: 'prevAttention', label: '이전 확인 필요 세션', desc: '승인 대기·완료 세션 역순 이동', chord: 'Alt+Shift+A', category: '세션' },
     { id: 'refsPanel', label: '산출물 패널 토글', desc: '오른쪽 참조·산출물 패널', chord: 'Alt+O', category: '화면' },
     { id: 'codeSearch', label: '코드 전체 검색', desc: '워크스페이스 검색 및 편집기', chord: 'Ctrl+Shift+F', category: '도구' },
     { id: 'eventInbox', label: '통합 이벤트 인박스', desc: '알림·이벤트 모음 (DevTools 충돌 방지)', chord: 'Alt+Shift+I', category: '도구' },
@@ -86,7 +87,8 @@ window.HUB_SHORTCUTS = (() => {
     const alt = !!e.altKey;
     const shift = !!e.shiftKey;
     if (e.key === '?' && !ctrl && !alt) return '?';
-    const key = normalizeKey(e.key, e.code);
+    const key = /^Digit\d$/.test(e.code) ? e.code.slice(5) :
+      /^Key[A-Z]$/.test(e.code) && (ctrl || alt) ? e.code.slice(3) : normalizeKey(e.key, e.code);
     if (!key) return '';
     const mods = [];
     if (ctrl) mods.push('Ctrl');
@@ -127,25 +129,48 @@ window.HUB_SHORTCUTS = (() => {
     } catch {}
   }
 
-  function syncLocal() {
-    const raw = readLocal();
+  function cleanMap(map) {
     const clean = {};
-    for (const [id, ch] of Object.entries(raw)) {
-      if (typeof ch === 'string') clean[id] = ch === '' ? '' : normalizeChord(ch);
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return clean;
+    for (const [id,ch] of Object.entries(map)) {
+      if (typeof ch !== 'string' || !defaultMap.has(id) && !customMeta.has(id)) continue;
+      const key = normalizeChord(ch);
+      if (!ch || key && !reserved(key)) clean[id] = key;
     }
-    overrides = clean;
+    return clean;
+  }
+
+  function syncLocal() {
+    overrides = cleanMap(readLocal());
     return { ...overrides };
   }
 
-  function applyRemote(map) {
-    if (!map || typeof map !== 'object' || Array.isArray(map)) return;
-    const clean = {};
-    for (const [id, ch] of Object.entries(map)) {
-      if (typeof ch === 'string') clean[id] = ch === '' ? '' : normalizeChord(ch);
+  function refreshHints() {
+    const button = document.getElementById('btnShortcuts');
+    if (button) button.title = '단축키 설정' + hint('shortcutsModal');
+    const side = document.getElementById('side');
+    if (side && typeof renderSide === 'function' && typeof booted !== 'undefined' && booted) {
+      side._lastSig = null;
+      renderSide(false);
     }
-    overrides = clean;
+  }
+
+  function applyRemote(map) {
+    const next = cleanMap(map);
+    if (JSON.stringify(next) === JSON.stringify(overrides)) return;
+    overrides = next;
     writeLocal(overrides);
+    refreshHints();
     if (activeDrawer?.isConnected) paintDrawer(activeDrawer);
+  }
+
+  function hint(id) {
+    const key = getChord(id);
+    return key ? ' (' + formatChord(key) + ')' : '';
+  }
+
+  function reserved(key) {
+    return /^(?:(?:Ctrl|Alt)\+[1-9]|Ctrl\+Shift\+Backquote|Ctrl\+(?:Shift\+)?[CVX]|Tab|Shift\+Tab|Enter|Space|Escape|Backspace|Delete|Arrow\w+|Process|Unidentified|Dead)$/.test(key);
   }
 
   function getChord(id) {
@@ -155,7 +180,18 @@ window.HUB_SHORTCUTS = (() => {
 
   function setChord(id, chord, { persist = true } = {}) {
     const norm = chord === '' ? '' : normalizeChord(chord);
-    if (!norm && chord !== '') return '';
+    if ((!norm && chord !== '') || (!defaultMap.has(id) && !customMeta.has(id))) return '';
+    const other = norm && list().find(row => row.id !== id && row.chord === norm);
+    if (other || reserved(norm)) {
+      if (activeDrawer?.isConnected) {
+        paintDrawer(activeDrawer);
+        const banner = activeDrawer.querySelector('[data-sc-conflicts]');
+        banner.hidden = false;
+        banner.textContent = other ? formatChord(norm) + '은(는) ' + other.label + '에 이미 지정되어 있습니다.' :
+          '이 키는 기본 조작에 사용됩니다. 다른 키를 선택하세요.';
+      }
+      return '';
+    }
     const defChord = customMeta.get(id)?.chord ?? defaultMap.get(id)?.chord ?? '';
     if (norm === defChord) {
       delete overrides[id];
@@ -166,6 +202,7 @@ window.HUB_SHORTCUTS = (() => {
       writeLocal(overrides);
       pushRemote(overrides);
     }
+    refreshHints();
     if (activeDrawer?.isConnected) paintDrawer(activeDrawer);
     return norm;
   }
@@ -176,6 +213,7 @@ window.HUB_SHORTCUTS = (() => {
       writeLocal(overrides);
       pushRemote(overrides);
     }
+    refreshHints();
     if (activeDrawer?.isConnected) paintDrawer(activeDrawer);
   }
 
@@ -242,112 +280,68 @@ window.HUB_SHORTCUTS = (() => {
     return false;
   }
 
-  function isVisible(el) {
-    if (!el || el.hidden) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden') return false;
-    return true;
-  }
-
-  function zScore(el) {
-    const z = Number.parseInt(window.getComputedStyle(el).zIndex, 10);
-    return Number.isFinite(z) ? z : 0;
-  }
-
-  function hasOpenOverlay() {
-    return !!document.querySelector('dialog[open], .drw-backdrop, .cmdk-backdrop, .modal-bg, .more-menu, .srv-pop, .art-ctx-menu');
-  }
-
-  function closeTopOverlay() {
-    const selector = [
-      '.more-menu',
-      '.srv-pop',
-      '.art-ctx-menu',
-      '.cmdk-backdrop',
-      '.modal-bg',
-      'dialog[open]',
-      '.drw-backdrop',
-      '#topAppFloat .taf-panel:not([hidden])',
-      '#dotsFloat .df-panel:not([hidden])',
-    ].join(',');
-    const candidates = [...document.querySelectorAll(selector)].filter(isVisible);
-    if (!candidates.length) return false;
-
-    candidates.sort((a, b) => {
-      const diff = zScore(a) - zScore(b);
-      if (diff !== 0) return diff;
-      const pos = a.compareDocumentPosition(b);
-      return (pos & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
-    });
-    const top = candidates.at(-1);
-
-    if (top.matches('.more-menu')) {
-      if (typeof window.closeMoreMenu === 'function') window.closeMoreMenu();
-      else top.remove();
-      return true;
+  function match(e) {
+    if (!e || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key === 'Escape') return;
+    const chord = chordFromEvent(e);
+    if (!chord || reserved(chord)) return;
+    const item = list().find(row => row.chord === chord && handlers.has(row.id));
+    if (!item) return;
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) {
+      if (!(e.ctrlKey || e.metaKey || e.altKey) || item.id === 'toggleSide') return;
     }
-    if (top.matches('.srv-pop, .art-ctx-menu')) {
-      top.remove();
-      return true;
-    }
-    if (top.matches('#topAppFloat .taf-panel, #dotsFloat .df-panel')) {
-      const closeBtn = top.querySelector('[data-close], .close, button[aria-label*="닫기"]');
-      if (closeBtn) closeBtn.click();
-      else top.hidden = true;
-      return true;
-    }
-    if (top.matches('dialog[open]')) {
-      if (typeof top.close === 'function') top.close();
-      else top.removeAttribute('open');
-      return true;
-    }
-    const closeBtn = top.querySelector('[data-close], .drw-close, .modal-close, .cmdk-close');
-    if (closeBtn) {
-      closeBtn.click();
-      return true;
-    }
-    if (top.matches('.cmdk-backdrop, .modal-bg, .drw-backdrop')) {
-      top.remove();
-      return true;
-    }
-    return false;
+    if (document.querySelector('dialog[open], .drw-backdrop, .cmdk-backdrop, .dlg, .modal-bg, .more-menu:not([hidden]), .srv-pop:not([hidden]), .art-ctx-menu')) return;
+    return item;
   }
 
   function dispatch(e) {
-    if (!e || e.defaultPrevented || e.isComposing || e.repeat) return false;
-    if (e.key === 'Escape') {
-      if (closeTopOverlay()) {
-        e.preventDefault();
-        return true;
-      }
-      return false;
-    }
-    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return false;
-    if (hasOpenOverlay()) return false;
+    const item = match(e);
+    if (!item) return false;
+    if (!e.repeat && handlers.get(item.id)(e) === false) return false;
+    e.preventDefault();
+    return true;
+  }
 
-    const chord = chordFromEvent(e);
-    if (!chord) return false;
-    for (const item of list()) {
-      if (item.chord !== chord) continue;
-      const fn = handlers.get(item.id);
-      if (typeof fn === 'function') {
-        e.preventDefault();
-        fn(e);
-        return true;
-      }
-      if (item.id === 'shortcutsModal') {
-        e.preventDefault();
-        openModal();
-        return true;
-      }
-    }
-    return false;
+  function stepSidebarSession(dir) {
+    const seen = new Set();
+    const rows = [...document.querySelectorAll('#side .srow[data-key]')].filter(row => {
+      const key = row.dataset.key;
+      if (!/^(term|recent|console):/.test(key) || !row.getClientRects().length || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!rows.length) return false;
+    const at = rows.findIndex(row => row.classList.contains('sel'));
+    const next = rows[at < 0 ? (dir > 0 ? 0 : rows.length-1) : (at+dir+rows.length)%rows.length];
+    next.scrollIntoView({block:'nearest'});
+    (next.querySelector('.srow-open') || next).click();
   }
 
   function bind() {
     if (bound) return;
     bound = true;
+    register('cmdPalette', () => openCommandPalette());
+    register('fileSearch', openHubFileSearch);
+    register('toggleSide', () => setSideCollapsed(hubSidebarVisible()));
+    register('toggleFace', toggleTuiGuiFace);
+    register('attention', () => cycleAttentionSession(1));
+    register('prevAttention', () => cycleAttentionSession(-1));
+    register('prevSession', () => stepSidebarSession(-1));
+    register('nextSession', () => stepSidebarSession(1));
+    register('refsPanel', () => {
+      if (!['term','recent','console'].includes(state.sel.kind)) return false;
+      if (!window.ACH_PREVIEW?.hasActive()) select(state.sel, state.sel.kind === 'recent' ? 'chat' : 'split');
+      if (!window.ACH_PREVIEW?.hasActive()) return false;
+      window.ACH_PREVIEW.togglePanel('refs');
+    });
+    for (const [id,key] of Object.entries({navHome:'home',navCalendar:'calendar',navSettings:'system',navApps:'apps'})) {
+      register(id, () => {
+        const btn = document.querySelector('#side .snav-item[data-key="'+key+'"]');
+        if (btn) btn.click();
+        else select({kind:key});
+      });
+    }
     syncLocal();
+    refreshHints();
     document.addEventListener('keydown', dispatch);
   }
 
@@ -355,6 +349,7 @@ window.HUB_SHORTCUTS = (() => {
     const body = drw.querySelector('[data-sc-list]');
     const banner = drw.querySelector('[data-sc-conflicts]');
     if (!body) return;
+    const focus = drw.contains(document.activeElement) && document.activeElement.closest('[data-sc-id]')?.dataset.scId;
     const items = list();
     const conflicts = detectConflicts();
     const conflictCount = Object.keys(conflicts).length;
@@ -381,6 +376,7 @@ window.HUB_SHORTCUTS = (() => {
         </div>
       </div>`;
     }).join('');
+    if (focus) drw.querySelector('[data-sc-record="' + CSS.escape(focus) + '"]')?.focus({preventScroll:true});
   }
 
   function openModal() {
@@ -423,6 +419,7 @@ window.HUB_SHORTCUTS = (() => {
 
     const onCapture = (e) => {
       if (!recordingId || !drw.isConnected) return;
+      if (e.isComposing || e.keyCode === 229 || e.repeat) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === 'Escape') {
@@ -474,9 +471,9 @@ window.HUB_SHORTCUTS = (() => {
       }
     });
 
-    document.addEventListener('keydown', onCapture, true);
+    window.addEventListener('keydown', onCapture, true);
     const cleanup = () => {
-      document.removeEventListener('keydown', onCapture, true);
+      window.removeEventListener('keydown', onCapture, true);
       if (activeDrawer === drw) activeDrawer = null;
     };
     drw.addEventListener('close', cleanup, { once: true });
@@ -500,7 +497,8 @@ window.HUB_SHORTCUTS = (() => {
     setChord,
     resetAll,
     detectConflicts,
-    closeTopOverlay,
+    match,
+    hint,
     openModal,
     list,
     applyRemote,

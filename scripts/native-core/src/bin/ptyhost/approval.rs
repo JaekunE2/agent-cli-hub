@@ -8,6 +8,7 @@ pub(crate) mod interrupt;
 pub(crate) mod agy;
 pub(crate) mod codex;
 mod refresh;
+mod quick;
 pub(crate) use refresh::refresh;
 #[derive(Default)]
 pub struct Prompt{
@@ -15,7 +16,7 @@ pub struct Prompt{
     pub(crate) input_seq:u64,
     monitor:timeline::Monitor,
     codex:codex::Signal,agy:agy::Signal,resized:u64,block:&'static str,
-    signal:&'static str,dirty:bool,revision:u64,kind:&'static str,session:V,quick:Option<String>,stamp:Vec<u8>,used:bool
+    signal:&'static str,dirty:bool,revision:u64,kind:&'static str,session:V,quick:Option<quick::Ticket>,stamp:Vec<u8>,used:bool
 }
 impl Prompt{
     pub fn resize(&mut self){self.resized=crate::state::now();self.dirty=true}
@@ -40,15 +41,15 @@ fn eligible(t:&Term)->bool{
 fn current(t:&Term)->bool{
     eligible(t)&&t.prompt.revision==t.revision&&t.prompt.session==t.meta["sessionId"]&&!t.prompt.dirty
 }
-fn key(t:&Term)->Option<&str>{
+fn ticket(t:&Term)->Option<&quick::Ticket>{
     if !t.meta["projectTask"].is_null()&&t.meta["projectTask"]!=false
         &&!t.meta["projectTask"]["runId"].is_string(){return None}
     if !current(t)||t.prompt.used||t.meta["startupHandling"]==true||
         !matches!(t.meta["startupBlock"].as_str(),None|Some(""|"confirmation"|"permission")){return None}
-    t.prompt.quick.as_deref()
+    t.prompt.quick.as_ref()
 }
 pub fn accepts(t:&Term,b:&V)->bool{
-    key(t).is_some_and(|id|b["expectedApprovalId"]==id)&&b["expectedSessionId"]==t.meta["sessionId"]&&
+    ticket(t).is_some_and(|v|v.accepts(&b["expectedApprovalId"]))&&b["expectedSessionId"]==t.meta["sessionId"]&&
         b["keys"].as_array().is_some_and(|a|a.len()==1&&matches!(a[0].as_str(),Some("enter"|"esc")))&&
         b.as_object().is_some_and(|o|o.keys().all(|k|matches!(k.as_str(),"id"|"expectedSessionId"|"expectedStartedAt"|
             "expectedApprovalId"|"keys"|"_suffix"|"_freshSuffix"|"_queueId")))
@@ -65,6 +66,6 @@ pub fn decorate(t:&Term,row:&mut V){
     if !t.prompt.block.is_empty(){row["startupBlock"]=json!(t.prompt.block)}
     row["needsInput"]=json!(true);
     row["appReady"]=json!(false);
-    if let Some(id)=key(t){row["quickApprovalId"]=json!(id)}
+    if let Some(v)=ticket(t){v.decorate(row)}
 }
 pub fn waiting(lines:&[String])->bool{!startup::assess(lines).0.is_empty()}

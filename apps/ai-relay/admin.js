@@ -1,4 +1,7 @@
-import {mentions,inputHistory,appCommand} from './team.js'
+const nativeTeam=location.pathname==='/api/webapps/ai-relay/view/'
+const hostTeam=nativeTeam&&!!window.frameElement&&parent.HUB_NATIVE_WEB_APPS&&!parent.HUB_RELAY&&typeof parent.api==='function'
+const {mentions,inputHistory,appCommand}=nativeTeam?{}:await import('./team.js')
+const query=new URLSearchParams(location.search)
 const $=id=>document.getElementById(id)
 const form=document.querySelector('form')
 function mode(){
@@ -47,6 +50,7 @@ function show(s){
   mode()
 }
 async function run(action){
+  if(nativeTeam)return
   const settings={continuousReviews:reviews.valueAsNumber,enabled:$('enabled').checked,port:+$('port').value,
     mode:$('mode').value,address:$('address').value,account:+$('account').value,
     muse:$('muse').checked,dots:$('dots').checked}
@@ -93,14 +97,27 @@ $('test').onclick=()=>run('test')
 $('off').onclick=()=>run('off')
 const route=location.pathname.match(/^(\/h\/[a-z0-9-]+)?\/app-ai-relay\/([^/]+)\//i)
 const key=route?.[2]
+const teamAccess=nativeTeam?(action,value,signal)=>parent.api('/api/webapps/ai-relay/team',{
+  method:'POST',body:{action,value},requireOk:true,signal
+}):key
+if(nativeTeam)for(const id of ['dotTab','museTab','configTab'])$(id).hidden=true
 $('pickleTab').hidden=!key||window.top===window||!parent.pickleChat
 const assistants=['duet','grok','bird']
 const tabKey=name=>'relay.tabs.'+name
-$('assistantTabs').hidden=!key
+let requestedTab=hostTeam&&assistants.find(name=>query.has(name))
+$('assistantTabs').hidden=!key&&!hostTeam
+if(hostTeam){
+  const details=document.createElement('details'),summary=document.createElement('summary')
+  summary.textContent='보조 탭 설정'
+  $('assistantTabs').querySelector('h2').remove()
+  details.append(summary,$('assistantTabs'))
+  document.querySelector('#integratedPanel .flow-modes').before(details)
+}
 function updateAssistant(name){
   const tab=$(name+'Tab'),button=$(name+'Toggle')
   let added=false
-  try{added=!!key&&localStorage.getItem(tabKey(name))==='1'}catch{}
+  try{added=!!(key||hostTeam)&&localStorage.getItem(tabKey(name))==='1'}catch{}
+  if(requestedTab===name)added=true
   tab.hidden=!added
   button.textContent=added?'탭에서 빼기':'추가'
   button.setAttribute('aria-label',button.dataset.label+' '+button.textContent)
@@ -129,6 +146,7 @@ for(const name of assistants){
       $('assistantNotice').textContent='브라우저 저장 권한을 확인하세요.'
       return
     }
+    if(requestedTab===name)requestedTab=null
     updateAssistant(name)
     $('assistantNotice').textContent=toggle.dataset.label+(tab.hidden?' 탭을 뺐습니다.':' 탭을 추가했습니다. 탭에서 연결을 설정하세요.')
   }
@@ -139,25 +157,25 @@ for(const name of assistants){
 }
 function openChat(name){
   const panel=$(name+'Panel')
-  panel.chat??=import('./integrated-direct.js?v=birdCopy5').then(m=>m.mount(panel,key,name))
+  panel.chat??=import(nativeTeam?'./integrated-direct.js':'./integrated-direct.js?v=birdCopy5').then(m=>m.mount(panel,teamAccess,name))
   panel.chat.then(refresh=>refresh()).catch(()=>{panel.chat=null;panel.textContent='대화를 불러오지 못했습니다. 다시 열어 주세요.'})
 }
-$('integratedTab').hidden=!key
+$('integratedTab').hidden=!key&&!hostTeam
 let flowUI
 function showIntegrated(){
   if(flowUI)return flowUI.then(refresh=>refresh(),()=>{})
   $('flowForm').onsubmit=e=>e.preventDefault()
 
-  flowUI??=import('./integrated-ui.js').then(m=>{$('flowForm').hidden=false;return m.mount(key)})
+  flowUI??=import('./integrated-ui.js').then(m=>{$('flowForm').hidden=false;return m.mount(teamAccess)})
   flowUI.then(refresh=>refresh()).catch(()=>{flowUI=null;$('flowForm').hidden=true;$('flowAlert').textContent='AI Relay 앱을 재시작한 뒤 다시 열어 주세요.'})
 }
 const tabs=[...document.querySelectorAll('nav [role=tab]')]
-if(window.top===window&&!key&&!location.search.includes('settings')){
+if(!nativeTeam&&window.top===window&&!key&&!location.search.includes('settings')){
   location.replace($('direct').querySelector('a').href)
 }
 if(window.top!==window){
   document.querySelector('nav h1').hidden=true
-  if(key){
+  if(key||hostTeam){
     const host=parent.document.documentElement
     const applyTheme=()=>{
       const styles=getComputedStyle(host)
@@ -362,7 +380,14 @@ function openDotPrefs(setup){
   if(!open())frame.addEventListener('load',open,{once:true})
 }
 function switchTo(tab){
+  if(nativeTeam&&(!hostTeam||tab.hidden))return
   const name=tab.id.slice(0,-3)
+  // Each compact pane has a fixed URL. A full view can change tabs before reload.
+  if(hostTeam&&!query.has('compact')&&!query.has(name)){
+    for(const id of [...assistants,'integrated'])query.delete(id)
+    query.set(name,'')
+    history.replaceState(null,'','?'+query)
+  }
   if(assistants.includes(name))openChat(name)
   if(tab.id==='integratedTab')showIntegrated()
   if(tab.id==='configTab')localStatus()
@@ -395,21 +420,24 @@ tabs.forEach(tab=>{
     switchTo(visible[next])
   }
 })
-const query=new URLSearchParams(location.search)
 if(query.has('compact'))document.querySelector('nav').hidden=true
 window.addEventListener('storage',event=>{
   if(event.key&&!assistants.some(name=>tabKey(name)===event.key))return
+  if(!event.key||event.key===tabKey(requestedTab))requestedTab=null
   for(const name of assistants)updateAssistant(name)
+  if(hostTeam)$('flowForm').dispatchEvent(new Event('change'))
   $('assistantNotice').textContent=''
   const active=tabs.find(tab=>tab.getAttribute('aria-selected')==='true')
-  if(active?.hidden)switchTo($('dotTab'))
+  if(active?.hidden)switchTo($(hostTeam?'integratedTab':'dotTab'))
   if(query.has('compact')){
     const requested=assistants.find(name=>query.has(name)&&!$(name+'Tab').hidden)
     if(requested&&active!==$(requested+'Tab'))switchTo($(requested+'Tab'))
   }
 })
 const selectedChat=assistants.find(name=>query.has(name)&&!$(name+'Tab').hidden)
-switchTo(selectedChat?$(selectedChat+'Tab'):query.has('integrated')&&!$('integratedTab').hidden?$('integratedTab'):query.has('settings')?$('configTab'):query.has('pickle')&&!$('pickleTab').hidden?$('pickleTab'):query.has('muse')?$('museTab'):$('dotTab'))
+if(nativeTeam&&!hostTeam)document.body.textContent='Hub에서 통합 AI 사용을 열어 주세요.'
+else if(hostTeam)switchTo($((selectedChat||'integrated')+'Tab'))
+else switchTo(selectedChat?$(selectedChat+'Tab'):query.has('integrated')&&!$('integratedTab').hidden?$('integratedTab'):query.has('settings')?$('configTab'):query.has('pickle')&&!$('pickleTab').hidden?$('pickleTab'):query.has('muse')?$('museTab'):$('dotTab'))
 window.addEventListener('message',e=>{
   if(e.origin===location.origin&&e.source===parent)for(const name of assistants){
     if(e.data?.type==='relay:'+name+'-visible'&&!$(name+'Panel').hidden)openChat(name)
@@ -417,7 +445,7 @@ window.addEventListener('message',e=>{
   if(e.origin===location.origin&&e.source===parent&&e.data?.type==='relay:integrated-visible'&&!$('integratedPanel').hidden)showIntegrated()
   if(e.origin===location.origin&&e.source===parent&&e.data?.type==='relay:settings-visible'&&!$('configPanel').hidden)localStatus()
 })
-run('state')
+if(!nativeTeam)run('state')
 
 window.showPickleTask=id=>{
   switchTo($('pickleTab'))

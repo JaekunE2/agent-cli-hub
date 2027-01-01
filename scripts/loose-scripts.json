@@ -55,6 +55,7 @@
   "hub/plugins/telegram/bridge.js",
   "hub/plugins/web-apps/llm-web-bridge.js",
   "hub/plugins/web-apps/ui.js",
+  "hub/public/artifact-element-bridge.js",
   "hub/public/convert-dialog.js",
   "hub/public/converter-suite.js",
   "hub/public/filee-panel.js",

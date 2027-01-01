@@ -1,6 +1,7 @@
 use super::*;
 
 mod perf;
+pub(crate) use perf::context;
 pub(crate) static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const FLAGS: &str = "data/local-llm-settings.json";
 const PERF: &str = "data/local-llm-perf.json";
@@ -39,6 +40,17 @@ impl OmhFlags {
     }
 }
 
+pub(crate) fn command_isolation() -> Result<bool> {
+    command_flag(&object(&File::open(FLAGS)?)?)
+}
+
+fn command_flag(flags:&V)->Result<bool>{
+    match flags.get("windowsAclSandbox"){
+        None=>Ok(false),
+        Some(value)=>value.as_bool().ok_or(IO),
+    }
+}
+
 pub(crate) fn omh_flags() -> OmhFlags {
     File::open(FLAGS)
         .and_then(|file| object(&file))
@@ -64,7 +76,7 @@ pub fn view() -> Result<V> {
         "settings":{"limitRounds":flags["limitRounds"]==true,
             "autoApproveCommands":flags["autoApproveCommands"]==true,
             "autoApproveDeletes":flags["autoApproveDeletes"]==true,
-            "windowsAclSandbox":omh.windows_acl_sandbox,
+            "windowsAclSandbox":command_flag(&flags).ok(),
             "spillPruner":omh.spill_pruner,
             "repeatToolReminder":omh.repeat_tool_reminder,
             "casOverlapGuard":omh.cas_overlap_guard,
@@ -108,6 +120,17 @@ pub async fn change(input: V) -> Result<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolation_setting_must_be_boolean(){
+        assert_eq!(command_flag(&json!({})), Ok(false));
+        for value in [V::Null,json!(0),json!("true")]{
+            assert!(command_flag(&json!({"windowsAclSandbox":value})).is_err());
+        }
+        for value in [true,false]{
+            assert_eq!(command_flag(&json!({"windowsAclSandbox":value})), Ok(value));
+        }
+    }
 
     #[test]
     fn omh_flags_default_all_off_and_round_trip() {

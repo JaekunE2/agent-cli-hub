@@ -6,7 +6,11 @@ pub fn apply(doc: &mut V,b: &V,busy: bool) -> Result<bool> {
     if action == "queue-remove" {
         let id = text(&b["queueId"]);
         if id.is_empty() {return Err(bad("대기 메시지를 선택하세요."))}
-        if let Some(queue) = doc["queue"].as_array_mut() {queue.retain(|v|v["id"] != id)}
+        if let Some(queue)=doc["queue"].as_array_mut(){
+            let before=queue.len();
+            queue.retain(|v|v["id"]!=id);
+            if queue.len()<before{delivery::settle(doc,&b["queueId"],"cancelled")}
+        }
         return Ok(false)
     }
     if matches!(action,"answer"|"dismiss-questions"){return questions::apply(doc,b,busy)}
@@ -29,7 +33,7 @@ pub fn apply(doc: &mut V,b: &V,busy: bool) -> Result<bool> {
                 return Err((Code::CONFLICT,"이전 실행 상태를 확인한 뒤 대기 메시지를 보내세요."))
             }
             let item = delivery::prepare(doc,b)?;
-            delivery::remember(doc,b);
+            delivery::remember(doc,b,&item);
             if queue && (busy || !rows(&doc["queue"]).is_empty()) {
                 if rows(&doc["queue"]).len() >= 10 {return Err(bad("대기 메시지는 최대 10개입니다."))}
                 if doc["queue"].is_null() {doc["queue"] = json!([])}

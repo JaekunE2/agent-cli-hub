@@ -25,9 +25,9 @@ pub(crate) async fn read(app:Option<String>,q:Params,remote:bool)->Reply{
             row["appId"]==b["appId"]&&row["workspace"]==cwd
         }else{row["sid"]==b["sid"]&&(!b["scheduleRunId"].is_string()||row["scheduleRunId"]==b["scheduleRunId"])})
             .filter(|row|row["kind"]=="behavior"||!remote).map(|r|{
-                let mut row=pick(r,"id group sid appId scheduleRunId status createdAt endedAt kind previousId version commit at stamp");
+                let mut row=pick(r,"id group sid appId scheduleRunId status createdAt endedAt kind previousId version commit at stamp failureOrigin workspaceChanged");
                 if !remote{
-                    for k in ["path","evidence","thumbnail","criteria"]{
+                    for k in ["path","evidence","thumbnail","criteria","workingTree"]{
                         if let Some(v)=r.get(k){row[k]=v.clone()}
                     }
                 }else{row["criteria"]=pick(&r["criteria"],"behavior")}

@@ -12,6 +12,10 @@ module.exports=async({get,sid,file,id})=>{
   const [{path}]=JSON.parse(await request('artifacts')).items;
   a.match(path,/^hub-file\/[a-f0-9]{32}\/작업.html$/);
   a.equal(await request('artifact-file',{path}),'<h1>변경</h1>');
+  const preview=await request('artifact-file',{path,hub_menu:1});
+  a.ok(preview.startsWith('<h1>변경</h1>'));
+  a.match(preview,/data-hub-review-element/);
+  a.equal(await request('artifact-file',{path,dl:1,hub_menu:1}),'<h1>변경</h1>');
   const list=JSON.parse(await request('artifact-reviews',{path})).items;
   a(list.some(r=>r.id===id&&r.state==='done'&&r.message==null));
   a.match(await request('artifact-reviews',{id,path,version:'before'}),/원본/);

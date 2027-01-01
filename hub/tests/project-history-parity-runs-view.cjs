@@ -1,0 +1,37 @@
+'use strict';
+module.exports=async({p,a,id,use,read})=>{
+  await use(p.locator('[data-task=card] [data-edit]'));
+  const h=p.locator('.pj-run-history');
+  await h.locator('summary').first().press('Enter');
+  a.equal(await h.locator('ul li').count(),3);
+  a.equal(await h.locator('ul li small').filter({hasText:'담당자 ·'}).count(),2);
+  await h.getByText('작업 인수인계').click();
+  await h.getByText('Saved handoff').waitFor();
+  await h.getByText('Check mobile header').waitFor();
+  await h.getByText('실행 시도 · 2회').click();
+  a.match(await h.locator('ol li').first().innerText(),/test-model.*응답 완료/);
+  a.match(await h.locator('ol li').last().innerText(),/test-model.*실패/);
+  a.doesNotMatch(await h.innerText(),/undefined|private-marker/);
+  await h.getByText('Account 10',{exact:false}).first().waitFor();
+  a.ok(await h.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await use(h.locator('[data-run-term="10"]'));
+  await p.waitForFunction(()=>state.sel.kind==='term'&&String(state.sel.id)==='10');
+  a.equal(await p.locator('#side [data-key="term:10"]').count(),0);
+  await p.locator('[data-back-card]').press('Enter');
+  await h.locator('[data-run-term="10"]:focus').waitFor();
+  const names=await h.locator('button').evaluateAll(list=>list.map(el=>el.getAttribute('aria-label')));
+  a.equal(new Set(names).size,3);
+  a.match(names[0],/Codex.*12/i);
+  await h.locator('li small').filter({hasText:'Account 11 → Account 12'}).waitFor();
+  a.equal(await p.evaluate(()=>state.sel.id),id);
+  a.equal((await read()).revision,1);
+  const old=await p.evaluate(id=>{
+    const host=document.createElement('div'),card={id:'legacy',stage:'planned'};
+    const attempts=['done','failed'].map(apiState=>({taskId:card.id,apiState,agent:'local'}));
+    mountProjectRunHistory(host,{id,attempts,tasks:[card]},card);
+    return host.querySelector('ol').textContent;
+  },id);
+  a.match(old,/응답 완료/);
+  a.match(old,/실패/);
+  a.doesNotMatch(old,/undefined/);
+};

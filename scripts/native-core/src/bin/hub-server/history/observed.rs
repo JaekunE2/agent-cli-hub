@@ -11,6 +11,10 @@ pub(crate) fn annotate(terms:&mut [V]){
         if policy.hidden.contains(id)||policy.owners.contains_key(id){continue}
         if let Some((state,at))=read(id,t){
             t["observedTurn"]=json!(state);
+            // Old PTY hosts also tagged a zero stop timestamp as "aborted".
+            if state!="stopped"&&t["stallReason"]["code"]=="aborted"{
+                if let Some(fields)=t.as_object_mut(){fields.remove("stallReason");}
+            }
             if state!="busy"{t["turnEndedAt"]=json!(at)}
         }
     }

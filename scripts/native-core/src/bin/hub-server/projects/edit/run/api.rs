@@ -2,7 +2,8 @@ use super::*;
 mod save;
 pub(super) use save::recover;
 
-pub(super) fn reserve(file:sessions::disk::File,mut data:V,i:usize,j:usize,prompt:V,manual:bool)->Output{
+pub(super) fn reserve(file:sessions::disk::File,mut data:V,i:usize,j:usize,prompt:V,b:&V)->Output{
+    let manual=b["_manualLocal"]==true;
     let p=&data["projects"][i];
     let t=&p["tasks"][j];
     let cfg=settings::api(&t["apiExecution"]).ok_or_else(||deny(INVALID))?;
@@ -20,6 +21,7 @@ pub(super) fn reserve(file:sessions::disk::File,mut data:V,i:usize,j:usize,promp
         "projectId":p["id"],"taskId":t["id"],"cwd":folder,"deliveryId":id,"text":prompt});
     data["projects"][i]["tasks"][j]["nativeLaunch"]=json!({"runId":id,"apiAttemptId":id,
         "agent":cfg["agent"],"model":cfg["model"],"effort":cfg["effort"],"at":now(),"source":"task"});
+    if b["_automatic"]==true{data["projects"][i]["tasks"][j]["nativeLaunch"]["automatic"]=json!(true)}
     let _lock=sessions::WRITE.write().map_err(|_|deny(IO))?;
     file.save(&data).map_err(deny)?;
     store::invalidate();

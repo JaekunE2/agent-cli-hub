@@ -35,7 +35,7 @@ pub(super) fn start(h:Hub,s:&'static Service){
             if let Ok((terms,_))=h.host.display(&h.auth.token).await{
                 let Ok((terms,_))=tokio::task::spawn_blocking(move||crate::seen::decorate(terms)).await else{continue};
                 for event in watch.sample(&terms,crate::usage::millis() as u64){
-                    dispatch::notify(s,event);
+                    dispatch::notify(s,event,&terms);
                 }
             }
             let confirm=watch.prior.values().any(|r|r.pending);

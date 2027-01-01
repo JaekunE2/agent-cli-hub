@@ -36,7 +36,7 @@ pub(crate) fn refresh(h:&Host,target:Option<&str>){
         let p=&mut t.prompt;
         if p.stamp!=stamp||p.session!=session{
             p.used=false;
-            p.quick=if once{issue()}else{None};
+            p.quick=if once{issue().map(quick::Ticket::new)}else{None};
         }
         p.monitor.update(&session,&settings,selection,t.started);
         p.signal=reason;

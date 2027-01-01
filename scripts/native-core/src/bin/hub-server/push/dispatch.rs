@@ -19,10 +19,18 @@ pub(super) async fn test(s:&'static Service,d:V)->Reply{
         ok(json!({"accepted":true}))
     }else if s.contains(&d){error(Code::BAD_GATEWAY,"delivery")}else{error(Code::GONE,"expired")}
 }
-pub(super) fn notify(s:&'static Service,event:V){
-    for sub in s.devices(){
+pub(super) fn notify(s:&'static Service,event:V,terms:&[V]){
+    let (subs,notices)={
+        let Ok(mut data)=s.data.lock()else{return};
+        (data.devices.clone(),data.grants.notices(&event,terms,crate::usage::millis() as u64))
+    };
+    for sub in subs{
         let Some((topic,key,id))=register(s,&sub,text(&event["target"]))else{continue};
-        let body=event.clone();
+        let mut body=event.clone();
+        if let Some((key,until))=notices.get(text(&sub["endpoint"])){
+            body["replyId"]=json!(key);
+            body["replyUntil"]=json!(until);
+        }
         tokio::spawn(async move{
             let current=||s.pending.lock().is_ok_and(|p|p.get(&key)==Some(&id));
             for retry in [false,true]{

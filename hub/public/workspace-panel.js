@@ -17,6 +17,26 @@ async function workspaceRequest(path, options) {
   throw new Error(labels[result.code] || result.error);
 }
 
+// Git and Floorplan read the same session binding. Pending launch changes cannot
+// silently retarget a live terminal, and relay clients only receive server aliases.
+async function sessionWorkspace(item,term=false,key='') {
+  if (!localFolderUI() || window.HUB_RELAY_NATIVE || item?.remoteRun) return {refs:[]};
+  const project = term ? projectOfTerm(item) : projectOfSession(item?.sessionId);
+  const context = item?.folderContext;
+  const native = ['claude','codex','agy','cursor'].includes(item?.agent);
+  key ||= context?.sessionKey || (term || native ? folderTarget(item,term)?.key : '');
+  let saved;
+  if (key) {
+    try { saved = await workspaceRequest(folderEndpoint(key)); } catch {}
+  }
+  const refs = Array.isArray(saved?.referenceDirs) ? saved.referenceDirs.filter(Boolean) : [];
+  const primary = saved ? (saved.managed && saved.trustSummary?.primary?.state==='trusted' && saved.primaryCwd)
+    : context?.trustState==='trusted' && context.primaryCwd;
+  const applied = term && item?.exited===null && context?.hasPendingChanges;
+  return {primary:item?.projectRoot || project?.cwd || item?.primaryCwd ||
+    (applied ? saved?.applied?.primaryCwd || item.cwd : primary) || '', refs};
+}
+
 function workspaceChanged() {
   return Promise.all([refreshOverview(), refreshRecent()]);
 }

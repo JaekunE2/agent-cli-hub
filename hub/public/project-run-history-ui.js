@@ -31,8 +31,8 @@ function mountProjectRunHistory(host, project, task) {
     ${handoff.map(([label,text]) => `<b>${label}</b><div class="pj-task-instructions">${esc(text)}</div>`).join('')}
   </details>` : '';
   const history = attempts.map(a => {
-    if(a.apiAttemptId){
-      const active=state.structuredStates?.[a.sessionId];
+    if(a.apiAttemptId || (a.apiState && !a.termId)){
+      const active=a.apiAttemptId && state.structuredStates?.[a.sessionId];
       const result={started:'시작 요청',waiting:'입력 대기',done:'응답 완료',failed:'실패',uncertain:'완료 확인 필요'}[a.apiState];
       const label=active && task.lastRun?.apiAttemptId===a.apiAttemptId && !a.endedAt
         ? projectApiStatusLabel(active) : result;

@@ -20,7 +20,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       const seen=p.waitForRequest('**/api/recent?*');
       await p.goto(app.url+'/?open=session:'+sid+'&tab=chat');
       await seen;
-      await p.locator('#chatMsgsHost .toolgrp').first().waitFor();
+      await p.locator('#chatMsgsHost .turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")').first().waitFor();
       assert.match(await p.locator('[data-history-origin]').textContent(),/Codex/);
       const field=p.locator('[data-chat-prompt]:visible').first();
       await field.fill('초안');

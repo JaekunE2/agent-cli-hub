@@ -10,6 +10,10 @@ const assert=require('node:assert/strict');
   await p.route('**/api/apps',r=>r.fulfill({json:{apps:[{id:'ai-relay',aiRelay:true}]}}));
   await p.goto(app.url);
   await p.waitForFunction(()=>booted&&document.getElementById('aiChatDock'));
+  const shortcut=p.locator('#topRightAppBtn');
+  assert.equal(await shortcut.getAttribute('hidden'),'');
+  await p.evaluate(()=>HUB_ADDONS.setChbook({displayName:'QA',launchUrl:'about:blank'}));
+  await shortcut.waitFor();
   const quiet=()=>p.evaluate(()=>{
    const o=new MutationObserver(()=>{});
    for(const id of ['topRightAppBtn','aiChatDock','dotsFloat']){

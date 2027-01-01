@@ -28,7 +28,7 @@ async fn write(h:Hub,id:Option<String>,op:&'static str,req:Request)->Reply{
     if !crate::instance::enabled(h.port,"CCD_SCHEDULES"){return respond(Err(DISABLED))}
     let body=match input(req,op).await{Ok(v)=>v,Err(e)=>return e};
     let t=&body["target"];
-    let info=if matches!(op,"update"|"resume")||t["sessionId"].is_string()||t["termId"].is_string(){
+    let info=if matches!(op,"update"|"resume")||op=="hold"&&body["held"]==false||t["sessionId"].is_string()||t["termId"].is_string(){
         h.host.info(&h.auth.token).await.unwrap_or_default()
     }else{V::Null};
     let guard=WRITE.lock().await;
@@ -44,7 +44,7 @@ fn respond(result:Result<Reply>)->Reply{
             let status=match code{
                 "SCHEDULE_UNAVAILABLE"=>Status::SERVICE_UNAVAILABLE,
                 "SCHEDULE_MISSING"|"TARGET_MISSING"=>Status::NOT_FOUND,
-                "SCHEDULE_CONFLICT"|"SCHEDULE_LIMIT"=>Status::CONFLICT,
+                "SCHEDULE_CONFLICT"|"SCHEDULE_LIMIT"|"SCHEDULE_DUE"|"SCHEDULE_HELD"|"SCHEDULE_IN_FLIGHT"=>Status::CONFLICT,
                 _=>Status::BAD_REQUEST
             };
             (status,Json(json!({"error":msg,"code":code})))
@@ -54,12 +54,30 @@ fn respond(result:Result<Reply>)->Reply{
 fn commit(h:&Hub,id:Option<&str>,op:&str,body:&V,terms:&[V])->Result<Reply>{
     let (mut data,version)=db::snapshot(true).ok_or(BUSY)?;
     let now=crate::usage::millis();
+    if op=="archive"&&data["runs"].as_array().ok_or(BUSY)?.iter().any(|r|
+        r["scheduleId"].as_str()==id&&(r["reason"]=="WORKER_UNCERTAIN"||
+            r["nativeDelivery"]==true&&matches!(r["status"].as_str(),Some("starting"|"running")))){
+        return Err(("SCHEDULE_IN_FLIGHT","Confirm the current run before archiving"))
+    }
     let (mut item,changed)=edit::apply(&mut data,id,op,body,now,terms)?;
-    if changed&&item["nativeFolder"]==true&&item["state"]=="active"{
+    if changed&&op!="hold"&&item["nativeFolder"]==true&&item["state"]=="active"{
         if !h.host.schedule_launch{return Err(BUSY)}
         target::runner(&item["target"])?;
     }
     if changed&&!matches!(op,"archive"|"pause"|"hold"){triggers::initialize(&mut data,&mut item,terms,h.port)?}
+    if changed&&op=="hold"&&item["held"]==false&&item["state"]=="active"&&item["trigger"]["kind"]=="event"{
+        // Refresh the cursor only. Releasing a hold must not rebind its event source.
+        item.as_object_mut().ok_or(BUSY)?.remove("eventPending");
+        match triggers::poll(&data,&item,true,terms,h.port){
+            Ok(result) if result["waiting"]!=true=>triggers::update(&mut item,&result),
+            _=>{
+                item["eventBaselineRequired"]=true.into();
+                item["eventError"]="재개 기준을 확인할 때까지 전달을 보류합니다.".into();
+            }
+        }
+        let row=data["schedules"].as_array_mut().ok_or(BUSY)?.iter_mut().find(|s|s["id"]==item["id"]).ok_or(BUSY)?;
+        *row=item.clone();
+    }
     if changed{edit::save(h,&mut data,version,&item,op,now)?;manual::changed()}
     Ok((if id.is_none(){Status::CREATED}else{Status::OK},
         Json(json!({"item":view::item(&item,true),"seq":data["seq"]}))))

@@ -12,6 +12,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     const errors=[],limits=[];
     p.on('pageerror',e=>errors.push(e.message));
     data.messages.splice(0,Infinity,...Array.from({length:2550},(_,i)=>({role:i%4?'assistant':'user',text:'기록 '+i})));
+    data.messages[0].text+='\n이전 요청의 긴 본문'.repeat(180);
     await p.route('**/api/transcript?*',async r=>{
       const qs=new URL(r.request().url()).searchParams;
       if(qs.has('limit'))limits.push(Number(qs.get('limit')));
@@ -30,11 +31,17 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     const read=p.waitForRequest('**/api/transcript?*at=1024*');
     const slow=jump(1024);
     await read;
-    for(const i of [12,1780,2544]){
+    for(const i of [12,2544,0,1780]){
       assert.ok(await jump(i));
       held.resolve();
       assert.equal(await slow,false);
-      await feed.locator('.msg.target[data-gi="'+i+'"]').waitFor();
+      const row=feed.locator('.msg.msg-jump-flash[data-gi="'+i+'"]');
+      await row.waitFor();
+      assert.ok((await row.textContent()).includes('기록 '+i));
+      assert.ok(await row.evaluate(el=>{
+        const v=el.closest('.chat-scroll').getBoundingClientRect(),r=el.getBoundingClientRect();
+        return Math.abs(r.top-v.top)<2&&(el.dataset.gi==='0'?r.height>v.height:r.bottom<=v.bottom+1);
+      }));
       assert.ok(await feed.locator('[data-gi]').count()<=80);
       assert.equal(await feed.evaluate(el=>el._chatTranscriptEnd),2550);
     }

@@ -1,7 +1,7 @@
 use super::*;
 
 // Resolve only visible files of this session. A relay alias never grants access by path.
-pub(crate) fn verified(b:&V,relay:bool)->Option<String>{
+pub(crate) fn verified(b:&V,relay:bool,msg:&V)->Option<(String,String,Option<String>)>{
     let sid=b["sid"].as_str()?;
     let wanted=b["path"].as_str()?;
     let list=read::entries(sid,false).ok()?;
@@ -11,8 +11,13 @@ pub(crate) fn verified(b:&V,relay:bool)->Option<String>{
     })?;
     if !row["msg"].is_null()&&row["msg"]!=b["at"]{return None}
     let path=row["path"].as_str()?;
-    let (file,info)=metadata::inspect(&metadata::listed(sid,path).ok()?).ok()??;
+    let listed=metadata::listed(sid,path).ok()?;
+    let (file,info)=metadata::inspect(&listed).ok()??;
     if !matches!((text(&b["kind"]),text(&info["ext"])),
         ("image","png")|("html","html"|"htm")|("data","json"|"csv"|"tsv")){return None}
-    (b["version"]==stream::version(&file)?).then(||path.to_owned())
+    let digest=content::fingerprint(&file)?;
+    if b["version"]!=content::tag(&file,&digest)?{return None}
+    let origin=info["mtime"].as_u64().and_then(|mtime|
+        crate::history::work::record::identify(b,msg,&listed,mtime,&digest));
+    Some((path.to_owned(),digest,origin))
 }

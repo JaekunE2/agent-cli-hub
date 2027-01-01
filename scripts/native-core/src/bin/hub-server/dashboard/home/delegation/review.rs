@@ -23,6 +23,9 @@ pub async fn run(h:&Hub,row:&V,targets:Vec<Target>,mut stop:watch::Receiver<bool
     let started=now();
     records::set(h,id,json!({"status":"running"}))?;
     let mut jobs=tokio::task::JoinSet::new();
+    // Reserve one slot per reviewer before spawning. A lost task must remain a failure.
+    let mut results=targets.iter().map(|t|(t.label.clone(),t.local,
+        Err((IO,"검토 응답을 수집하지 못했습니다.")))).collect::<Vec<_>>();
     for (index,t) in targets.into_iter().enumerate(){
         let (h,body,row,stop)=(h.clone(),body.clone(),row.clone(),stop.clone());
         jobs.spawn(async move{
@@ -30,15 +33,13 @@ pub async fn run(h:&Hub,row:&V,targets:Vec<Target>,mut stop:watch::Receiver<bool
             let _slot=LIMIT.acquire().await.map_err(|_|IO)?;
             if *stop.borrow()||binding::busy(&h,&row).await?{return Err(CONFLICT)}
             let reply=t.ask(&h,body,stop).await;
-            Ok((index,t,reply))
+            Ok((index,reply))
         });
     }
-    let mut results=vec![];
     while let Some(job)=jobs.join_next().await{
-        if let Ok(Ok(result))=job{results.push(result)}
+        if let Ok(Ok((index,reply)))=job{results[index].2=reply}
     }
     if *stop.borrow()||binding::busy(h,row).await?{return Err(CONFLICT)}
-    results.sort_by_key(|item|item.0);
     record_results(h,row,results,started).await
 }
 

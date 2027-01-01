@@ -32,7 +32,7 @@ pub(in crate::structured::project::held) fn submit(h:&Hub,db:File,mut doc:V,b:V,
     }
     if let Some(job)=live{job.answer(&req)?}else{
         let item=delivery::prepare(&doc,&req)?;
-        delivery::remember(&mut doc,&req);
+        delivery::remember(&mut doc,&req,&item);
         delivery::start(&mut doc,item)?;
         db.save(&doc)?;
         let explicit=target::claude(&doc);

@@ -11,22 +11,26 @@ pub(super) fn start(h:Hub,src:Source,pos:u64,b:V,root:Option<PathBuf>,query:&str
     tokio::spawn(async move{
         let _permit=permit;
         let start=std::time::Instant::now();
-        let mut delay=2;
+        let mut delay=0;
         while start.elapsed().as_secs()<86400{
             tokio::time::sleep(Duration::from_secs(delay)).await;
             if h.stopping.load(std::sync::atomic::Ordering::Relaxed){break}
             let (h,src,b,root,wanted)=(h.clone(),src.clone(),b.clone(),root.clone(),wanted.clone());
             let result=tokio::task::spawn_blocking(move||{
                 let mut done=false;
+                let mut batch=if delay==0{boundary::Batch::initial(&src,pos)}else{Default::default()};
                 if history::files::plain(&src.path)?.len()!=stream.pos{
-                    stream.read(&src,&h.auth.token,|row|{
+                    stream.read_with(&src,&h.auth.token,|pos,event|{
+                        if src.agent=="codex"{batch.observe(pos,event)}
+                    },|row|{
+                        if done{return true}
                         let Some(mut turn)=row else{return true};
                         if turn.at<at-1000||fingerprint(&turn.request)!=wanted{return true}
                         done=true;
                         let _guard=GATE.blocking_lock();
                         let Ok(store)=Store::load(&b)else{return false};
                         if store.root!=root||!auto::enabled(&store,&src.id)||
-                            history::policy::read().is_none_or(|p|p.hidden.contains(&src.id)){return false}
+                            !auto::visible(&src.id){return false}
                         turn.request=cut(&turns::summary(&turn.request,&h.auth.token),240);
                         let Some(body)=turn.pair()else{return false};
                         let input=json!({"action":"save","sessionId":src.id,"source":format!("Auto {}",src.agent),"text":body});
@@ -42,14 +46,15 @@ pub(super) fn start(h:Hub,src:Source,pos:u64,b:V,root:Option<PathBuf>,query:&str
                             Err(err)=>eprintln!("프로젝트 기억을 자동 저장하지 못했습니다: {err}"),
                             _=>{}
                         }
-                        false
+                        true
                     })?;
                 }
+                let _=boundary::refresh(&src,&b,&root,&h.auth.token,batch);
                 (!done).then_some(stream)
             }).await;
             let Ok(Some(next))=result else{break};
             stream=next;
-            delay=(delay+1).min(15);
+            delay=(delay+1).clamp(2,15);
         }
     });
 }

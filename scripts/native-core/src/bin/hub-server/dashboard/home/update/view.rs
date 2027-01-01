@@ -22,12 +22,13 @@ fn asset_details(v: &V) -> V {
     out
 }
 
-fn details(v: &V) -> V {
+pub(super) fn details(v: &V) -> V {
     if !v.is_object() {
         return V::Null;
     }
     let mut out = json!({});
     for field in [
+        "source",
         "tag",
         "version",
         "name",
@@ -82,7 +83,8 @@ pub(super) fn get(v: &V, relay: bool, terms: &[V]) -> V {
         .filter(|t| t["exited"].is_null() && t["hibernation"].is_null())
         .count();
     let (running_hash, disk_hash, restart_pending) =
-        crate::dashboard::home::integrity::binary_status();
+        crate::dashboard::home::integrity::display_status();
+    let progress = actions::current_progress();
     let mut preflight = actions::cached_preflight(terms);
     if relay && preflight.is_object() {
         preflight["dirtyFiles"] = json!([]);
@@ -115,9 +117,12 @@ pub(super) fn get(v: &V, relay: bool, terms: &[V]) -> V {
         "policy": setting,
         "available": available.then(|| details(target)),
         "pending": pending,
-        "progress": actions::current_progress(),
+        "progress": progress,
         "preflight": preflight,
-        "rollback": if !relay && v["rollback"].is_object() { v["rollback"].clone() } else { V::Null },
+        "rollback": if relay { V::Null } else if v["pendingUpdate"].is_object() {
+            v["pendingUpdate"].clone()
+        } else if v["rollback"].is_object() { v["rollback"].clone() } else { V::Null },
+        "recoveryRequired": !relay && v["pendingUpdate"].is_object() && progress["active"] != true,
         "restartPending": restart_pending,
         "runningHash": running_hash,
         "diskHash": disk_hash,
@@ -126,12 +131,16 @@ pub(super) fn get(v: &V, relay: bool, terms: &[V]) -> V {
             "cachedOnly": relay,
             "preferences": !relay,
             "check": !relay,
-            "apply": !relay,
-            "rollback": !relay,
+            "apply": !relay && local_summary["isGitRepo"] == true,
+            "rollback": !relay && local_summary["isGitRepo"] == true,
         }
     });
     if !relay {
-        out["postUpdateNote"] = details(&v["postUpdateNote"]);
+        if out["recoveryRequired"] == true {
+            out["pending"] = false.into();
+        } else {
+            out["postUpdateNote"] = details(&v["postUpdateNote"]);
+        }
         out["error"] = v["error"].as_str().into();
     }
     out

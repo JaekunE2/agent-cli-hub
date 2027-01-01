@@ -25,7 +25,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       assert.equal(await p.locator('#tin,[data-chat-prompt]').count(),0);
       mode='ready';
       await p.evaluate(()=>window.dispatchEvent(new Event('online')));
-      const chat=p.locator('#chatMsgsHost .toolgrp');
+      const chat=p.locator('#chatMsgsHost .turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")');
       await chat.first().waitFor();
       assert.deepEqual(await p.evaluate(()=>[state.sel.id,state.tab]),['2','chat']);
       mode='empty';

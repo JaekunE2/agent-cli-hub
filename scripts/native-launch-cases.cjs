@@ -69,6 +69,7 @@ module.exports=async({dir,sid,work,post,wait,done})=>{
   await done();
   a.equal(fs.readdirSync(work).length,3);
   a.equal((await post('new',b,409)).code,'TERMINAL_CHANGED');
+  await require('./native-launch-preferences.cjs')({dir,post,prefs,wait});
   await require('./native-cursor-launch.cjs')({dir,work,post,wait,sid});
   console.log('PASS concurrent launch, original cwd, parent, arguments, receipts and stale replay');
 };

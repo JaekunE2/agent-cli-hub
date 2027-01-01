@@ -3,6 +3,7 @@ use base64::{Engine,engine::general_purpose::STANDARD};
 pub(super) async fn show(State(h):State<Hub>,headers:HeaderMap,OriginalUri(uri):OriginalUri)->Response{
     let host=headers.get("host").and_then(|s|s.to_str().ok()).unwrap_or("");
     if !crate::sessions::local(&headers){return reply(Err(DENIED)).into_response()}
+    if let Some(page)=team::page(&uri).await{return page}
     let result=render(h.port,host,uri).await;
     let Ok(body)=result else{return reply(Err(result.unwrap_err())).into_response()};
     ([("content-type","text/html; charset=utf-8"),("x-content-type-options","nosniff"),

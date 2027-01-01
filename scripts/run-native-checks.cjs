@@ -6,7 +6,7 @@ const release=process.argv[2]==='--release';
 const staged=release&&process.argv[3]==='--staged';
 const dll='dist/native-target/'+(release?'release':'debug')+'/hub_core.dll';
 const {pending,focused,imports}=require('./native-check-plan.cjs')(process.argv.slice(staged?5:release?3:2));
-const isolated=new Set([...imports,'chbook','ui','relay-ui','surfaces','git-view','git-target','git-branch','git-sync','git-trees','git-ui','git-backup','smart-agents','smart-agy','device','history-work','git-range','window','converter','server','startup','relay-management','relay','board','store','store-app','store-catalog','store-action','store-export','store-settings','store-action-ui','store-session','store-poll','projects','project-options','project-behavior','project-edit','project-start','project-auto','sessions','session-groups','session-archive','history-search','http-input','work-summary','smart-health','preview','schedule-folder','remote','ccd','session-chains','workspace','session-switch','session-console','session-branches','session-isolation','library','gemini','history','chat-send','approval','launch','binding','binding-restart','chat-relay','approval-relay','session-relay','lifecycle','project-memory','local-llm','structured','backup','backup-parallel','memory-relay','session-reference','artifact-reviews','code','code-ui','lifecycle-recovery','send-trace','session-usage','session-agy','session-checks','goal','goal-rounds','policies','migration']);
+const isolated=new Set([...imports,'chbook','ui','relay-ui','surfaces','git-view','git-target','git-branch','git-sync','git-trees','git-ui','git-backup','smart-agents','smart-agy','device','history-work','git-range','window','converter','server','startup','relay-management','relay','board','store','store-app','store-catalog','store-action','store-export','store-settings','store-action-ui','store-session','store-poll','projects','project-options','project-behavior','project-edit','project-start','project-retry','project-fresh','project-folders','project-tier','project-auto','sessions','session-groups','session-archive','history-search','http-input','work-summary','smart-health','preview','schedule-folder','remote','ccd','session-chains','workspace','session-switch','session-console','session-branches','session-isolation','library','gemini','history','chat-send','approval','launch','binding','binding-restart','chat-relay','approval-relay','session-relay','lifecycle','project-memory','local-llm','structured','backup','backup-parallel','memory-relay','session-reference','artifact-reviews','code','code-ui','lifecycle-recovery','send-trace','session-usage','session-agy','session-checks','goal','goal-rounds','policies','migration']);
 const env={...process.env,HUB_NATIVE_DEV:release?'0':'1',CCD_NATIVE_RELAY:'0'};
 delete env.HUB_STAGED_CHECK;
 if(staged){
@@ -19,8 +19,10 @@ async function run(name){
   const file=name==='startup'?'check-installed':imports.has(name)?'check-'+name:name==='migration'?'check-migration':'check-native-'+suite;
   const args=name==='startup'?['--startup']:imports.has(name)?['--native']:flags.length?flags:name==='migration'?[dll,'--rank-only']:name==='policies'?[dll]:[];
   const start=Date.now();
-  const script=path.join(__dirname,name==='goal-rounds'?'../hub/tests/chat-progress-rounds.test.js':file+'.cjs');
-  const child=spawn(process.execPath,[script,...args],{
+  const command=name==='goal-rounds'
+    ? ['--test','--test-concurrency=1',...['goal','goal-state','goal-view'].map(n=>path.join(__dirname,'../hub/tests/chat-progress-'+n+'.test.js'))]
+    : [path.join(__dirname,file+'.cjs'),...args];
+  const child=spawn(process.execPath,command,{
     env,stdio:'inherit',windowsHide:true,cwd:path.join(__dirname,'..')
   });
   const code=await new Promise((resolve,reject)=>child.once('error',reject).once('close',resolve));

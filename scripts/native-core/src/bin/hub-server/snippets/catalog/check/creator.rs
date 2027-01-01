@@ -37,7 +37,7 @@ pub(super) fn apply(v:&snapshot::Snapshot,draft:Option<&str>,out:&mut V)->R<()>{
         out["status"]=json!("failed");
         out["errors"]=json!(out["errors"].as_u64().unwrap_or(0)+1);
         out["score"]=json!((out["score"].as_i64().unwrap_or(0)-25).max(0));
-        let hint=String::from_utf8_lossy(&result.stdout).lines().next().unwrap_or("").split(':').next().unwrap_or("").chars().take(100).collect::<String>();
+        let hint="Claude skill-creator 형식 검사에 실패했습니다. 이름과 설명을 확인하세요.";
         out["issues"].as_array_mut().ok_or(IO)?.push(json!({"level":"high","rule":"skill_creator","hint":hint}));
     }
     Ok(())

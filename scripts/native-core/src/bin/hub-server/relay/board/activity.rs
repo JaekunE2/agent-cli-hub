@@ -22,6 +22,20 @@ async fn current()->Result<V,Fail>{
     adapter::apply(&mut c).ok_or_else(invalid)?;
     Ok(c)
 }
+// Diagnostics opt in separately from local draft generation. Never include files or host details.
+pub(crate) async fn report(h:&HeaderMap,title:&str,note:&str)->Option<V>{
+    let _guard=lock(h).ok()?;
+    let mut c=current().await.ok()?;
+    if text(&c["url"]).is_empty()||text(&c["displayName"]).trim().is_empty()||!settings::valid(&c["hubId"]){
+        return None
+    }
+    for k in ["pcName","envSummary","sessionLabel"]{c[k]=json!("")}
+    let safe=|s:&str,n|s.lines().map(|line|if publish::private(line){"[민감 정보 숨김]"}else{line})
+        .collect::<Vec<_>>().join("\n").chars().take(n).collect::<String>();
+    let row=json!({"channel":"env-issues","agent":"human","tags":["hub-agent"],
+        "title":safe(title,60),"body":safe(note,1500)});
+    publish::send(publish::prepare(&c,None,row).ok()?).await.ok()
+}
 pub async fn get(h:HeaderMap)->Reply{
     local(&h)?;
     let (_,data)=state::load(&current().await?).await?;

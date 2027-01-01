@@ -1,0 +1,40 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+exports.seed=require('./project-history-parity-snapshot.cjs').seed;
+exports.test=async({p,read,a,go,root,use})=>{
+  await go();
+  const create=p.locator('#projectCreateVersion');
+  await create.waitFor();
+  const route='**/api/projects';
+  const offline=r=>r.request().method()==='GET'?r.fulfill({status:503,json:{error:'offline'}}):r.fallback();
+  await p.route(route,offline);
+  await use(create);
+  const number=p.locator('dialog[open] input[name=version]');
+  a.equal(await number.inputValue(),'1.0.0');
+  a.ok(await number.evaluate(el=>el===document.activeElement));
+  await number.press('Enter');
+  await p.waitForURL(/:board:1\.0\.0$/);
+  await number.waitFor({state:'detached'});
+  await p.waitForFunction(()=>document.querySelector('#projectVersionPick')?.value==='1.0.0');
+  const current=await read();
+  a.equal(current.versions.length,1);
+  const folder=current.versions[0].workspace;
+  a.ok(folder.startsWith(root+path.sep));
+  a.equal(fs.readFileSync(path.join(folder,'notes.txt'),'utf8'),'original');
+  await use(create);
+  a.equal(await number.inputValue(),'1.0.1');
+  await p.keyboard.press('Escape');
+  await number.waitFor({state:'hidden'});
+  await p.unroute(route,offline);
+  a.equal((await read()).revision,current.revision);
+  for(const [label,prefix] of [['프로젝트 보관','[보관]'],['보관에서 복원','[일시정지]'],['자동 실행 재개','Demo']]){
+    await use(p.locator('#projectMore'));
+    await p.getByText(label,{exact:true}).first().click();
+    await p.getByRole('button',{name:'확인',exact:true}).last().click();
+    await p.waitForFunction(prefix=>document.querySelector('#projectPick option:checked')?.textContent.startsWith(prefix),prefix);
+    const row=await read();
+    a.equal(!!row.archivedAt,prefix==='[보관]');
+    if(prefix!=='[보관]')a.equal(!!row.pausedAt,prefix==='[일시정지]');
+    a.equal(row.versions.length,1);
+  }
+};

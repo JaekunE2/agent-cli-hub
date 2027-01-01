@@ -55,15 +55,19 @@ impl Pty{
     pub async fn display(&self,key:&str)->Result<(Vec<Value>,bool),Error>{
         self.scoped_display(key,false).await
     }
-    pub(super) async fn scoped_display(&self,key:&str,git:bool)->Result<(Vec<Value>,bool),Error>{
+    pub(super) async fn display_snapshot(&self,key:&str,git:bool)->Result<(Vec<Value>,bool),Error>{
         let query=if git{"?display=1&git=1"}else{"?display=1"};
         let mut data=self.fetch_info(key,query).await?;
         let Value::Array(rows)=data["terms"].take() else{return Err("Invalid PTY response".into())};
-        let mut rows=if data["display"]==true{rows}else{rows.iter().map(crate::term::public).collect()};
+        let rows=if data["display"]==true{rows}else{rows.iter().map(crate::term::public).collect()};
+        Ok((rows,data["streamReceipts"]==true))
+    }
+    pub(super) async fn scoped_display(&self,key:&str,git:bool)->Result<(Vec<Value>,bool),Error>{
+        let (mut rows,stream)=self.display_snapshot(key,git).await?;
         crate::history::terminal_events::collect(&mut rows);
         crate::structured::add_direct_status(&mut rows);
         crate::projects::record_terms(&rows);
-        Ok((rows,data["streamReceipts"]==true))
+        Ok((rows,stream))
     }
     pub(super) async fn folders(&self,key:&str)->Result<Vec<Value>,Error>{
         let mut data=self.fetch_info(key,"?display=1&folders=1").await?;

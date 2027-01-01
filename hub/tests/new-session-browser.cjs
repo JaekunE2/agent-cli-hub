@@ -16,7 +16,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
         hosts.push(h);
         return r.fulfill({json:{...h,reachable:true}});
       });
-      await p.goto(app.url+'/#home');
+      await p.goto(app.url+'/#home',{waitUntil:'domcontentloaded',timeout:15000});
       await p.waitForFunction(()=>booted);
       await p.evaluate(()=>{
         const recent=state.recent;
@@ -79,6 +79,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
       assert.equal(Object.hasOwn(body,'parentTermId'),false);
       assert.deepEqual(errors,[]);
       console.log('PASS new session and remote host return',width);
+      await p.close();
     }
   } finally {await browser.close();await app.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -75,3 +75,26 @@ impl Config{
         Some(self)
     }
 }
+
+#[test]
+fn phone_link_requires_an_enabled_online_https_relay(){
+    use super::{Arc,AtomicBool,Control,Running};
+    let control=Control::default();
+    assert!(control.phone_link().is_none());
+    for (enabled,online,base,allowed) in [
+        (false,true,"https://relay.invalid",false),
+        (true,false,"https://relay.invalid",false),
+        (true,true,"http://127.0.0.1",false),
+        (true,true,"https://relay.invalid",true),
+    ]{
+        let cfg=Config{base:base.into(),id:"chb-demo-1234".into(),secret:"synthetic-secret".into(),enabled,saved:Value::Null};
+        *control.current.lock().unwrap()=Some(Running{cfg:Arc::new(cfg),online:Arc::new(AtomicBool::new(online)),task:None});
+        let candidate=control.phone_link();
+        assert_eq!(candidate.is_some(),allowed);
+        if let Some(v)=candidate{
+            assert_eq!(v["fixedUrl"],"https://relay.invalid/h/chb-demo-1234/");
+            assert_eq!(v["qr"],super::qr_image(v["fixedUrl"].as_str().unwrap()).unwrap());
+            assert!(!v.to_string().contains("synthetic-secret"));
+        }
+    }
+}

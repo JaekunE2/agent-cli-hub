@@ -40,7 +40,7 @@ async function run(){
     a.equal(config.url,remote);
     const data=await (await h.api('apps-store')).json();
     a.equal(data.entries[0].name,'Test Store');
-    console.log('PASS CHBook and app store settings at 1280 and 360, save and reopen');
+    console.log('PASS CHBook and app store 1280/390/360, keyboard preview, save and reopen');
   }finally{try{await browser?.close()}finally{await h.stop(true)}}
 }
 run().catch(e=>{console.error(e.message.split('\n')[0].replaceAll(key,'[private]'),e.stack.split('\n').find(s=>s.includes('.cjs:')));process.exitCode=1}).finally(()=>{

@@ -15,7 +15,11 @@ impl Turn{
     }
 }
 impl Stream{
-    pub fn read(&mut self,src:&Source,token:&str,mut consume:impl FnMut(Option<Turn>)->bool)->Option<()>{
+    pub fn read(&mut self,src:&Source,token:&str,consume:impl FnMut(Option<Turn>)->bool)->Option<()>{
+        self.read_with(src,token,|_,_|{},consume)
+    }
+    pub fn read_with(&mut self,src:&Source,token:&str,mut observe:impl FnMut(u64,&V),
+        mut consume:impl FnMut(Option<Turn>)->bool)->Option<()>{
         let mut f=src.file()?;
         let len=f.metadata().ok()?.len();
         f.seek(SeekFrom::Start(self.pos)).ok()?;
@@ -33,6 +37,7 @@ impl Stream{
             }
             self.pos+=n;
             let Ok(e)=serde_json::from_slice::<V>(&buf)else{continue};
+            observe(self.pos,&e);
             let Some(row)=history::parse::event(src.agent,&e,&mut info,false,24000)else{continue};
             if row["role"]=="user"{
                 self.user=chrono::DateTime::parse_from_rfc3339(text(&row["ts"])).ok()

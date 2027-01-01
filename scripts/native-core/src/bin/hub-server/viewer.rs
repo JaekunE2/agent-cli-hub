@@ -8,7 +8,7 @@ pub(super) async fn connect(h:&Hub,q:&HashMap<String,String>,relay:bool)
  -> Result<tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,StatusCode>{
     if !q.contains_key("id"){return Err(StatusCode::BAD_REQUEST)}
     let mut url=reqwest::Url::parse(&format!("ws://127.0.0.1:{}/viewer",h.host.port)).unwrap();
-    for key in ["id","start","preview","hidden","text","pid","answer","delta"]{
+    for key in ["id","start","preview","hidden","text","pid","answer","delta","cursor"]{
         if let Some(v)=q.get(key){url.query_pairs_mut().append_pair(key,v);}
     }
     if relay{url.query_pairs_mut().append_pair("heartbeat","1");}

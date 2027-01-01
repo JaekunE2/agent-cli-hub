@@ -2,7 +2,7 @@ use super::{V,json,clean};
 use std::{collections::{BTreeMap,VecDeque},sync::{Arc,LazyLock}};
 use regex::Regex;
 mod patch;
-mod record;
+pub(crate) mod record;
 mod codex;
 mod claude;
 mod agy;
@@ -37,7 +37,7 @@ struct Entry{path:String,refs:Vec<Span>,partial:bool,stats:Option<Stats>}
 #[derive(Clone)]
 struct Span{at:u64,id:String,len:usize,hash:String,start:u64,diff:bool,local_id:bool}
 type Stats=(u64,u64);
-struct Record{id:u64,summary:V,files:Vec<Entry>,generated:Option<V>}
+struct Record{id:u64,summary:V,files:Vec<Entry>,generated:Option<V>,origin:Option<(String,i64)>}
 #[derive(Copy,Clone)]
 pub(super) struct Line<'a>{pub at:u64,pub raw:&'a [u8]}
 impl Line<'_>{

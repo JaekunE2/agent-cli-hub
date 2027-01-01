@@ -22,6 +22,11 @@ pub async fn inspect(b: &V) -> Result<V> {
     let prefix = if server["protocol"] == "openai" { "" } else { "/v1" };
     let endpoint = format!("{url}{prefix}/chat/completions");
     let mut body = json!({"model":model,"stream":true,"max_tokens":256,"tools":probes::tools()});
+    if server["protocol"]!="openai"{
+        if let Some(ctx @ 1..=4_194_304)=saved["maxContextTokens"].as_u64(){
+            body["options"]=json!({"num_ctx":ctx});
+        }
+    }
     if let Some(reasoning) = network::reasoning(&server,model,effort) {
         body["reasoning_effort"] = json!(reasoning);
     }

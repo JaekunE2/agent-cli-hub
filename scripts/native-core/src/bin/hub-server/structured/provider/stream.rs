@@ -7,6 +7,8 @@ pub struct Output {
     pub text:String,
     pub calls:Vec<V>,
     finished:bool,
+    done:bool,
+    pub usage:Option<(u64,u64)>,
     separate:bool,
     filter:filter::Filter,
 }
@@ -21,12 +23,22 @@ pub async fn read_with_timeout(mut response:reqwest::Response,job:&Job,separate:
     let json=response.headers().get("content-type").and_then(|h|h.to_str().ok())
         .is_some_and(|s|s.starts_with("application/json"));
     let mut scanned=0usize;
+    let mut trailer=None;
     loop{
-        let next=match idle_timeout{
+        // Some compatible servers send usage in one trailing SSE frame.
+        let next=if result.finished{
+            let started=trailer.get_or_insert_with(std::time::Instant::now);
+            let left=Duration::from_millis(180).saturating_sub(started.elapsed());
+            if left.is_zero(){break}
+            match tokio::time::timeout(left,response.chunk()).await{
+                Ok(Ok(chunk))=>Ok(chunk),
+                _=>break,
+            }
+        }else{match idle_timeout{
             Some(dur)=>tokio::time::timeout(dur,response.chunk()).await
                 .map_err(|_|(Code::GATEWAY_TIMEOUT,"모델 응답 스트림이 일정 시간 동안 중단됐습니다."))?,
             None=>response.chunk().await,
-        };
+        }};
         let Some(chunk)=next.map_err(wire::network)? else{break};
         size+=chunk.len();
         if size>4*1024*1024{return Err(FORMAT)}
@@ -36,7 +48,7 @@ pub async fn read_with_timeout(mut response:reqwest::Response,job:&Job,separate:
         for i in scanned..buf.len(){
             if matches!(buf[i],b'\r'|b'\n'){
                 result.line(&buf[from..i],job)?;
-                if result.finished{return result.complete()}
+                if result.done{return result.complete()}
                 from=i+1;
             }
         }
@@ -44,6 +56,6 @@ pub async fn read_with_timeout(mut response:reqwest::Response,job:&Job,separate:
         scanned=buf.len();
     }
     if json{result.accept(serde_json::from_slice(&buf).map_err(|_|FORMAT)?,job,true)?}
-    else if !buf.is_empty(){result.line(&buf,job)?}
+    else if !buf.is_empty()&&!result.finished{result.line(&buf,job)?}
     result.complete()
 }

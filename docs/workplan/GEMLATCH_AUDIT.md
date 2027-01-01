@@ -9,6 +9,16 @@
 
 ---
 
+## 2026-12-31 dev_rust 확인 기록
+
+- `project_info`가 반환한 Git 루트의 브랜치는 `dev_side`였다. 요청한 `dev_rust`는 별도 워크트리다. 해당 MCP 연결을 전환하지 않았고 그 연결로 `code_search`나 변경을 요청하지 않았다. 두 루트는 각각 `git branch --show-current`로 확인했다.
+- 같은 날 22시 36분 KST에는 지정 경로에서 새로 시작한 Codex Fast 세션에서 독립 검증했다. 이 세션의 최초 `project_info`와 Git 루트는 모두 `dev_rust`였다. 기존 연결이나 설정을 변경하지 않았다.
+- 전체 범위 `code_search` 두 요청은 각각 20초에 시간 초과됐다. 검색 범위를 파일별로 한정하자 긴 경로 테스트 함수는 Rust 시험 파일 4행과 당시 트래커 3588행에서, `quickApproval`은 13개 파일 55행에서 확인됐다. 메인 세션에서도 같은 시점에 `rg -n`으로 경로·행 수를 대조했다. 트래커 행 번호는 이후 갱신에 따라 이동한다.
+- `batch_read`로 읽은 [저장 경로 검사](../../scripts/native-core/src/bin/hub-server/library/files/tests.rs) 21행과 로컬 SHA-256 접두부 `dd7856f91f4de8ae`가 일치했다. 이 결과는 새 세션의 읽기·검색 범위에 한정한다. 전체 범위의 검색 시간 문제는 남아 있다.
+- Hub의 `POST /api/structured-chat/code-mode`는 현재 세션에 연결된 폴더에서만 읽기 작업을 묶는다. `scripts/native-core/src/bin/hub-server/structured/tools/code_mode.rs`와 `code_mode/read.rs`에서 허용 도구와 한도를 확인할 수 있다.
+- 격리 서버에서 `HUB_NATIVE_DEV=1`, `CCD_TEST_STRUCTURED_PROVIDERS=codeMode`로 `node scripts/check-native-structured.cjs`를 실행했다. 종료 코드 0으로 `project_info`, `workspace_snapshot`, `code_search`, `batch_read`의 **허브 내부 동작**과 비밀값 마스킹, `safe_patch`·`scoped_exec` 거부를 확인했다. 실제 GemLatch 7개 도구를 전부 실행한 결과로 해석하면 안 된다.
+- 아래의 직접 CLI 래퍼와 외부 GemLatch 변경은 설계·체크리스트 단계다. 별도 리스너를 열거나 저장소 바인딩을 바꾸지 않았다.
+
 ## 1. 7개 도구 점검 및 실패 원인
 
 | # | 도구 | 목적 | 주요 실패·마찰 원인 | 근거 위치 |

@@ -16,7 +16,7 @@ pub(in crate::project_memory) fn finished(agent:&str,e:&V)->bool{
 pub(in crate::project_memory) fn summary(s:&str,token:&str)->String{
     let safe=clean(s,token);
     let lines=re!(r"(?s)\x60{3}.*?(?:\x60{3}|\z)").replace_all(&safe,"");
-    let blocked=re!(r"(?i)비밀번호|인증\s*코드|주민등록|계좌번호|전화번호|password|passphrase|api[_ -]?key|authorization|bearer|secret|cookie|private key|access[_ -]?token|[\w.+-]+@[\w.-]+\.\w+|https?://|[A-Za-z0-9_+-]{36,}|(?:\d[- ]?){10,}|\[REDACTED|HUB_PROGRESS|Hub memory|Hub SMART|^⚙|^❓|<[^>]+>|ignore previous|이전 지시|[a-z]:[\\/]|/(?:users|home)/");
+    let blocked=re!(r"(?i)비밀번호|인증\s*코드|주민등록|계좌번호|전화번호|password|passphrase|api[_ -]?key|authorization|bearer|secret|cookie|private key|(?:access|refresh|auth|session|x)[_ -]?token|(?:\btoken|토큰)\s*[:=]|[\w.+-]+@[\w.-]+\.\w+|https?://|[A-Za-z0-9_+-]{36,}|(?:\d[- ]?){10,}|\[REDACTED|HUB_PROGRESS|Hub memory|Hub SMART|^⚙|^❓|<[^>]+>|ignore previous|이전 지시|[a-z]:[\\/]|/(?:users|home)/");
     let parts=lines.lines().map(str::trim).filter(|s|!s.is_empty()&&!blocked.is_match(s)).take(6).collect::<Vec<_>>();
     cut(re!(r"[\s\x00-\x1f\x60*#\[\]<>]+").replace_all(&parts.join(" ")," ").trim(),600)
 }

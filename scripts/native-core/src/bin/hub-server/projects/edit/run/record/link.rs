@@ -34,6 +34,10 @@ fn apply(h:&Hub,c:&V,term:&str,sid:&str,started:u64)->Result<()>{
     }
     if t["lastSessionId"]==sid{return Ok(())}
     attach(&mut data,i,j,sid)?;
+    let task=&mut data["projects"][i]["tasks"][j];
+    if pending{
+        if task["nativeLaunch"]["automatic"]==true{task["nativeLaunch"]["boundBeforeStart"]=json!(true)}
+    }else{handoff::confirm(task)}
     save(h,file,data,i)
 }
 pub(crate) fn bind(h:&Hub,c:&V,term:&str,sid:&str,started:u64){

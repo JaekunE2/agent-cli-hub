@@ -1,10 +1,10 @@
-function openProjectMemory(cwd, draft='', source='Hub') {
+function openProjectMemory(cwd, draft='', source='Hub', dirty=false) {
   const d = openDrawer({title:'프로젝트 기억',width:540,bodyHTML:`
     <div style="display:grid;gap:var(--sp-3);min-width:0;grid-template-columns:minmax(0,1fr)">
       <div style="overflow-wrap:anywhere">${esc(cwd)} <button class="btn-sm" data-pick>폴더 변경</button></div>
       <div data-vault></div>
       <form class="row"><input type="search" aria-label="기록 검색" placeholder="기록 검색" style="flex:1;min-width:0"><button>검색</button></form>
-      <label data-auto-wrap hidden><input type="checkbox" data-auto-memory> 프로젝트 자동 기억 · 내 요청과 답변 요약 저장 및 참조</label>
+      <label data-auto-wrap hidden><input type="checkbox" data-auto-memory> 프로젝트 자동 기억 · 요청과 답변 요약 저장 및 참조 · 관련 스킬 ID 1개까지 제안</label>
       <div class="row" style="flex-wrap:wrap">
         <select data-session aria-label="기록 조회 세션" style="flex:1;min-width:0"><option value="">전체 세션</option></select>
         <select data-mode aria-label="세션 자동 기록" hidden><option value="inherit">프로젝트 설정 따르기</option><option value="on">세션 ON</option><option value="off">세션 OFF</option></select>
@@ -112,6 +112,10 @@ function openProjectMemory(cwd, draft='', source='Hub') {
         mode.value=active.mode;
         mode.hidden=false;
         info.textContent='선택 세션 '+(active.enabled?'ON · 관련 기록 최대 3건 참조 및 요약 저장':'OFF · 수동 기록만 사용');
+        if(active.enabled){
+          const boundary={reset:'컨텍스트 초기화',high:'컨텍스트 80% 도달',below:'컨텍스트 80% 미만'};
+          info.textContent+=' · '+(boundary[active.context?.state]||'컨텍스트 사용량 미제공');
+        }
       }
     }
   }
@@ -145,7 +149,6 @@ function openProjectMemory(cwd, draft='', source='Hub') {
     status.textContent='근거를 추가했습니다. 검토 후 새 기록으로 저장하거나 새 세션에 전달하세요.';
     return true;
   });
-  let dirty=false;
   field.oninput=()=>{dirty=true; status.textContent='';};
   async function run(fn) {
     const controls=[...d.querySelectorAll('button,textarea,input,select')];
@@ -208,7 +211,7 @@ function openProjectMemory(cwd, draft='', source='Hub') {
   $('[data-pick]',d).onclick=()=>openFolderPickerDialog(cwd,path=>{
     const text=field.value, task=next.value;
     d.close();
-    const drawer=openProjectMemory(path,text,'Hub');
+    const drawer=openProjectMemory(path,text,'Hub',dirty);
     $('[data-next]',drawer).value=task;
   });
   const valid=()=>{
@@ -605,7 +608,7 @@ function visibleChatReports(text, terminal = false) {
 function chatDisplayPage(page) {
   let clean;
   page.messages?.forEach((m, i) => {
-    if (m.role !== 'assistant' || !m.text?.includes('[[HUB_PROGRESS|') || m.text.startsWith('⚙')) return;
+    if (m.role !== 'assistant' || !m.text?.includes('[[HUB_PROGRESS|')) return;
     const text = visibleChatReports(m.text);
     if (text === m.text) return;
     clean ??= page.messages.slice();
@@ -633,10 +636,8 @@ function formatLiveTermPreview(lines, maxLines = 14) {
 
 function parseInteractivePrompt(lines) {
   if (!Array.isArray(lines) || !lines.length) return null;
-  const cleaned = lines
-    .slice(-48)
-    .map(l => String(l ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd()
-      .replace(/^\s*[│┃]/,'').replace(/[│┃]$/,'').trimEnd());
+  const cleaned = lines.slice(-48).map(l => String(l ?? '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd()
+    .replace(/^\s*[│┃]/,'').replace(/[│┃]$/,'').trimEnd());
   while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
   if (cleaned.length < 3) return null;
 
@@ -716,12 +717,6 @@ function parseInteractivePrompt(lines) {
   const multi = /space\s+toggle.*enter\s+submit/i.test(tailText);
   const key = JSON.stringify([question, selectedIndex, choices.map(c => c.label), multi]);
   return { question, choices, selectedIndex, key, multi };
-}
-
-function activeChatPrompt(read, lines, agent) {
-  const prompt = parseInteractivePrompt(read?.ok ? (read.inputLines?.length ? read.inputLines : read.lines) : lines);
-  if (prompt?.bullet && !prompt.active && agent === 'codex' && !read?.needsInput && !read?.responseKind) return null;
-  return prompt;
 }
 
 // Keep the latest turns mounted. The observer expands the window for short rows.
@@ -897,10 +892,10 @@ globalThis.ChatFeed = (() => {
       return { sel: `${prefix}[${attr}="${CSS.escape(id)}"]`, offset: rect.top - top, id };
     }
   }
-  function restore(scroll, host, anchor, fallback) {
+  function restore(view, host, anchor, top) {
     const row = anchor && host.querySelector(anchor.sel);
-    if (row) scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
-    else scroll.scrollTop = fallback;
+    const dy = row ? row.getBoundingClientRect().top - view.getBoundingClientRect().top - anchor.offset : top - view.scrollTop;
+    if (dy) view.scrollTop += dy;
   }
   // Retain row anchors, actions and listeners. Park older answer bodies outside the live DOM.
   const parked = new WeakMap();
@@ -1041,12 +1036,12 @@ globalThis.ChatFeed = (() => {
         if (id != null) replaced.set(id, node);
       }
     }
-    // A replacement must not briefly shrink to the 120px offscreen placeholder.
-    // Read old heights before removing anything, and only for changed messages.
-    for (const {nodes} of next) {
-      const node = nodes[0];
-      if (!node || node.parentNode === host) continue;
-      const prior = replaced.get(messageId(node));
+    // Replacements and rows leaving the two-row tail must not shrink to the 120px estimate.
+    const tail = host.id === 'chatMsgsHost' && prev ? prev.slice(-2).filter(row => !next.slice(-2).includes(row)) : [];
+    for (const row of next) {
+      const node = row.nodes[0];
+      if (!node) continue;
+      const prior = node.parentNode === host ? tail.includes(row) && node.matches?.('.msg') && node : replaced.get(messageId(node));
       if (!prior) continue;
       const height = prior.getBoundingClientRect().height;
       if (height) node.style.containIntrinsicHeight = 'auto ' + height + 'px';
@@ -1167,10 +1162,16 @@ globalThis.ChatFeed = (() => {
   function focusReply(scroll,row) {
     row._feedUpdate = true;
     row.getAnimations().find(a => ['hub-msg-ai-in','hub-msg-mobile-in','sakuga-message'].includes(a.animationName))?.finish();
-    const align = () => { scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12; };
-    align(); let left = 5, stop = false;
-    for (const ev of ['wheel','pointerdown','keydown']) scroll.addEventListener(ev, () => { stop = true; }, { once: true, passive: true });
-    const step = () => { if (!stop && row.isConnected && scroll.isConnected && --left >= 0) { align(); requestAnimationFrame(step); } };
+    const align = () => { scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12; return scroll.scrollTop; };
+    let top = align(), left = 5;
+    const stop = new AbortController();
+    for (const ev of ['wheel','pointerdown','keydown']) scroll.addEventListener(ev, () => stop.abort(), { signal: stop.signal, passive: true });
+    const step = () => {
+      if (stop.signal.aborted || !row.isConnected || !scroll.isConnected || --left < 0) return stop.abort();
+      // A shrinking page can clamp our last alignment. Any other scroll takes precedence.
+      if (Math.abs(scroll.scrollTop - Math.min(top, scroll.scrollHeight - scroll.clientHeight)) > 1) return stop.abort();
+      top = align(); requestAnimationFrame(step);
+    };
     requestAnimationFrame(step); row.tabIndex = -1; row.focus({ preventScroll: true });
   }
   return { patch, finishDirect, locked, defer, remember, anchor, restore, clearSent, openSession, focusReply, position: key => positions.get(key),
@@ -1561,20 +1562,19 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     container.before(pinBar);
   } else msgsHost.before(pinBar);
   pinBar.parentElement.querySelector(':scope > [data-session-goal]')?.remove();
-  const goalBar=document.createElement('details');
-  goalBar.dataset.sessionGoal='';
-  goalBar.hidden=true;
-  goalBar.innerHTML='<summary></summary><div></div>';
+  const goalTarget = () => {
+    const {lt} = resolveLiveTarget();
+    return lt?.agent === 'codex' && lt.sessionId === curSid ? cardTargetFor(lt) : null;
+  };
+  const goalBar = HUB_GOAL_UI.createGoalBar(async cmd => {
+    const target = goalTarget();
+    if (!target || !cardViewActive() || !container._sendCardPrompt) return toast('실행 중인 Codex 세션을 확인하세요.');
+    const result = await container._sendCardPrompt(target, cmd, true);
+    if (cardViewActive()) void tick(true);
+    return result;
+  }, () => cardViewActive() && goalTarget()?.sessionId);
   pinBar.before(goalBar);
-  function paintGoal(goal){
-    goalBar.hidden=!goal?.objective;
-    if(goalBar.hidden){goalBar.open=false;goalBar.lastChild.textContent='';return}
-    const state={active:'진행 중',paused:'일시정지',blocked:'확인 필요',complete:'완료'}[goal.status]||'목표';
-    const label='세션 목표 · '+(goal.status==='active'?'활성':state)+' · '+goal.objective;
-    if(goalBar.firstChild.textContent===label)return;
-    goalBar.firstChild.textContent=label;
-    goalBar.lastChild.textContent=goal.objective;
-  }
+  const paintGoal = goal => HUB_GOAL_UI.paintGoal(goalBar, goal, !!goalTarget());
   let quoteRow;
   const liveHost = $('#chatLiveHost', box);
   const floatWrap = $('.chat-bottom-float', box);
@@ -1803,7 +1803,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     };
     $('[data-sc-send]', sidePop)?.addEventListener('click', sendSide);
     scIn?.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); sendSide(); }
+      if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); sendSide(); }
     });
     if (focus && !sideChatState.ac) scIn.focus({ preventScroll: true });
   };
@@ -1890,7 +1890,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
   const positionKey = () => at < 0 && curSid ? 'cli:' + curSid : '';
   const saved = ChatFeed.position(positionKey());
   const openDetails = () => ({
-
+    tools: chatToolPositions(msgsHost),
     tokens: [...msgsHost.querySelectorAll('.msg-token-usage[open]')].map(el => el.dataset.tokenTurn),
     work: [...msgsHost.querySelectorAll('.chat-work-card[open]')].map(el => el.dataset.workResult),
   });
@@ -1925,6 +1925,17 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
   let workingStartTailTs = 0;
   let workingStartedAt = 0;
   let resumedTurn = null;
+  const liveBar = () => container.closest('.chat-shell')?.querySelector('.chat-reply-bar:has(.chat-send-btn) .chat-conn-bar');
+  function reserveTurn(layout = null) {
+    resumedTurn = layout;
+    if (!layout) liveBar()?.style.removeProperty('min-height');
+    else queueMicrotask(() => { // The composer mounts after renderChat in the same task.
+      const bar = liveBar();
+      if (resumedTurn === layout && bar?.offsetWidth && bar.offsetWidth === layout.barWidth) bar.style.minHeight = layout.barHeight + 'px';
+    });
+    liveHost.style.minHeight = layout ? layout.height + 'px' : '';
+    if (layout) liveHost.setAttribute('aria-busy','true'); else liveHost.removeAttribute('aria-busy');
+  }
   let lastLiveAction = '';
   let idleSince = 0;
   const initialSeenGi = curSid && window.HUB_UX?.seen ? window.HUB_UX.seen.get(curSid) : -1;
@@ -1944,7 +1955,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     if (box.dataset.painted && container.clientHeight && !jump) {
       const follow = !detached() && ChatFeed.atEnd(container);
       const open = openDetails();
-      const keep = !follow || open.tokens.length || open.work.length;
+      const keep = !follow || open.tools.length || open.tokens.length || open.work.length;
       const anchor = !follow && ChatFeed.anchor(container, msgsHost);
       ChatFeed.remember(positionKey(), keep ? {follow,open,top:container.scrollTop,anchor,limit:msgLimit,renderedThrough} : null);
       // The live cache may have advanced past the page still on screen. Keep one small
@@ -2131,6 +2142,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
   let liveRead = 0;
   function clearLivePreview() {
     ++liveRead;
+    if (resumedTurn) reserveTurn();
     stopControl.reset();
     answerFeed.close();
     liveHost.replaceChildren();
@@ -2333,20 +2345,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         if (rawBusy || wasWorking || hint) conPreview = formatLiveTermPreview(cr.lines, 14);
       }
     }
-
     // A new CLI menu can open while the preceding turn is still marked stopped.
     const interactive = termRead?.startupHandling || (stopped && !termRead?.inputLines)
-      ? null : activeChatPrompt(termRead,conLines,lt?.agent || ag);
+      ? null : activeChatPrompt(termRead,conLines,lt?.agent || ag,messages,userRow);
     const awaitingReply = !hint && !working && !wasWorking && !finishedTurn && !interactive && !termRead?.startupBlock
       && !!(lt || conPid) && tail?.role === 'user' && tailTs > (termRead?.turnEndedAt || 0)
       && tailTs >= ((termRead?.startedAt || lt?.startedAt || 0) - 999) && Date.now() - tailTs < 120000;
     const activeWorking = !!interactive || awaitingReply || (!finishedTurn && (working || wasWorking || (!completedScreen && recent)));
     answerFeed.sync((matrix() || showLiveScreen) && activeWorking && !interactive && !stopped && lt,termRead,tail);
-    if (resumedTurn) {
-      liveHost.style.minHeight = '';
-      liveHost.removeAttribute('aria-busy');
-      resumedTurn = null;
-    }
+    if (resumedTurn) reserveTurn();
     // Removing the live output can otherwise clamp scrollTop even with auto-follow off.
     if (ChatFeed.defer(liveHost, () => tick(true))) return activeWorking;
     const alreadyStreaming = container.hasAttribute('data-streaming');
@@ -2356,7 +2363,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     else if (!box.style.minHeight && container.scrollTop > 0) {
       box.style.minHeight = Math.ceil(container.scrollTop + container.clientHeight) + 'px';
     }
-    const sendRow = container.closest('.chat-shell')?.querySelector('.chat-reply-bar:has(.chat-send-btn) .chat-conn-bar');
+    const sendRow = liveBar();
     const stopKey = [lt?.id, lt?.startedAt, conPid, curSid].join(':');
     const stopping = stopControl.observe(stopKey, stopped, finishedTurn || interactive);
     const stopButton = sendRow?.querySelector('[data-live-stop]');
@@ -2569,7 +2576,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
                 sendKeys([...arrows, 'enter'], val);
               };
               sendBtn.onclick = submitWrite;
-              inp.onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); submitWrite(); } };
+              inp.onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); submitWrite(); } };
               return;
             }
           }
@@ -2620,12 +2627,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     if (stopBtnEl) {
       if (sendRow) {
         const current = sendRow.querySelector('[data-live-stop]');
-        if (current) {
-          stopBtnEl.remove();
-          stopBtnEl = current;
-        } else {
-          sendRow.insertBefore(stopBtnEl, sendRow.querySelector('[data-chat-tools]'));
-        }
+        if (current) { stopBtnEl.remove(); stopBtnEl = current; }
+        else sendRow.insertBefore(stopBtnEl, sendRow.querySelector('[data-chat-tools]'));
       }
       stopControl.paint(stopBtnEl, stopping);
       stopBtnEl.onclick = () => stopControl.send(stopKey, stopBtnEl, () => sendLiveAction({keys:['esc']}));
@@ -3001,7 +3004,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       const directSessionKey = directKey;
       const directSig = window.HUB_DIRECT_CLI?.callsSig ? window.HUB_DIRECT_CLI.callsSig(directSessionKey) : '';
       const payloadSig = d.etag ? `etag:${d.etag}` : JSON.stringify([d.messages, d.capabilities, d.cwd]);
-      const sig = `${ag}:${payloadSig}:${d.total || 0}:${d.base || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id).join(',')}:${directSig}`;
+      const sig = `${ag}:${payloadSig}:${d.total || 0}:${d.base || 0}:${d.title || ''}:${parentSig}:${childSig}:${d.usageRev || ''}:${pendingWork ? 1 : 0}:${regionSignature}:${verification.map(run => run.id + ':' + run.current).join(',')}:${directSig}`;
       return { sig, base, parentSig, childSig, persistentVerification, verification, pendingWork, directSessionKey, directSig, workKey, target, regionCheck };
     };
     const renderTranscriptBody = (d, snapshot) => {
@@ -3108,16 +3111,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         ${jump ? '<button type="button" class="btn-latest">최신 대화로 이동</button>' : ''}
       </div>` : '';
       const open = restore?.open || openDetails();
-
-      const openTokenIds = new Set(open.tokens);
-      const openWorkIds = new Set(open.work);
+      const openTokenIds = new Set(open.tokens), openWorkIds = new Set(open.work);
       const parts = [];
-
+      const toolGroups = new Map(), turns = new Map();
       let toolBuf = [];
-      const turns = new Map();
       let clipped = b > 0;
-      let turnToolCount = 0;
-      let turnTestStatus = '';
+      let turnToolCount = 0, turnTestStatus = '';
       const PINS_KEY = 'ach.pinnedMsgs.v1';
       const readAllPins = () => { try { const p = JSON.parse(localStorage.getItem(PINS_KEY) || '{}'); return p && typeof p === 'object' ? p : {}; } catch { return {}; } };
       const getPins = () => { const all = readAllPins(); return Array.isArray(all[curSid]) ? all[curSid] : []; };
@@ -3133,13 +3132,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       const flushTools = () => {
         if (!toolBuf.length) return;
         turnToolCount += toolBuf.length;
-        for (const x of toolBuf) {
-          const tStr = String(x.m.text || '');
-          if (/\b(?:node\s+--test|npm\s+test|pytest|cargo\s+test|go\s+test)\b/i.test(tStr)) {
-            if (/\b(?:fail\s+[1-9]|[1-9]\d*\s+failing|AssertionError|exit code [1-9])\b/i.test(tStr)) turnTestStatus = 'fail';
-            else if (/\b(?:pass|0 failed|ok)\b/i.test(tStr) && turnTestStatus !== 'fail') turnTestStatus = 'pass';
-          }
-        }
+        parts.push(...renderChatToolGroup(toolGroups, open.tools, toolBuf, branchChipsHTML));
+        turnTestStatus = chatToolTestStatus(toolBuf, turnTestStatus);
         toolBuf = [];
       };
       let lastDay = '';
@@ -3201,12 +3195,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
         }).join('');
         return `<details class="msg-token-usage msg-terminal-events" data-token-turn="${no}"${openTokenIds.has(no) ? ' open' : ''}><summary>${en ? 'Terminal activity' : '터미널 기록'} · ${entries.length}</summary>${items}</details>`;
       }
+      const lastAsk = d.messages.findLastIndex(m => m.role==='user' || m.userQuestions || m.codexTurnId || m.workResult);
       d.messages.forEach((m, k) => {
         const tool = m.role === 'assistant' && m.text.startsWith('⚙');
         const gi = b + k;
         const tgt = jump && gi === at;
-        if (tool && !tgt) { toolBuf.push({ m, gi }); return; }
         const rawTxt = String(m.text || '').replace(/<external_codex_apps_[^>]*>[\s\S]*?<\/external_codex_apps_[^>]*>/gi, '').trim();
+        if (tool && !tgt && !m.userQuestions?.length && !/^⚙\s*\[(?:설정|터미널)/.test(rawTxt)) {
+          toolBuf.push({ m: { text: rawTxt }, gi }); return;
+        }
         // Hidden SMART reports keep their transcript index, but do not split a tool run.
         if (!rawTxt && m.role === 'assistant') return;
         flushTools();
@@ -3242,7 +3239,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
           const text = rawTxt.slice(dotAction[0].length);
           parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}"><span class="badge">Dot · ${esc(dotAction[1])} · ${esc(dotAction[2])}</span><div class="msg-body">${linkPaths(hl(text, terms))}</div></div>${branchChipsHTML(gi)}`);
         } else if (tool) {
-          parts.push(`<div class="msg tool${tgt ? ' target' : ''}" data-mi="${k}">${linkPaths(hl(rawTxt, terms))}</div>${branchChipsHTML(gi)}`);
+          const asks = m.userQuestions?.length && chatQuestionsHTML(m.userQuestions, k===lastAsk && b+d.messages.length===d.total && rawTxt.endsWith('_async'));
+          parts.push(`<div class="msg ${asks ? 'assistant' : 'tool'}${tgt ? ' target' : ''}" data-mi="${k}">${asks ? `<div class="msg-col"><div class="msg-bubble">${asks}</div></div>` : linkPaths(hl(rawTxt, terms))}</div>${branchChipsHTML(gi)}`);
         } else if (m.role === 'user') {
           resultRequest = rawTxt;
           clipped = false;
@@ -3271,7 +3269,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
           const runs = runsByMessage.get(gi) || [];
           const lastRuns = runs.filter((run, i) => runs.findIndex(r => r.group === run.group) === i);
           const imageRun = lastRuns.find(run => run.kind === 'image');
-          const observation = imageRun ? { ...imageRun.criteria, ...imageRun.evidence, thumbnail: imageRun.thumbnail, runId: imageRun.id,
+          const observation = imageRun ? imageRun.current === false ? null : { ...imageRun.criteria, ...imageRun.evidence, thumbnail: imageRun.thumbnail, runId: imageRun.id,
             item: { path: imageRun.path, name: base(imageRun.path), kind: 'image' }, url: artUrl(curSid, imageRun.path) }
             : observedRegionCheck(curSid, m, gi);
           const workResult = m.workResult?.pending && pendingWork && k === d.messages.length - 1 ? null : m.workResult;
@@ -3306,7 +3304,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
             : '';
           turnToolCount = 0;
           turnTestStatus = '';
-          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(m.agent || ag)}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(authorName(m.agent || ag))}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}<button class="ghost icon-btn btn-sm" data-memory-mi="${k}" aria-label="프로젝트 기억 저장 및 이어받기" title="프로젝트 기억 저장 및 이어받기">${ICO.file || '기억'}</button>${forkBtn}${copyBtn}${moreBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image').map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
+          parts.push(`<div class="msg assistant${tgt ? ' target' : ''}${isPinned ? ' msg-pinned' : ''}" data-mi="${k}" data-gi="${gi}"><div class="msg-av">${agentIcon(m.agent || ag)}</div><div class="msg-col"><div class="msg-hd"><span class="w-role">${esc(authorName(m.agent || ag))}</span>${when ? `<span class="w-ts">${esc(when)}</span>` : ''}${editedBadge}<span style="flex:1"></span><span class="msg-acts">${pinBtn}${quoteBtn}<button class="ghost icon-btn btn-sm" data-memory-mi="${k}" aria-label="프로젝트 기억 저장 및 이어받기" title="프로젝트 기억 저장 및 이어받기">${ICO.file || '기억'}</button>${forkBtn}${copyBtn}${moreBtn}</span></div><div class="msg-bubble">${bodyHtml}</div>${planCard}${chatWorkOutcomeHTML(workResult)}${chatRegionOutcomeHTML(observation)}${lastRuns.filter(run => run.kind !== 'image' || run.current === false).map(savedVerificationHTML).join('')}${verificationHistoryHTML(runs)}${details}${turnFoot}${branchChipsHTML(gi)}</div></div>`);
           if (lazyAnswers && k < d.messages.length-chatEagerRows && !tgt && !isPinned && !withPreview &&
               (eagerCenter == null || Math.abs(gi-Number(eagerCenter))>chatAnchorRadius) &&
               !runs.length && !workResult && !terminalEvents && !branchesByIdx.has(gi) && !/<(?:button|img|iframe|details|input|video)\b/i.test(bodyHtml))
@@ -3330,7 +3328,7 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       renderedTurns = turns;
       ChatFeed.patch(msgsHost, [lineageBanner, olderBanner, ...parts,
         !parts.length && '<div class="empty">메시지 없음</div>', more],lazyAnswers);
-
+      syncToolGroups(msgsHost, toolGroups, terms);
       lastSig = sig;
       msgsHost._hasDirectCalls = directCalls.length > 0;
       msgsHost._directSig = snapshot.directSig;
@@ -3597,6 +3595,8 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
           }
       };
       msgsHost.onclick = (e) => {
+        const answer = e.target.closest('[data-question-draft]');
+        if (answer) return stageCardPrompt(answer.querySelector('.chat-prompt-lbl').textContent);
         const pin = e.target.closest('button[data-pin-gi]');
         if (pin) return togglePin(pin);
         const reference = e.target.closest('[data-reference-index]');
@@ -3781,15 +3781,15 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       let lastScrollHeight = 0;
       const syncChatBottom = () => {
         if (!v.isConnected || !floatWrap.isConnected) return;
-        const dist = v.scrollHeight - v.scrollTop - v.clientHeight;
-        const sh = v.scrollHeight, shrunk = lastScrollHeight > 0 && sh < lastScrollHeight;
-        const movingUp = !shrunk && v.scrollTop < lastScrollTop;
+        const sh = v.scrollHeight, dist = sh - v.scrollTop - v.clientHeight;
+        const shrink = Math.max(0, lastScrollHeight - sh);
+        const movingUp = v.scrollTop < lastScrollTop - shrink;
         lastScrollHeight = sh;
         if (dist <= 8 && !detached()) {
           stickyBottom = true;
           if (!deferredRender) { renderedThrough = pageEnd; newReplies = []; }
         }
-        else if (movingUp || (!shrunk && v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
+        else if (movingUp || (!shrink && v.hasAttribute('data-streaming') && v.scrollTop !== lastScrollTop)) stickyBottom = false;
         lastScrollTop = v.scrollTop;
         v.toggleAttribute('data-reading-history', !stickyBottom && !!msgsHost._answerWindow);
         const showChip = dist > 8 || jump || deferredRender;
@@ -3879,15 +3879,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       ? nextChatPaint() : null;
     if (cached) {
       // Only reserve space for this running turn. Never cache terminal text or controls.
-      const { lt } = resolveLiveTarget();
-      const layout = cached.live;
+      const { lt } = resolveLiveTarget(), layout = cached.live;
       if (layout && lt && (lt.status === 'busy' || lt.turnActive) && lt.id === layout.id
         && lt.startedAt === layout.start && (lt.lastInputAt || 0) === layout.inputAt
-        && !(lt.turnEndedAt >= layout.since) && logVisible() === layout.show) {
-        resumedTurn = layout;
-        liveHost.style.minHeight = layout.height + 'px';
-        liveHost.setAttribute('aria-busy', 'true');
-      }
+        && !(lt.turnEndedAt >= layout.since) && logVisible() === layout.show) reserveTurn(layout);
       let fresh = false;
       if (shellPaint) {
         // Fetch the terminal now, but let the composer paint before parsing history.
@@ -4033,9 +4028,10 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
       const entry = chatTranscriptCache.get(cacheKey);
       if (gen === viewGen && entry?.data === d && container.isConnected) {
         const { lt } = resolveLiveTarget();
+        const bar = working && wasWorking ? liveBar() : null;
         entry.live = working && wasWorking && lt && !container._liveChatHints?.length
           ? { id: lt.id, start: lt.startedAt, inputAt: lt.lastInputAt || 0, since: workingStartedAt,
-              show: logVisible(), height: liveHost.getBoundingClientRect().height }
+              show: logVisible(), height: liveHost.getBoundingClientRect().height, barWidth: bar?.offsetWidth, barHeight: bar?.offsetHeight }
           : null;
       }
       schedulePoll(working || failedReads.size > 0);
@@ -4101,13 +4097,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     }
   };
   function focusMsg(el, loaded = false) {
-    const seq = jumpSeq;
+    const seq = jumpSeq, cancel = new AbortController();
     const delta = () => el.getBoundingClientRect().top - container.getBoundingClientRect().top;
     const instant = loaded || window.hubMotion.reduced() || Math.abs(delta()) > container.clientHeight * 2;
     stickyBottom = false;
     window.hubStyleFx?.chatInk?.(container, loaded || delta() < 0 ? -1 : 1);
     container.scrollBy({ top: delta(), behavior: instant ? 'instant' : 'smooth' });
-    const cancel = new AbortController();
     for (const event of ['wheel','touchstart','pointerdown','keydown'])
       container.addEventListener(event, () => cancel.abort(), { signal: cancel.signal, passive: true });
     const end = performance.now() + (instant ? 260 : 750);
@@ -4115,10 +4110,12 @@ async function renderChat(sid, gen, at = -1, terms = [], hostEl = null, initialP
     function settle() {
       if (cancel.signal.aborted || seq !== jumpSeq || gen !== viewGen || !el.isConnected) return cancel.abort();
       const diff = delta();
-      // Rows using content-visibility replace estimated heights after scrolling.
-      if (instant && Math.abs(diff) > 1 && !stickyBottom) container.scrollTop += diff;
-      if (++frames < 5 || (!instant && Math.abs(diff) > 2 && performance.now() < end))
-        return requestAnimationFrame(settle);
+      // Wait for stable frames as content-visibility replaces estimates.
+      if (instant && (diff < -1 || diff > 1 && !stickyBottom)) {
+        container.scrollTop += diff;
+        if (performance.now() < end) frames = 0;
+      }
+      if (++frames < 5 || !instant && Math.abs(diff) > 2 && performance.now() < end) return requestAnimationFrame(settle);
       cancel.abort();
       if (Math.abs(delta()) > container.clientHeight) return;
       msgsHost.querySelector('.msg-jump-flash')?.classList.remove('msg-jump-flash');
@@ -4245,14 +4242,8 @@ function md(src, linkFiles = false) {
     const withMdLinks = masked
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, lbl, href) =>
         stashLink(`<a href="${href}" target="_blank" rel="noopener noreferrer">${fmtLabel(lbl)}</a>`))
-      .replace(/\[([^\]]+)\]\(file:\/\/\/?([^)#]+?)(?:#([^)\s]*))?\)/gi, (_, lbl, rawPath, hash) => {
-        const cleanPath = rawPath.replace(/\//g, '\\');
-        const reference = sessionReferenceName(decodeFileLink(cleanPath));
-        const lm = hash ? /L(\d+)/i.exec(hash) : null;
-        const lineAttr = lm ? ` data-aline="${lm[1]}"` : '';
-        const attrs = reference ? `data-session-ref="${reference}"` : `draggable="true" title="${cleanPath}${lm ? `:${lm[1]}` : ''}"`;
-        return stashLink(`<a href="#" class="filechip artlink" data-apath="${cleanPath}" data-file-url="1" ${attrs}${lineAttr}>${reference ? '세션 참조' : fmtLabel(lbl)}</a>`);
-      })
+      .replace(/\[([^\]\n]+)\]\((?!conversation:\/\/)([^()\n]+)\)/gi, (all, lbl, target) =>
+        stashLink(linkedFileChip(target, fmtLabel(lbl)) || all))
       .replace(/\[([^\]]+)\]\(conversation:\/\/([a-z0-9-]{8,80})\)/gi, (_, lbl, id) =>
         stashLink(`<a href="#" class="filechip" data-open-reference-session="${id}">${fmtLabel(lbl)}</a>`))
       .replace(/^Hub 세션 ([a-z0-9-]{8,80}) 기록 참조$/i, (_, id) =>

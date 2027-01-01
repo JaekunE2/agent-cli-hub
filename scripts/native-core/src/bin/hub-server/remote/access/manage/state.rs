@@ -19,11 +19,15 @@ pub(super) fn port(v:&V,off:bool)->Result<u16>{
     Ok(n as u16)
 }
 impl Runtime{
-    pub(super) fn share(&self)->Result<V>{
+    pub(super) fn share(&self,h:&Hub)->Result<V>{
         let mut links=Vec::new();
         let mut urls=Vec::new();
-        for g in self.https.iter().chain(self.vpn.values()).filter(|g|!g.stopped()){
+        // The QR is for the first link. Match the phone drawer's preference order.
+        let mut vpn:Vec<_>=self.vpn.iter().collect();
+        vpn.sort_by_key(|(addr,_)|!vpn::tailscale(addr.ip()));
+        for g in self.https.iter().chain(vpn.into_iter().map(|(_,g)|g)).filter(|g|!g.stopped()){
             let mut a=g.auth.lock().unwrap();
+            if !a.ready||a.expired()||a.origin.is_empty(){continue}
             links.push(a.link()?);
             urls.push(format!("{}/",a.origin))
         }
@@ -32,6 +36,7 @@ impl Runtime{
         let qr=links.first().and_then(|s|crate::relay::qr_image(s)).and_then(|v|
             STANDARD.decode(v.split_once(',')?.1).ok().and_then(|v|String::from_utf8(v).ok()));
         Ok(json!({"nativeRemote":true,"pinnedPwa":pinned,"enabled":true,"listening":!links.is_empty(),"urls":urls,
+            "relayFallback":if links.is_empty(){h.relay.phone_link()}else{None},
             "targets":links,"qr":qr,"tailscaleInstalled":tail::exe().is_some(),"validForSeconds":300}))
     }
 }

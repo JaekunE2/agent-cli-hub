@@ -16,7 +16,17 @@ pub(super) async fn run(c:&Client,a:&Args)->Result<()>{
     let r=if let Some(suffix)=query::path(a,sub){
         c.get(&format!("{base}{suffix}")).await?
     }else{
-        let (path,body)=write::request(a,sub)?;
+        let (path,mut body)=write::request(a,sub)?;
+        if matches!(sub,"claim"|"release"){
+            let id=if a.pos(2).is_empty(){a.get("task")}else{a.pos(2)};
+            let snapshot=c.get(&base).await?;
+            let board=&snapshot["taskBoard"];
+            if board.is_object(){
+                body["expectedRevision"]=board["tasks"][id]["revision"].clone();
+                body["projectRevision"]=board["projectRevision"].clone();
+                numbers(a,&mut body,&[("rev","expectedRevision")])?;
+            }
+        }
         c.post(&format!("{base}/{path}"),body).await?
     };
     if matches!(sub,"ask"|"delegate"|"review-request"){

@@ -6,6 +6,10 @@ impl Job {
         let live = self.live.lock().map_err(|_| IO)?;
         Ok(view::make(&live.doc,Some(&live),q))
     }
+    pub fn provider_report(&self,report:V)->Result<()>{
+        self.live.lock().map_err(|_|IO)?.provider_report=report;
+        Ok(())
+    }
     pub fn reply(&self) -> Result<String> {
         self.reply_from(0,150000)
     }

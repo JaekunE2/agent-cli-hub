@@ -29,20 +29,30 @@ pub(super) async fn run(job:&Arc<Job>,stop:watch::Receiver<bool>,token:&str,name
     let (owner,key,token)=(job.clone(),name.to_owned(),token.to_owned());
     let args=if raw.len()>256000{None}else{serde_json::from_str(raw).ok().and_then(|v|
         tool_args::prepare(name,v,&spec).ok())};
-    let result=spawn_blocking(move||{
-        if command{command::run(&owner,stop,token,args.ok_or(command::INVALID)?)}
-        else{approval::run(&owner,stop,token,key,args.ok_or(approval::UNSAFE)?)}
-    }).await.map_err(|_|IO)?;
-    match result{
-        Ok(out) if command=>{
-            if out["ok"]==true{job.tool(name,"done")?}
-            else{job.rejected(name,"execution","프로그램이 오류로 종료됐습니다.")?}
-            Ok(out.to_string())
+    job.blocking_change(move||{
+        let result=if command{
+            args.ok_or(command::INVALID).and_then(|a|command::run(&owner,stop.clone(),token,a))
+        }else{
+            args.ok_or(approval::UNSAFE).and_then(|a|approval::run(&owner,stop.clone(),token,key.clone(),a))
+        };
+        let interrupted=*owner.cancel().borrow()||*stop.borrow();
+        match result{
+            Ok(out)=>{
+                if command{
+                    if out["ok"]==true{owner.tool(&key,"done")?}
+                    else{owner.rejected(&key,"execution","프로그램이 오류로 종료됐습니다.")?}
+                }
+                Ok(out.to_string())
+            }
+            Err(e)=>{
+                if interrupted&&(e==CONFLICT||e==command::DECLINED||e==approval::DECLINED){
+                    owner.tool(&key,"stopped")?
+                }else{
+                    let reason=if e.0.is_server_error(){"execution"}else{"denied"};
+                    owner.rejected(&key,reason,e.1)?
+                }
+                Err(e)
+            }
         }
-        Ok(out)=>Ok(out.to_string()),
-        Err(e)=>{
-            job.rejected(name,"denied",e.1)?;
-            Err(e)
-        }
-    }
+    }).await
 }

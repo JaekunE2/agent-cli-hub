@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {randomUUID}=require('node:crypto');
-require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd})=>{
+require('./native-schedule-terminal.cjs')(async({post,get,pty,buf,restart,until,cwd})=>{
   const spec={name:'test',prompt:'hello',target:{sessionId:'sample'},trigger:{kind:'interval',everyMinutes:5}};
   const {item}=await (await post('',spec)).json();
   const route='/'+item.id;
@@ -20,10 +20,14 @@ require('./native-schedule-terminal.cjs')(async({post,pty,buf,restart,until,cwd}
   assert.equal(issue().kind,'schedule');
   assert.equal(issue().count,1);
   assert.equal((await run(randomUUID())).status,409);
+  assert.equal((await get('')).items[0].confirmationRequired,true);
+  assert.equal((await get(route+'/runs')).confirmation.id,job.id);
+  assert.equal((await post(route,{revision:1},'DELETE')).status,409);
   const confirm=runId=>post(route+'/confirm-ended',{revision:1,runId});
   assert.equal((await confirm(randomUUID())).status,409);
   assert.equal((await confirm(job.id)).status,200);
   assert.equal(latest().reason,'USER_CONFIRMED_END');
+  assert.equal((await get(route+'/runs')).confirmation,undefined);
   assert.equal((await confirm(job.id)).status,409);
   assert.equal((await run(key)).status,200);
   assert.equal((await buf()).match(/received/g).length,1);

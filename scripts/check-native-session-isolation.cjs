@@ -14,7 +14,9 @@ async function run(cases){
   git('init','-q');git('add','.');
   git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
   fs.writeFileSync(item,'local changes');
-  fs.writeFileSync(dir+'/claude.cmd','@echo off\r\n"'+process.execPath+'" -e "setTimeout(()=>{},5500)"\r\n');
+  // Keep the source alive through Git and relay checks, including under build load.
+  const stub="setInterval(()=>{if(require('fs').existsSync(process.argv[1]))process.exit(0)},100);setTimeout(()=>process.exit(2),90000)";
+  fs.writeFileSync(dir+'/claude.cmd','@echo off\r\n"'+process.execPath+'" -e "'+stub+'" "%~dp0fixture-complete"\r\n');
   cases.seed?.({dir,work,sub});
   if(cases.relay)relay=await require('./native-session-isolation-relay.cjs')(dir);
   let h;
@@ -33,6 +35,7 @@ async function run(cases){
   };
   try{await cases({dir,sub,work,git,post,h,key,relay:relay?.request})}
   finally{
+    fs.writeFileSync(dir+'/fixture-complete','');
     for(let i=0;i<200;i++){
       const {terms}=await(await h.api('overview')).json();
       if(terms.every(t=>t.exited!==null))break;

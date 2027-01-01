@@ -3,9 +3,13 @@ use sha2::{Digest,Sha256};
 pub(super) mod snapshot;
 pub(super) mod env;
 mod local;
+mod api;
 mod creator;
+mod merged;
 mod options;
+mod material;
 mod review;
+mod autofix;
 pub use review::review;
 mod batch;
 mod evaluate;
@@ -49,11 +53,9 @@ pub fn run(batch:bool,post:bool,b:&V)->R<V>{
     let probe=env::probe(&root);
     let configured=s(&probe,"runner");
     let ready=probe["skillevaluatorReady"]==true;
-    let runner=if configured=="creator"{"creator"}else if configured=="skillevaluator"{
+    let runner=if configured=="merged"{"merged"}else if configured=="creator"{"creator"}else if configured=="skillevaluator"{
         if !ready{return Err((Code::SERVICE_UNAVAILABLE,"SkillEvaluator(uvx)가 준비되지 않았습니다. `npm --prefix hub run skill:setup`을 실행하거나 '자동'/'로컬 정적 규칙'을 선택하세요."))}
         "skillevaluator"
-    }else if matches!(configured,"cli"|"api"){
-        return Err((Code::NOT_IMPLEMENTED,"선택한 CLI/API 스킬 검사기는 아직 연결되지 않았습니다. '자동' 또는 '로컬 정적 규칙'을 선택하세요."))
     }else if configured=="auto"&&ready{
         "skillevaluator"
     }else{
@@ -76,7 +78,7 @@ pub fn run(batch:bool,post:bool,b:&V)->R<V>{
         }
     };
     if !fallback_reason.is_empty()&&check.is_object(){check["fallbackReason"]=json!(fallback_reason)}
-    Ok(json!({"ok":true,"check":check}))
+    Ok(json!({"ok":true,"check":check,"reviewRequired":matches!(configured,"cli"|"api")}))
 }
 fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str,rules:&V)->R<V>{
     let mut checks=vec![];
@@ -84,7 +86,7 @@ fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str,rules:&V)->
     let mut missing=vec![];
     let mut errors=0u64;
     let mut warnings=0u64;
-    let mut min_score:Option<i64>=None;
+    let mut min_score:Option<f64>=None;
     let mut failed=false;
     for target in targets{
         let label=target.file_name().and_then(|s|s.to_str()).unwrap_or_default().to_owned();
@@ -92,7 +94,7 @@ fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str,rules:&V)->
         if s(&c,"status")!="passed"{failed=true}
         errors+=c["errors"].as_u64().unwrap_or(0);
         warnings+=c["warnings"].as_u64().unwrap_or(0);
-        if let Some(sc)=c["score"].as_i64(){min_score=Some(min_score.map_or(sc,|p|p.min(sc)))}
+        if let Some(sc)=c["score"].as_f64(){min_score=Some(min_score.map_or(sc,|p|p.min(sc)))}
         checks.push(json!({"name":label,"status":c["status"]}));
         for mut i in c["issues"].as_array().cloned().unwrap_or_default(){
             if let Some(rule)=i["rule"].as_str(){i["rule"]=json!(format!("{label}:{rule}"))}
@@ -106,10 +108,10 @@ fn aggregate(root:&Path,targets:&[PathBuf],security:bool,runner:&str,rules:&V)->
         "errors":errors,"warnings":warnings,"missing":missing}))
 }
 fn one(root:&Path,id:&Path,draft:Option<&str>,security:bool,reuse:bool,runner:&str,rules:&V)->R<V>{
-    let tag=if runner!="skillevaluator"{format!("{runner}-v3-{rules}")}else{"1.5.0-basic-v2".to_owned()};
+    let tag=if runner!="skillevaluator"{format!("{runner}-v4-{rules}")}else{"1.5.0-supply-v4".to_owned()};
     let cache=folder(root).join(format!("{}.json",hash(&format!("{tag}:{}",id.to_string_lossy()))));
     let v=snapshot::get(&root.join("skills").join(id),draft.is_some())?;
-    if reuse{
+    if reuse&&!security&&draft.is_none(){
         if let Ok(Some(mut row))=File::open(&cache)?.read(){
             if row["hash"]==v.hash&&row["check"].is_object(){
                 row["skipped"]=json!(true);
@@ -120,9 +122,20 @@ fn one(root:&Path,id:&Path,draft:Option<&str>,security:bool,reuse:bool,runner:&s
     let check=if runner!="skillevaluator"{
         let mut out=local::run(id,&v,draft,rules)?;
         if runner=="creator"{creator::apply(&v,draft,&mut out)?}
+        if runner=="merged"{
+            if creator::apply(&v,draft,&mut out).is_err(){merged::missing(&mut out,"skill-creator")}
+            match evaluate::run(id,&v,draft,security){
+                Ok(other)=>merged::combine(&mut out,other),
+                Err(_)=>merged::missing(&mut out,"NVIDIA SkillEvaluator"),
+            }
+            out["engine"]=json!("merged");
+        }
         out
     }else{
-        evaluate::run(id,&v,draft,security)?
+        let local=local::run(id,&v,draft,rules)?;
+        let mut out=evaluate::run(id,&v,draft,security)?;
+        report::supply(&mut out,&local)?;
+        out
     };
     let done=matches!(s(&check,"status"),"passed"|"failed")&&check["missing"]==json!([]);
     let row=json!({"hash":v.hash,"check":check,"at":crate::usage::millis()});

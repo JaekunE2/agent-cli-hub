@@ -1,0 +1,57 @@
+'use strict';
+const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=';
+module.exports=async({p,field,get,option,click,check,dismiss})=>{
+  const transfer=(type,empty=false)=>field.evaluate((el,{type,image})=>{
+    const dt=new DataTransfer(),bytes=Uint8Array.from(atob(image),v=>v.charCodeAt(0));
+    dt.items.add(new File([bytes],'합성.png',{type:'image/png'}));
+    const opts={bubbles:true,cancelable:true,dataTransfer:dt,clipboardData:dt};
+    el.dispatchEvent(type==='drop'?new DragEvent(type,opts):new ClipboardEvent(type,opts));
+  },{type,image:empty?'':image});
+  const status=get('.wk-status');
+  await field.fill('초안');
+  await transfer('paste',true);
+  check((await status.innerText()).includes('16MB')&&await field.inputValue()==='초안','empty file rejection');
+  await field.press('End');
+  const picker=p.waitForEvent('filechooser');
+  await click(await option('[data-image]'));
+  await (await picker).setFiles({name:'합성.png',mimeType:'image/png',buffer:Buffer.from(image,'base64')});
+  const tray=get('.wk-tray button'),form=get('.wk-menu form');
+  await tray.waitFor();
+  const before=await field.inputValue();
+  check(before.includes('합성.png')&&await status.textContent()==='','image upload retry');
+  await click(tray);
+  await form.locator('input').fill('취소한 설명');
+  await click(form.locator('[value=cancel]'));
+  await form.waitFor({state:'detached'});
+  check(await field.inputValue()===before,'cancel image edits');
+  await click(tray);
+  await form.locator('input').fill('수정 설명');
+  await form.locator('select').last().selectOption('right');
+  await click(form.locator('[value=apply]'));
+  await form.waitFor({state:'detached'});
+  const after=await field.inputValue();
+  check(after.includes('수정 설명')&&after.includes('-right)'),'image caption and alignment');
+  await field.fill('보존할 초안');
+  let finish,count=0,saved=0;
+  const observe=r=>{if(r.method()==='POST'&&new URL(r.url()).pathname.endsWith('wiki'))saved++};
+  p.on('request',observe);
+  const waiting=new Promise(resolve=>finish=resolve);
+  const gate=async route=>{count++;await waiting;await route.continue()};
+  const path=new URL(p.url()).origin+'/api/wiki-media';
+  await p.route(path,gate);
+  try{
+    await transfer('drop');
+    check(await get('.wk-editor').getAttribute('aria-busy')==='true','upload progress');
+    await field.press('Control+s');
+    await dismiss('첨부가 끝나면 저장');
+    await transfer('paste');
+    await dismiss('앞선 첨부를 마친');
+    await field.fill('변경한 초안');
+  }finally{finish()}
+  await get('.wk-editor[aria-busy]').waitFor({state:'detached'});
+  p.off('request',observe);
+  check(!saved,'no save during upload');
+  await p.unroute(path,gate);
+  await dismiss('본문이 변경됐습니다');
+  check(count===1&&await field.inputValue()==='변경한 초안','busy and stale upload');
+};

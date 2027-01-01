@@ -1,5 +1,5 @@
 'use strict';
-const {chromium}=require('playwright');
+const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
 const assert=require('node:assert/strict');
 (async()=>{
   const {app,data}=await require('./chat-session-fixture')();
@@ -55,6 +55,9 @@ const assert=require('node:assert/strict');
     await run.evaluate(btn=>btn.onclick());
     assert.equal(writes.length,2);
     assert.deepEqual(errors,[]);
+    await p.context().close();
     console.log('plan delivery OK');
+    for(const mode of ['auto','cancel','receipt','relock','echo'])
+      await require('./chat-plan-retry.cjs')(b,app,data,target,mode);
   } finally { await b.close();await app.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

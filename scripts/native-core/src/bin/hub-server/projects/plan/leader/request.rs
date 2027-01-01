@@ -29,7 +29,11 @@ pub(super) fn open(h:&Hub,mut b:V,put:bool,relay:bool)->Result<Action>{
     let prompt=clean(text(&b["prompt"]).trim(),&h.auth.token);
     if prompt.is_empty()||prompt.encode_utf16().count()>6000{return Err(bad())}
     if let Some(old)=prior{
-        if old["prompt"]!=prompt{return Err(stale())}
+        if old["prompt"]!=prompt{
+            let (status,Json(mut error))=stale();
+            error["delivery"]=json!("not-sent");
+            return Err((status,Json(error)))
+        }
         return Ok(Action::Return(display::result(&project,&old)))
     }
     let size=b["taskSize"].as_str().unwrap_or("auto");

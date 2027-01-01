@@ -14,7 +14,7 @@ function viewSchedules() {
   const notice = $('[data-schedule-note]', view);
   const error = $('[data-schedule-error]', view);
   const create = $('[data-schedule-create]', $('#bar'));
-  let items = [], capabilities = [], apps = [], activateOnSave = false;
+  let items = [], capabilities = [], apps = [], activateOnSave = false, support = {};
   let writable=false;
   let requestedHistory = state.sel.id;
   let history, editor, stopped, busy, refreshTask, queued;
@@ -36,8 +36,8 @@ function viewSchedules() {
     const focused = document.activeElement;
     const prevSearch = focused?.matches('[data-sch-search]') ? focused.selectionStart : null;
     const filtered = items.filter((it) => {
-      if (filterState === 'failed' && !scheduleNeedsCheck(it.lastRun)) return false;
-      if (filterState === 'active' && it.state !== 'active') return false;
+      if (filterState === 'failed' && !scheduleRequiresReview(it)) return false;
+      if (filterState === 'active' && !scheduleIsActive(it)) return false;
       if (filterState === 'paused' && it.state === 'active') return false;
       if (filterState === 'held' && !it.held) return false;
       if (filterQuery) {
@@ -48,20 +48,21 @@ function viewSchedules() {
       return true;
     });
     const filter = (value, title, count) => `<button type="button" data-sch-filt="${value}" aria-pressed="${filterState === value}" class="${filterState === value ? 'on' : ''}">${title} <span class="seg-cnt">${count}</span></button>`;
-    const activeCount = items.filter(x => x.state === 'active').length;
+    const activeCount = items.filter(scheduleIsActive).length;
+    const pausedCount = items.filter(x => x.state !== 'active').length;
     const heldCount = items.filter(x => x.held).length;
     const toolbar = items.length ? `<div class="schedule-toolbar">
       <div class="seg" role="group" aria-label="스케줄 상태 필터">
         ${filter('all', '전체', items.length)}
         ${filter('active', '활성', activeCount)}
-        ${filter('paused', '일시정지', items.length - activeCount)}
+        ${filter('paused', '일시정지', pausedCount)}
         ${filter('held', '보류 중', heldCount)}
-        ${items.some(s=>scheduleNeedsCheck(s.lastRun)) ? filter('failed','확인',items.filter(s=>scheduleNeedsCheck(s.lastRun)).length) : ''}
+        ${items.some(scheduleRequiresReview) ? filter('failed','확인',items.filter(scheduleRequiresReview).length) : ''}
       </div>
       <input type="search" class="btn-sm" data-sch-search placeholder="스케줄 이름 · 경로 검색…" value="${esc(filterQuery)}" aria-label="스케줄 검색">
     </div>` : '';
     const closed = new Set([...list.querySelectorAll('[data-flow]:not([open])')].map(x=>x.dataset.flow));
-    const html = toolbar + scheduleRows(filtered, capabilities, writable, busy, state.projects, items.length > 0, apps, items);
+    const html = toolbar + scheduleRows(filtered, capabilities, writable, busy, state.projects, items.length > 0, apps, items, support);
     if (list._html === html) return;
     const previousSearch = list.querySelector('[data-sch-search]');
     list.innerHTML = html;
@@ -104,11 +105,13 @@ function viewSchedules() {
           if (!Array.isArray(result?.items)) throw Error('스케줄 응답을 확인할 수 없습니다.');
           items = result.items;
           writable=local && result.capabilities?.readOnly===false;
-          capabilities = result.capabilities?.cli || [];
+          support = result.capabilities || {};
+          capabilities = support.cli || [];
           activateOnSave = result.capabilities?.activateOnSave === true;
           apps = result.capabilities?.apps || [];
-          create.disabled = !local || !(capabilities.length || apps.length) || Boolean(busy);
-          notice.textContent = !local ? '원격 접속에서는 스케줄과 이력을 볼 수 있습니다.'
+          create.disabled = !writable || !(capabilities.length || apps.length) || Boolean(busy);
+          notice.textContent = !writable ? '읽기 전용으로 스케줄과 이력을 볼 수 있습니다.'
+            : items.some(it=>it.confirmationRequired) ? '확인이 필요한 작업이 있습니다. 실행 이력에서 종료 여부를 확인하세요.'
             : capabilities.some(cli => cli.available) || apps.length ? '' : '스케줄 실행기를 사용할 수 없습니다.';
           render();
           if (requestedHistory) {
@@ -141,7 +144,7 @@ function viewSchedules() {
       if (stopped) return;
       editor?.close();
       history?.close();
-      editor = openScheduleForm({ item, defaults, projects, capabilities, apps, schedules:items, activateOnSave, onSaved: refresh, onClose: () => { editor = null; } });
+      editor = openScheduleForm({ item, defaults, projects, capabilities, support, apps, schedules:items, activateOnSave, onSaved: refresh, onClose: () => { editor = null; } });
     } catch (cause) { if (!stopped) error.textContent = cause.message; }
   };
 
@@ -188,7 +191,7 @@ function viewSchedules() {
         if (!stopped) error.textContent = cause.message;
       } finally {
         busy = null;
-        if (!stopped) { render(); create.disabled = !local || !(capabilities.length || apps.length); }
+        if (!stopped) { render(); create.disabled = !writable || !(capabilities.length || apps.length); }
       }
       return;
     }
@@ -214,12 +217,12 @@ function viewSchedules() {
     } catch (cause) {
       if (cause.code && cause.code !== 'SCHEDULE_UNAVAILABLE') runKeys.delete(item.id);
       failure = cause.message;
-      if (cause.code === 'SCHEDULE_CONFLICT') await refresh();
+      if (['SCHEDULE_CONFLICT','SCHEDULE_DUE','SCHEDULE_HELD','SCHEDULE_IN_FLIGHT'].includes(cause.code)) await refresh();
     } finally {
       busy = null;
       if (!stopped) {
         render();
-        create.disabled = !local || !(capabilities.length || apps.length);
+        create.disabled = !writable || !(capabilities.length || apps.length);
         if (failure) error.textContent = failure;
         // The user may already be on History or editing the filter when the run returns.
         if (document.activeElement === document.body) focusAction(item.id, action);
@@ -295,6 +298,18 @@ function scheduleNeedsCheck(run) {
   return run && (['failed','interrupted'].includes(run.status) || run.verificationStatus==='fail');
 }
 
+function scheduleNeedsSetup(item) {
+  return item.setupRequired || item.activationRequired || item.settingsReviewRequired;
+}
+
+function scheduleIsActive(item) {
+  return item.state === 'active' && !scheduleNeedsSetup(item);
+}
+
+function scheduleRequiresReview(item) {
+  return scheduleNeedsSetup(item) || item.confirmationRequired || scheduleNeedsCheck(item.lastRun);
+}
+
 function scheduleFailureLabel(run) {
   if (!scheduleNeedsCheck(run)) return '';
   if (run.verificationStatus==='fail') return '자동 검증 실패';
@@ -305,8 +320,9 @@ function scheduleFailureLabel(run) {
   })[run.reason] || '자세한 원인은 실행 이력에서 확인하세요.';
 }
 
-function scheduleRows(items, capabilities, local, busy, projects, hasAny = false, apps = [], schedules = items) {
-  const soonest=items.filter(item=>item.state==='active' && item.nextRunAt)
+function scheduleRows(items, capabilities, local, busy, projects, hasAny = false, apps = [], schedules = items, support = {}) {
+  const awaiting=schedules.some(item=>item.confirmationRequired);
+  const soonest=items.filter(item=>scheduleIsActive(item) && !item.held && item.nextRunAt)
     .sort((a,b)=> Date.parse(a.nextRunAt)-Date.parse(b.nextRunAt))[0];
   if (!items.length) {
     if (hasAny) return '<div class="h-empty-card"><b>조건에 맞는 스케줄이 없습니다</b><span class="ums">필터나 검색어를 변경해 보세요.</span></div>';
@@ -327,8 +343,13 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
     const isApp = Boolean(item.target.appId);
     const app = apps.find(app => app.id === item.target.appId);
     const action = app?.actions.find(action => action.id === item.target.actionId);
-    const runner = isApp ? Boolean(action) : capabilities.some(cli => cli.id === item.target.cli && cli.available);
-    const noRunnerTip = runner ? '' : isApp ? '예약에 지정된 앱 또는 실행 동작을 찾을 수 없습니다.' : '현재 스케줄 실행기가 비활성 상태여서 실행할 수 없습니다.';
+    const bound = support.sessionTargets==='live' && (item.target.sessionId || item.target.termId);
+    const runner = isApp ? Boolean(action) : bound ? (state.terms || []).some(t=>scheduleLiveTerm(t)
+      && t.sessionId===item.target.sessionId && String(t.id)===String(item.target.termId) && t.agent===item.target.cli)
+      : capabilities.some(cli => cli.id === item.target.cli && cli.available);
+    const noRunnerTip = runner ? '' : isApp ? '예약에 지정된 앱 또는 실행 동작을 찾을 수 없습니다.'
+      : bound ? '이전 연결을 사용할 수 없습니다. 열린 세션을 선택하거나 새 세션으로 변경하세요.'
+      : '현재 스케줄 실행기가 비활성 상태여서 실행할 수 없습니다.';
     const button = (action, label, disabled = false, extraCls = '', title = '') => `<button type="button" class="${extraCls}" data-schedule-action="${action}"
       data-id="${esc(item.id)}" ${disabled ? 'disabled' : ''}${title ? ` title="${esc(title)}"` : ''}>${label}</button>`;
     const sessName = item.target.sessionLabel || (item.target.sessionId ? `세션 ${item.target.sessionId.slice(0, 8)}` : (item.target.termId ? `터미널 t:${item.target.termId}` : ''));
@@ -343,29 +364,34 @@ function scheduleRows(items, capabilities, local, busy, projects, hasAny = false
     const liveLastTerm = lastTermId && (state.terms || []).find(t => String(t.id) === lastTermId && t.exited === null);
     const liveTermLink = liveLastTerm
       ? `<a href="#term:${encodeURIComponent(lastTermId)}" class="btn-sm" data-schedule-term="${esc(lastTermId)}" style="text-decoration:none;border:1px solid var(--line);padding:3px 9px;border-radius:6px">세션 보기 ↗</a>` : '';
-    const issue=scheduleFailureLabel(item.lastRun);
-    const editable=local && typeof item.prompt==='string';
+    const issue=item.confirmationRequired ? '실행 이력에서 이전 작업의 종료 여부를 확인하세요.' : scheduleFailureLabel(item.lastRun);
+    const needsSetup=scheduleNeedsSetup(item);
+    const setup=item.setupRequired ? '허브 PC에서 이 예약의 설정을 확인하세요.'
+      : item.settingsReviewRequired ? '이전 설정을 확인하세요. 편집에서 지원되는 옵션으로 변경하고 저장한 뒤 재개하세요.'
+      : '자동 실행이 꺼져 있습니다. 일시정지 후 실행 대상을 확인하고 저장한 뒤 재개하세요.';
+    const editable=local && (typeof item.prompt==='string' || isApp && Number.isInteger(item.revision));
     const history=button('history',issue && item.lastRun?.retryable?'실패 확인 · 재시도':'실행 이력',false,issue?'sch-check':'');
-    const toggle=editable ? button(active?'pause':'resume',active?'일시정지':'재개',Boolean(busy)||(!active&&!runner),'',!active?noRunnerTip:'') : '';
+    const toggle=editable ? button(active?'pause':'resume',active?'일시정지':'재개',Boolean(busy)||(!active&&(!runner||needsSetup)),'',!active?(needsSetup?setup:noRunnerTip):'') : '';
     const held = Boolean(item.held);
     const holdBtn = editable ? `<button type="button" class="${held ? 'sch-hold-active' : 'ghost'}" data-schedule-action="hold" data-id="${esc(item.id)}" aria-pressed="${held ? 'true' : 'false'}" ${busy ? 'disabled' : ''} title="${held ? '일시 보류 해제 (다음 예약부터 실행)' : '전달 일시 보류 (예약 유지, 실행 건너뜀)'}">${held ? '보류 해제' : '보류'}</button>` : '';
     const holdBadge = held ? `<span class="schedule-hold-badge" data-schedule-held="true" role="status">⏸ 보류 중${item.holdUntil ? ` · ${esc(scheduleDate(item.holdUntil, item.trigger.timeZone))}` : ''}</span>` : '';
     return `<li class="schedule-card${issue?' sch-failed':''}${held?' sch-held':''}">
       <div class="schedule-row"><h3>${esc(item.name)}</h3>
-        <span class="schedule-badge ${active ? 'ok' : 'warn'}">예약 <span>${active ? '활성' : '일시정지됨'}</span></span>${holdBadge}</div>
+        <span class="schedule-badge ${active && !needsSetup ? 'ok' : 'warn'}">예약 <span>${needsSetup ? '설정 확인 필요' : active ? '활성' : '일시정지됨'}</span></span>${holdBadge}</div>
       <p class="schedule-target" title="${esc(item.target.cwd || target)}">${esc(summary)}</p>
+      ${needsSetup ? `<p class="schedule-notice" data-sch-review-note>${esc(setup)}</p>` : ''}
       ${item.eventError ? `<p role="alert">${esc(item.eventError)}</p>` : ''}
       ${issue?`<p class="sch-issue">${esc(issue)}</p>`:''}
       ${held ? '<p class="schedule-action-note">⏸ 전달 일시 보류 중 · 예약 상태는 유지되며 실행 시 건너뜁니다.</p>' : ''}
-      ${!active && editable && runner ? '<p class="schedule-action-note">자동 실행 중지 · 한 번 실행해도 정지 상태가 유지됩니다.</p>' : ''}
-      <dl><div><dt>${soonest === item && items.length > 1 ? '가장 가까운 예약' : '다음 실행'}</dt><dd>${active && item.nextRunAt
+      ${!active && !held && !needsSetup && editable && runner ? '<p class="schedule-action-note">자동 실행 중지 · 한 번 실행해도 정지 상태가 유지됩니다.</p>' : ''}
+      <dl><div><dt>${soonest === item && items.length > 1 ? '가장 가까운 예약' : '다음 실행'}</dt><dd>${needsSetup ? '설정 확인 후 재개' : active && item.nextRunAt
         ? `<time datetime="${esc(item.nextRunAt)}">${esc(scheduleDate(item.nextRunAt,item.trigger.timeZone))}</time> <span class="schedule-countdown"></span>` : active && item.trigger.kind === 'event' ? '이벤트 대기' : '—'}</dd></div>
         <div><dt>최근 실행</dt><dd>${scheduleRunBadge(item.lastRun)}</dd></div></dl>
       ${item.lastRun?.recheckAt?`<p class="schedule-target">재확인 · ${esc(scheduleDate(item.lastRun.recheckAt))}</p>`:''}
       ${local && !runner ? `<p class="schedule-action-note">${esc(noRunnerTip)}</p>` : ''}
       <div class="schedule-row schedule-actions">
         ${history}${toggle}${holdBtn}
-        ${editable ? button('run','한 번 실행',Boolean(busy)||!runner,'',noRunnerTip)+button('edit','편집',Boolean(busy)) : ''}
+        ${editable ? button('run','한 번 실행',Boolean(busy)||!runner||held||awaiting||needsSetup,'',needsSetup?setup:held?'보류 해제 후 실행':awaiting?'이전 작업 종료 확인 필요':noRunnerTip)+button('edit','편집',Boolean(busy)) : ''}
         ${liveTermLink}
         ${editable && app ? button('follow','후속 단계 추가',Boolean(busy),'ghost') : ''}
         ${local && isApp && Number.isInteger(item.revision) ? button('delete','스케줄 삭제',Boolean(busy),'danger ghost sch-del-btn') : editable ? `<details class="sch-manage"><summary>관리</summary>${button('delete','스케줄 삭제',Boolean(busy),'danger ghost sch-del-btn')}</details>` : ''}

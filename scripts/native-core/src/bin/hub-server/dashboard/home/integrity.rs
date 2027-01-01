@@ -66,6 +66,20 @@ pub(crate) fn binary_status() -> (Option<String>, Option<String>, bool) {
     (running, disk, pending)
 }
 
+// Coalesce frequent status reads. A manual integrity check always rehashes every file.
+pub(super) fn display_status() -> (Option<String>, Option<String>, bool) {
+    use std::{sync::Mutex, time::{Duration, Instant}};
+    type Status = (Option<String>, Option<String>, bool);
+    static CACHE: Mutex<Option<(Instant, Status)>> = Mutex::new(None);
+    let Ok(mut cache) = CACHE.lock() else { return binary_status() };
+    if let Some((at,status)) = &*cache {
+        if at.elapsed() < Duration::from_secs(2) { return status.clone() }
+    }
+    let status = binary_status();
+    *cache = Some((Instant::now(),status.clone()));
+    status
+}
+
 fn safe_relative_path(raw: &str) -> Option<PathBuf> {
     if raw.is_empty() || raw.contains('\0') {
         return None;
@@ -76,7 +90,7 @@ fn safe_relative_path(raw: &str) -> Option<PathBuf> {
     }
     let mut out = PathBuf::new();
     for part in normalized.split('/') {
-        if part.is_empty() || part == "." || part == ".." {
+        if part.is_empty() || part.contains(':') || part.ends_with([' ', '.']) {
             return None;
         }
         let mut comps = Path::new(part).components();
@@ -159,16 +173,23 @@ fn core_binary_names() -> &'static [&'static str] {
     }
 }
 
+fn plain_file(path: &Path) -> bool {
+    use crate::history::files::plain;
+    plain(path).is_some_and(|m| m.is_file())
+        && path.ancestors().skip(1).all(|d| plain(d).is_some_and(|m| m.is_dir()))
+}
+
 fn verify_installed(
     manifest_path: &Path,
+    runtime: bool,
     payload_root: &Path,
     running_hash: Option<String>,
     disk_hash: Option<String>,
     restart_pending: bool,
 ) -> V {
-    let raw = match std::fs::read_to_string(manifest_path) {
-        Ok(s) => s,
-        Err(_) => {
+    let raw = match plain_file(manifest_path).then(|| std::fs::read_to_string(manifest_path).ok()).flatten() {
+        Some(s) => s,
+        None => {
             return json!({
                 "ok": false,
                 "mode": "installed",
@@ -212,6 +233,7 @@ fn verify_installed(
     let mut missing = Vec::<String>::new();
     let mut modified = Vec::<String>::new();
 
+    let mut seen = std::collections::HashSet::new();
     if entries.is_empty() {
         modified.push("integrity.json".to_owned());
     }
@@ -231,8 +253,12 @@ fn verify_installed(
             missing.push(rel_raw.to_owned());
             continue;
         };
+        if !seen.insert(rel_raw.replace('\\', "/").to_ascii_lowercase()) {
+            modified.push("integrity.json".into());
+            continue;
+        }
         let full = payload_root.join(&rel_path);
-        if !full.is_file() {
+        if !plain_file(&full) {
             missing.push(rel_raw.to_owned());
             continue;
         }
@@ -243,6 +269,12 @@ fn verify_installed(
         }
     }
 
+    if runtime && modified.is_empty() && missing.is_empty()
+        && ["runtime/hub-server.exe", "runtime/ptyhost.exe", "runtime/ccd.exe",
+            "runtime/hub-import.exe", "runtime/ai-usage.exe", "hub/public/index.html"]
+            .iter().any(|file| !seen.contains(*file)) {
+        modified.push("integrity.json".into());
+    }
     let ok = checked > 0 && missing.is_empty() && modified.is_empty();
     json!({
         "ok": ok,
@@ -263,6 +295,7 @@ fn verify_installed(
 
 fn find_hub_index(cwd: &Path, exe_dir: Option<&Path>) -> Option<PathBuf> {
     let mut candidates = Vec::new();
+    candidates.push(cwd.join("public").join("index.html"));
     candidates.push(cwd.join("hub").join("public").join("index.html"));
     if let Some(parent) = cwd.parent() {
         candidates.push(parent.join("hub").join("public").join("index.html"));
@@ -333,7 +366,9 @@ pub(crate) fn verify_with_hashes(
 ) -> V {
     let restart_pending = is_restart_pending(running_hash.as_deref(), disk_hash.as_deref());
     if let Some((manifest, payload_root)) = find_manifest(exe_path, cwd) {
-        verify_installed(&manifest, &payload_root, running_hash, disk_hash, restart_pending)
+        let runtime = exe_path.and_then(Path::parent).and_then(Path::file_name)
+            .is_some_and(|n| n.eq_ignore_ascii_case("runtime"));
+        verify_installed(&manifest, runtime, &payload_root, running_hash, disk_hash, restart_pending)
     } else {
         verify_dev(exe_path, cwd, running_hash, disk_hash, restart_pending)
     }
@@ -459,6 +494,14 @@ mod tests {
         let exe = root.join("runtime/hub-server.exe");
         let check = || verify_with_hashes(Some(&exe), root, None, None);
         assert_eq!(check()["missing"], json!(["integrity.json"]));
+        let sample = root.join("a.js");
+        fs::write(&sample, b"sample").unwrap();
+        let entry = json!(["a.js",sha256_file(&sample).unwrap().to_vec()]);
+        for manifest in [json!([entry]), json!([entry,entry])] {
+            fs::write(root.join("integrity.json"),manifest.to_string()).unwrap();
+            assert_eq!(check()["ok"],false);
+        }
+        assert!(safe_relative_path("file.js:stream").is_none());
         for invalid in ["[]", "{}", "[null]", "invalid"] {
             fs::write(root.join("integrity.json"), invalid).unwrap();
             let res = check();

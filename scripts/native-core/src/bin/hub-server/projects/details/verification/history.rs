@@ -24,7 +24,8 @@ pub(super) fn record(run:V,previous:Option<&V>)->ResultRun<V>{
     let prior=if let Some(id)=previous{
         data.iter().find(|r|r["id"]==*id&&same(r)).ok_or_else(conflict)?.clone()
     }else{
-        if let Some(row)=data.iter().find(|r|same(r)&&r["version"]==run["version"]&&r["evidence"]==run["evidence"]){
+        if let Some(row)=data.iter().find(|r|same(r)&&r["version"]==run["version"]&&
+            r["generationRunId"]==run["generationRunId"]&&r["evidence"]==run["evidence"]){
             return Ok(row.clone())
         }
         V::Null
@@ -39,6 +40,18 @@ fn append(mut run:V,prior:&V,records:Records)->ResultRun<V>{
     let Records{file,mut data,damaged}=records;
     if !prior.is_null(){
         if !data.contains(prior)||prior["group"].as_str().is_none(){return Err(conflict())}
+        if run["status"]=="fail"&&run["kind"]==prior["kind"]&&run["criteria"]==prior["criteria"]{
+            use super::contract::FailureOrigin;
+            let base=if prior["status"]=="running"{
+                data.iter().find(|r|r["id"]==prior["previousId"]&&r["group"]==prior["group"]&&
+                    r["path"]==run["path"]&&r["criteria"]==run["criteria"]&&r["version"]==run["version"]).unwrap_or(prior)
+            }else{prior};
+            match text(&base["status"]){
+                "pass"=>run["failureOrigin"]=FailureOrigin::Introduced.as_str().into(),
+                "fail"=>run["failureOrigin"]=FailureOrigin::PreExisting.as_str().into(),
+                _=>{}
+            }
+        }
         run["previousId"]=prior["id"].clone();
         run["group"]=prior["group"].clone();
     }else{

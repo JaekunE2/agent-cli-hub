@@ -1,0 +1,38 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({post,root})=>{
+  const read=file=>fs.readFileSync(path.join(root,file),'utf8');
+  const old=read('skills/draft/SKILL.md'),manifest=read('manifest.json'),servers=read('mcp/servers.json');
+  const clean=v=>a.doesNotMatch(JSON.stringify(v),/hide-|secret-marker|API_KEY|Authorization/);
+  const edit={name:'draft',action:'save',enabled:true,content:old+'\n# secret-marker',
+    baseContent:old,requiredMcps:[],targets:['codex'],sync:true};
+  const view=await post('skill',{...edit,preview:true});
+  clean(view);
+  a.equal(view.before.source,'vault');
+  a.notEqual(view.before.version,view.after.version);
+  a.deepEqual(view.before.requiredMcps,['mock']);
+  a.deepEqual(view.after.requiredMcps,[]);
+  a.equal(read('skills/draft/SKILL.md'),old);
+  clean(await post('skill',{...edit,updateProof:view.updateProof},409));
+  a.equal(read('skills/draft/SKILL.md'),old);
+  a.equal(read('manifest.json'),manifest);
+  const again=await post('skill',{...edit,preview:true});
+  a.deepEqual(view.before,again.before);
+  clean(await post('skill',{...edit,targets:['local'],updateProof:again.updateProof},409));
+  const update={name:'mock',action:'targets',enabled:true,targets:['local'],clis:[],sync:true};
+  const config=await post('mcp',{...update,preview:true});
+  clean(config);
+  a.deepEqual(config.before.targets,['claude','local']);
+  a.equal(config.before.enabled,false);
+  a.equal(config.before.env,2);
+  a.notEqual(config.before.version,config.after.version);
+  clean(await post('mcp',{...update,updateProof:config.updateProof},400));
+  a.equal(read('mcp/servers.json'),servers);
+  a.equal(read('manifest.json'),manifest);
+  const change={...edit,targets:['local'],sync:false};
+  const approved=await post('skill',{...change,preview:true});
+  await post('skill',{...change,updateProof:approved.updateProof});
+  a.equal(read('skills/draft/SKILL.md'),change.content);
+  clean(await post('skill',{...change,updateProof:approved.updateProof},409));
+  console.log('PASS skill and MCP revision, permission diff, failed sync rollback, redaction and single approval');
+};

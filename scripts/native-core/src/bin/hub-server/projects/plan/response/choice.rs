@@ -23,7 +23,7 @@ pub(super) fn inherit(d:&build::Draft,t:&mut V){
     if d.remote{return}
     if d.parent["apiExecution"].is_object(){t["apiExecution"]=d.parent["apiExecution"].clone()}
     else{
-        for k in ["agent","account","model","effort"]{
+        for k in ["agent","account","model","effort","serviceTier"]{
             if let Some(v)=d.parent.get(k){t[k]=v.clone()}
         }
         if text(&t["agent"]).is_empty(){t["apiExecution"]=V::Null}

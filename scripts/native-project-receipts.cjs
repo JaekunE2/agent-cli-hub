@@ -4,11 +4,18 @@ const hash=s=>crypto.createHash('sha256').update(s).digest('hex');
 module.exports=(cwd,p)=>{
   const task=id=>({id,title:'sample '+id,stage:'planned',after:[],detail:''});
   p.tasks.push(...['valid','changed','old'].map(task));
+  // Fixed pre-migration receipt layout. Missing fields in these arrays were encoded as null.
+  const signature=title=>hash(JSON.stringify([
+    cwd,null,null,null,null,null,null,null,null,null,
+    ['codex',null,null,null,null,null,null,null],null,
+    [null,null,null,null,title,'',[],null],cwd,
+    null,null,null,null,null,null,null,null,null,null,null,null,'planned',null,null
+  ]));
   const prefix=cwd+'/data/project-pending/';
   fs.mkdirSync(prefix);
   for(const t of p.tasks.slice(1)){
     const body={projectId:p.id,taskId:t.id,at:Date.now()-(t.id==='old'?910000:0),autoDispatch:true,
-      basis:require('../hub/project-start-guard').signature(p,t)};
+      basis:signature(t.title)};
     fs.writeFileSync(prefix+hash(JSON.stringify([p.id,t.id]))+'.json',JSON.stringify(body));
     if(t.id==='changed')t.title='after-save';
   }

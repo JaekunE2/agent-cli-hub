@@ -1,12 +1,13 @@
-﻿'use strict';
+'use strict';
 const assert=require('node:assert/strict');
 const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
 (async()=>{
   const f=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--disable-gpu']});
   try {
     const page=await browser.newPage({viewport:{width:1440,height:900}});
-    const errors=[];
+    await page.route('**/*',r=>new URL(r.request().url()).origin===new URL(f.url).origin?r.continue():r.abort());
+    const errors=[],reads=[];
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(4000);
     await page.goto(f.url+'/#home');
@@ -42,18 +43,27 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await tip.waitFor({state:'hidden'});
     assert.equal(await action.getAttribute('title'),title);
     await page.route('**/api/code/file?*',async route=>{
+      reads.push(new URL(route.request().url()).searchParams.get('cwd'));
       await page.waitForTimeout(350);
       await route.fulfill({json:{ok:true,content:'const n=1;'}});
     });
     await page.evaluate(()=>{
       const a=document.createElement('a');
-      a.className='filechip';
+      a.className='filechip artlink';
+      a.href='#';
       a.dataset.apath='test.js';
       a.title=a.textContent='test.js';
       a.style.cssText='position:fixed;top:16px;right:16px;z-index:90';
       document.body.append(a);
     });
     const link=page.locator('a.filechip[data-apath="test.js"]');
+    await link.press('Enter');
+    await page.getByText(/이 세션의 작업 폴더를 확인할 수 없습니다/).waitFor();
+    assert.deepEqual(reads,[]);
+    await page.evaluate(()=>{
+      state.sel={kind:'term',id:'1'};
+      state.terms[0].cwd='D:\\demo';
+    });
     const response=page.waitForResponse(r=>r.url().includes('/api/code/file?'));
     await link.hover();
     await page.waitForRequest(r=>r.url().includes('/api/code/file?'));
@@ -66,6 +76,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     assert.equal(await tip.count(),0);
     await page.keyboard.press('Escape');
     await page.locator('.ux-code-peek').waitFor({state:'hidden'});
+    assert.deepEqual(reads,['D:\\demo']);
     assert.deepEqual(errors,[]);
     console.log('PASS resource widths, hover and Escape');
   }finally{await browser.close();await f.close();}

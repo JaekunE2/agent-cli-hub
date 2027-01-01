@@ -297,7 +297,9 @@ function mountProjectReply(d, projectId, taskId, prepared) {
       if (current && lastAttempt) { confirmAttempt(current); error = ''; }
       // A pending receipt disappears when its queue entry is removed.
       const settled = receipt && !['queued', 'submitting'].includes(receipt.state);
-      receipt = current || (settled ? receipt : result.receipts.at(-1));
+      // API receipts are newest first. CLI queues precede the newest-first history.
+      receipt = current || (settled ? receipt : result.receipts.reduce((latest, row) =>
+        !latest || (row.at ?? 0) > (latest.at ?? 0) ? row : latest, null));
       paint();
     } catch (failure) {
       if (visible() && !view) setText(answer, failure.message);

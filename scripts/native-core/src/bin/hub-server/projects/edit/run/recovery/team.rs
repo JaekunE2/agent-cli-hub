@@ -21,9 +21,11 @@ pub(in crate::projects::edit::run) fn allowed(b:&V)->bool{
 pub(in crate::projects::edit::run) fn configure(p:&V,t:&V,b:&V,port:u16,token:&str)->Output{
     if !b["_recover"].is_object(){return input::config(p,t,b["retry"]==true,port,token)}
     let r=&t["lastRun"];
-    Ok(json!({"cwd":writer::folder(p,t).ok_or_else(||deny(STALE))?,
+    let mut cfg=json!({"cwd":writer::folder(p,t).ok_or_else(||deny(STALE))?,
         "title":t["title"],"resume":t["lastSessionId"],"kind":r["agent"],
-        "account":text(&r["account"]),"effort":text(&r["effort"]),"model":text(&r["model"])}))
+        "account":text(&r["account"]),"effort":text(&r["effort"]),"model":text(&r["model"])});
+    settings::tier::inherit(&mut cfg,&[r]);
+    Ok(cfg)
 }
 pub(in crate::projects::edit::run) async fn start(h:&Hub,spec:V,opt:Option<V>)->Output{
     if let Some(b)=opt{

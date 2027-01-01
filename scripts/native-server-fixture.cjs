@@ -24,9 +24,10 @@ ${fs.readFileSync('desktop/src/verify-process.ps1','utf8')}
 module.exports=async function start(cwd,key,existing,usageUrl,isolatedHome=false,installedKit=false){
   bin??=require('./native-dev-executables.cjs')(require('./native-check-assets.cjs')().bin);
   const env={...process.env,...(isolatedHome?{USERPROFILE:cwd,HOME:cwd,RH_PROJECTS_ROOT:path.join(cwd,'.research'),APPDATA:cwd,LOCALAPPDATA:installedKit?process.env.LOCALAPPDATA:cwd,CODEX_HOME:path.join(cwd,'.codex')}:{}),CCD_PORT:'0',CCD_USAGE_URL:usageUrl||'disabled',CCD_USAGE_RESTART:'0',CCD_PTY_PORT:'0'};
-  const active=isolatedHome==='side'?'0':'1';
-  Object.assign(env,{CCD_AUTOPILOT:active,CCD_RECOVER:active,CCD_CALENDAR_WRITE:active,
-    CCD_SCHEDULES:active,CCD_GPU_GRANT:'0',CCD_TELEGRAM:'0'});
+  const active=isolatedHome==='side'||isolatedHome==='schedules'?'0':'1';
+  const schedules=isolatedHome==='schedules'?'1':active;
+  Object.assign(env,{CCD_AUTOPILOT:active,CCD_RECOVER:active,CCD_CALENDAR_WRITE:schedules,
+    CCD_SCHEDULES:schedules,CCD_GPU_GRANT:'0',CCD_TELEGRAM:'0'});
   if(isolatedHome==='research'){
     delete env.RH_PROJECTS_ROOT;
     delete env.CCD_HARNESS;
@@ -42,7 +43,10 @@ module.exports=async function start(cwd,key,existing,usageUrl,isolatedHome=false
     env.CCD_PTY_PORT=String(existing.ptyPort);
     if(existing.ptyPid)env.CCD_PTY_PID=String(existing.ptyPid);
   }
-  const child=spawn(path.join(bin,'hub-server.exe'),[],{env,cwd,windowsHide:true,stdio:['ignore','pipe','inherit']});
+  // The PTY can outlive the test. Forward diagnostics without leaking the runner's pipe.
+  const child=spawn(path.join(bin,'hub-server.exe'),[],{env,cwd,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  child.stderr.pipe(process.stderr,{end:false});
+  child.stderr.unref();
   const exit=once(child,'exit');
   const port=Number(await Promise.race([once(child.stdout,'data').then(([v])=>v.toString().trim()),
     exit.then(()=>{throw Error('Hub failed to start')})]));

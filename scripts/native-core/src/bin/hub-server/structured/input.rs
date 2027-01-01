@@ -36,6 +36,12 @@ pub async fn post(h: Hub,q: Params,b: V,remote: bool) -> Result<(Code,V)> {
         }
         let status = if matches!(action,"send"|"dot-send"|"queue") {Code::ACCEPTED} else {Code::OK};
         if questions::answered(&doc,&b){return Ok((status,show(old,&doc,&q)?))}
+        if action=="receipt"&&b["probe"]==true {
+            let receipt=delivery::lookup(&doc,&b)?;
+            let mut view=show(old,&doc,&q)?;
+            view["deliveryReceipt"]=receipt;
+            return Ok((Code::OK,view))
+        }
         if matches!(action,"send"|"dot-send"|"queue"|"receipt") && delivery::seen(&doc,&b)? {
             return Ok((status,show(old,&doc,&q)?))
         }

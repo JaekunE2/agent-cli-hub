@@ -1,10 +1,10 @@
-import {$,setup,reviewOptions} from './integrated-form.js'
+import {$,setup,reviewOptions,teamRequest} from './integrated-form.js'
 import {paint,record,missionReport,missionKey,regular,ready,objective,missionRunner} from './integrated-board.js'
 
-export function mount(key){
+export function mount(access){
   let job={},pending=false,queued,timer,version,preview
   const alert=$('flowAlert')
-  const manager=supervisor(key)
+  const manager=supervisor(access)
   const activate=mission(manager)
   async function request(value={}){
     if(pending){
@@ -23,10 +23,8 @@ export function mount(key){
     if(value.op)alert.textContent=''
     const field=$('flowForm').querySelector('fieldset')
     try{
-      const r=await fetch('./api',{method:'POST',headers:{'x-token':key,'x-ai-relay':'1','x-ai-workflow':'1','content-type':'application/json'},
-        body:JSON.stringify({action:'integrated',value:{...value,id:job.id,options:!value.op}}),signal:AbortSignal.timeout(12000)})
-      const data=await r.json()
-      if(!r.ok||data.error)throw Error(data.error||'Hub와 AI Relay 버전을 확인하세요.')
+      const data=await teamRequest(access,'integrated',{...value,id:job.id,options:!value.op})
+      if(data.error)throw Error(data.error)
       if(!value.op)reviewOptions(data.reviewLimit??null)
       if(!value.op&&manager.connect(data.missionApi)&&!$('mission').hidden)void activate()
       delete data.missionApi
@@ -97,10 +95,12 @@ async function sendGoal(t,op){
   if(!result?.ok||result.queued)throw Error('명령 수신을 확인하지 못했습니다.')
 }
 
-function supervisor(key){
+function supervisor(access){
   const name='relay.mission.watch.v1'
-  let server,ticking=false
-  const read=()=>JSON.parse(localStorage.getItem(name)||'null')
+  // Native workers own their schedule. Never resume a legacy browser watcher here.
+  const native=typeof access==='function'
+  let server=native||undefined,ticking=false
+  const read=()=>native?null:JSON.parse(localStorage.getItem(name)||'null')
   const local=missionRunner({read,write:j=>j?localStorage.setItem(name,JSON.stringify(j)):localStorage.removeItem(name),
     api:(path,body)=>body?parent.api('/api/'+path,{method:'POST',body,requireOk:true,signal:AbortSignal.timeout(60000)}):get('/api/'+path)})
   const lock=fn=>{
@@ -121,14 +121,13 @@ function supervisor(key){
       if(value.op)throw Error('허브 연결을 확인하세요.')
       return null
     }
-    const r=await fetch('./api',{method:'POST',headers:{'x-token':key,'x-ai-relay':'1','x-ai-workflow':'1','content-type':'application/json'},
-      body:JSON.stringify({action:'mission',value}),signal:AbortSignal.timeout(value.op?65000:10000)})
-    const data=await r.json()
-    if(!r.ok||data.error||!Object.hasOwn(data,'job'))throw Error(data.error||'지속 관리 상태를 확인하세요.')
+    const data=await teamRequest(access,'mission',value,value.op?65000:10000)
+    if(data.error||!Object.hasOwn(data,'job'))throw Error(data.error||'지속 관리 상태를 확인하세요.')
     return data.job
   }
   return {run,
     connect(version){
+      if(native)return false
       if(server===undefined)setInterval(check,10000)
       const changed=server!==(version===1)
       server=version===1

@@ -50,7 +50,15 @@ async function test(){
     assert.equal(server.id.ptyPid,id.ptyPid);
     await resume(server.api);
     assert.notEqual(server.id.pid,id.pid);
+    // A restart preserves an unexpired browser session. Rotating the fixture key revokes it.
+    assert.equal((await server.api('overview',{headers:{cookie}})).status,200);
+    await server.stop(true);
+    server=null;
+    const next=require('node:crypto').randomUUID();
+    fs.writeFileSync(path.join(cwd,'.token'),next);
+    server=await start(cwd,next);
     assert.equal((await server.api('overview',{headers:{cookie}})).status,401);
+    assert.equal((await server.api('overview')).status,200);
   }finally{if(server)await server.stop(true)}
   fs.unlinkSync(path.join(cwd,'.token'));
   fs.rmdirSync(cwd);

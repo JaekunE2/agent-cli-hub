@@ -113,6 +113,30 @@ async function confirmChatSkip(key, readKey) {
   throw Error('선택창이 아직 열려 있습니다. 터미널에서 건너뛰기 키를 확인하세요.');
 }
 
+function activeChatPrompt(read, lines, agent, messages, userRow) {
+  const screen = read?.ok ? (read.inputLines?.length ? read.inputLines : read.lines) : lines;
+  const pending = read?.ok && (read.needsInput || read.responseKind);
+  const prompt = parseInteractivePrompt(screen) || (pending && agent === 'codex' ? window.HUB_GOAL_UI?.parseNonBottomPrompt?.(screen) : null);
+  if (prompt?.bullet && !prompt.active && agent === 'codex' && !pending) return null;
+  if (prompt?.bullet && messages?.some((m,i) => i > userRow && m.userQuestions?.some(q => prompt.question.includes(q.title)))) return null;
+  return prompt;
+}
+
+// A recorded question is part of the transcript, even after later tool output.
+function chatQuestionsHTML(questions, draft) {
+  const hint = uiLocale().startsWith('en') ? 'Choose an option to add it to your draft.' : '선택하면 입력창에 추가됩니다.';
+  return questions.map(({title, options}) => {
+    const choices = options.map((label, i) => {
+      const text = `<span class="chat-prompt-lbl">${esc(label)}</span>`;
+      if (!draft) return `<li>${text}</li>`;
+      return `<button type="button" class="chat-prompt-opt" data-question-draft><span class="chat-prompt-num">${i+1}</span>${text}</button>`;
+    }).join('');
+    return `<div class="chat-prompt-card" data-history-question><div class="chat-prompt-q">${esc(title)}</div>${
+      !choices ? '' : draft ? `<div class="chat-prompt-opts">${choices}</div><div class="chat-prompt-foot">${hint}</div>` : `<ol>${choices}</ol>`
+    }</div>`;
+  }).join('');
+}
+
 window.HUB_BULLET_PROMPT = function(lines) {
   if (!Array.isArray(lines) || !lines.length) return null;
   const cleaned = lines
@@ -184,3 +208,86 @@ window.HUB_BULLET_PROMPT = function(lines) {
   const key = JSON.stringify([question, selectedIndex, choices.map(c => c.label), multi]);
   return { question, choices, selectedIndex, key, multi, bullet:true, active };
 };
+
+function chatToolTestStatus(rows, status) {
+  for (const { m: { text } } of rows) {
+    if (!/\b(?:node\s+--test|npm\s+test|pytest|cargo\s+test|go\s+test)\b/i.test(text)) continue;
+    if (/\b(?:fail\s+[1-9]|[1-9]\d*\s+failing|AssertionError|exit code [1-9])\b/i.test(text)) return 'fail';
+    if (/\b(?:pass|0 failed|ok)\b/i.test(text) && status !== 'fail') status = 'pass';
+  }
+  return status;
+}
+
+function chatToolPositions(host) {
+  const positions = [];
+  for (const detail of host.querySelectorAll(':scope > details.toolgrp:is([open],:focus-within)')) {
+    const body = detail.lastElementChild, rows = detail._toolRows;
+    const position = { key: detail.dataset.tgKey, open: detail.open };
+    let i = 0, end = rows.length;
+    if (detail.open) {
+      const top = body.getBoundingClientRect().top;
+      // Anchor inside the reading area, beyond partial rows at the upper edge.
+      const target = top + body.clientHeight / 4;
+      while (i + 1 < end) {
+        const mid = (i + end) >>> 1;
+        if (body.children[mid].getBoundingClientRect().top <= target) i = mid;
+        else end = mid;
+      }
+      position.y = body.children[i].getBoundingClientRect().top - top;
+    } else i = rows.length >> 1;
+    position.gi = rows[i].gi;
+    if (detail.contains(document.activeElement)) positions.unshift(position);
+    else positions.push(position);
+  }
+  return positions;
+}
+
+function renderChatToolGroup(groups, positions, rows, branchChipsHTML) {
+  // Reserve the old DOM for the fragment containing the tool being read.
+  const kept = positions.find(p => p.gi >= rows[0].gi && p.gi <= rows.at(-1).gi);
+  let key = kept?.key ?? String(rows[0].gi);
+  while (!kept && positions.some(p => p.key === key)) key += '-start';
+  const { badges = '', links = '' } = window.HUB_UX?.buildToolGroupSummaryHTML?.(rows) || {};
+  const summary = `<span>도구 실행 ${rows.length}건</span>${badges}`;
+  groups.set(key, { summary, rows, kept });
+  return [
+    `<details class="toolgrp" data-tg-key="${esc(key)}"${kept?.open ? ' open' : ''}><summary></summary><div class="toolgrp-body" tabindex="0"></div></details>`,
+    links, rows.map(x => branchChipsHTML(x.gi)).join(''),
+  ];
+}
+
+// Keep the disclosure, keyboard focus and inner scroll position as tools arrive.
+function syncToolGroups(host, groups, terms) {
+  if (!groups.size) return;
+  for (const detail of host.querySelectorAll(':scope > details.toolgrp')) {
+    const { summary, rows, kept } = groups.get(detail.dataset.tgKey);
+    if (detail._toolSummary !== summary) {
+      detail.firstElementChild.innerHTML = summary;
+      detail._toolSummary = summary;
+    }
+    const body = detail.lastElementChild;
+    const previous = detail._toolRows || [];
+    let start = 0, added = 0, same = 0;
+    while (previous[start]?.gi < rows[0].gi) start++;
+    while (rows[added]?.gi < previous[0]?.gi) added++;
+    const render = row => linkPaths(hl(row.m.text, terms));
+    while (added + same < rows.length && rows[added + same].gi === previous[start + same]?.gi) {
+      const row = rows[added + same];
+      if (row.m.text !== previous[start + same].m.text) body.children[start + same].innerHTML = render(row);
+      same++;
+    }
+    for (let i = 0; i < start; i++) body.firstElementChild.remove();
+    while (body.childElementCount > same) body.lastElementChild.remove();
+    const html = list => list.map(x => `<div>${render(x)}</div>`).join('');
+    if (added) body.insertAdjacentHTML('afterbegin', html(rows.slice(0, added)));
+    if (added + same < rows.length) body.insertAdjacentHTML('beforeend', html(rows.slice(added + same)));
+    if (kept?.open) {
+      const row = body.children[rows.findIndex(x => x.gi === kept.gi)];
+      if (row) {
+        const shift = row.getBoundingClientRect().top - body.getBoundingClientRect().top - kept.y;
+        if (Math.abs(shift) >= .5) body.scrollTop += shift;
+      }
+    }
+    detail._toolRows = rows;
+  }
+}

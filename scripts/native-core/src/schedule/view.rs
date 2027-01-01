@@ -35,6 +35,11 @@ fn target(v:&V,local:bool,snapshot:bool)->V{
     }else{extra(&mut t,v,"model effort")}
     t
 }
+pub(crate) fn needs_review(v:&V)->bool{
+    !v["verification"].is_null()||!v["target"]["fallbackAccountId"].is_null()||
+        matches!(text(&v["overlap"]),"queue"|"replace")||
+        v["trigger"]["kind"]=="event"&&v["trigger"]["event"]=="error"
+}
 pub fn item(v:&V,local:bool)->V{
     let mut out=pick(v,"id name revision state overlap misfire timeoutSec nextRunAt createdAt updatedAt");
     extra(&mut out,v,"held holdUntil");
@@ -42,7 +47,17 @@ pub fn item(v:&V,local:bool)->V{
     out["trigger"]=if local{t.clone()}else if t["kind"]=="event"{
         json!({"kind":"event","event":t["event"],"target":""})
     }else{pick(t,"kind everyMinutes anchorAt expression timeZone")};
-    if local{extra(&mut out,v,"verification prompt eventError")}
+    let inactive_timer=v["state"]=="active"&&v["nativeTimer"]!=true;
+    let review=needs_review(v);
+    if local{
+        extra(&mut out,v,"verification prompt eventError");
+        if inactive_timer{out["activationRequired"]=true.into()}
+        if review{out["settingsReviewRequired"]=true.into()}
+    }else if inactive_timer||review{
+        // Share only the delivery status. Keep the reason and prior settings local.
+        out["setupRequired"]=true.into();
+        out["nextRunAt"]=V::Null;
+    }
     out["target"]=target(&v["target"],local,false);
     out
 }
@@ -64,6 +79,30 @@ pub fn run(v:&V,local:bool)->V{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn remote_setup_hides_private_settings_and_unavailable_run_time(){
+        let source=json!({"state":"active","nextRunAt":"later","target":{"cli":"codex"}});
+        let mut timer=source.clone();
+        timer["nativeTimer"]=true.into();
+        let active=item(&timer,false);
+        assert_eq!(active["nextRunAt"],"later");
+        assert!(active.get("setupRequired").is_none());
+        for key in ["timer","verification","account"]{
+            let mut old=timer.clone();
+            match key{
+                "timer"=>old=source.clone(),
+                "verification"=>old["verification"]=json!({"path":"private.test.js"}),
+                _=>old["target"]["fallbackAccountId"]="private".into()
+            }
+            let remote=item(&old,false);
+            assert_eq!(remote["setupRequired"],true);
+            assert_eq!(remote.get("nextRunAt"),Some(&V::Null));
+            assert!(!remote.to_string().contains("private"));
+            let local=item(&old,true);
+            assert_eq!(local["nextRunAt"],"later");
+            assert!(local.get("setupRequired").is_none());
+        }
+    }
     #[test]
     fn snapshot_and_item_cwd_precedence_and_remote_redaction(){
         let make_run=|snap:V|json!({"id":"r1","scheduleId":"s1","status":"succeeded","targetSnapshot":snap});

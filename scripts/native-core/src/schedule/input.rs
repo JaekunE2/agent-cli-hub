@@ -12,7 +12,7 @@ pub fn check(op:&str,v:&V)->Result<(),Error>{
     let keys=match op{
         "preview"=>"trigger",
         "create"=>"activate name trigger target prompt overlap misfire timeoutSec verification",
-        "update"=>"revision name trigger target prompt overlap misfire timeoutSec verification",
+        "update"=>"revision name trigger target prompt overlap misfire timeoutSec verification replaceUnsupported",
         "confirmEnded"=>"revision runId",
         "pause"|"resume"|"archive"=>"revision",
         "hold"=>"revision held holdUntil",
@@ -20,6 +20,7 @@ pub fn check(op:&str,v:&V)->Result<(),Error>{
         _=>return Err(BAD)
     };
     if !fields(v,keys){return Err(BAD)}
+    if v.get("replaceUnsupported").is_some_and(|x|!x.is_boolean()){return Err(BAD)}
     if v.get("activate").is_some_and(|x|!x.is_boolean()){
         return Err(("INVALID_INPUT","Activate must be true or false"))
     }

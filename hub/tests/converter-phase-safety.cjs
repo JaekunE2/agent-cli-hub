@@ -1,0 +1,31 @@
+'use strict';
+const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+module.exports=async({post,server,cwd,session,list})=>{
+  const send=(props={},extra={},body=Buffer.from('output'))=>{
+    const q=new URLSearchParams({session,name:'repeat',ext:'txt',...props});
+    return post('artifacts/converted?'+q,body,{'content-type':'application/octet-stream','x-hub-convert':'1',...extra});
+  };
+  a.equal((await send({session:'nobody'})).status,403);
+  a.equal((await send({ext:'exe'})).status,400);
+  a.equal((await send({name:'../escape'})).status,400);
+  a.equal((await send({name:'secret'})).status,403);
+  a.equal((await send({},{'x-real-ip':'192.0.2.1'})).status,403);
+  a.equal((await send({},{},Buffer.alloc(20*1024*1024+1))).status,413);
+  const outside=path.join(cwd,'../unlisted.txt');
+  fs.writeFileSync(outside,'unrelated');
+  a.equal((await post('artifacts/add',{session,path:outside})).status,403);
+  const before=(await list()).length;
+  const receipts=await Promise.all([send(),send()]);
+  a.deepEqual(receipts.map(r=>r.status),[200,200]);
+  const [one,two]=await Promise.all(receipts.map(r=>r.json()));
+  a.equal(one.path,two.path);
+  a.equal(one.pinId,two.pinId);
+  a.equal(path.dirname(one.path),cwd);
+  a.equal((await list()).length,before+1);
+  const bytes=await server.api('artifact-file?'+new URLSearchParams({session,path:one.path}));
+  a.equal(await bytes.text(),'output');
+  fs.writeFileSync(one.path,'edited');
+  a.equal((await send()).status,409);
+  a.equal(fs.readFileSync(one.path,'utf8'),'edited');
+  console.log('PASS converted output scope, type, size, concurrent duplicate and modified copy');
+};

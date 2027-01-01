@@ -20,7 +20,11 @@ pub(super) fn add(p:&mut V,t:&mut V,tasks:Vec<V>)->Result<()>{
         }
         if owner.is_object(){
             if matches!(text(&owner["agent"]),"local"|"claude-api"){r["apiExecution"]=owner.clone()}
-            else{for k in ["agent","account","model","effort"]{r[k]=owner[k].clone()}}
+            else{
+                for k in ["agent","account","model","effort","serviceTier"]{
+                    if let Some(v)=owner.get(k){r[k]=v.clone()}
+                }
+            }
         }
         r["leaderTurnId"]=t["id"].clone();
         r["version"]=json!(version);

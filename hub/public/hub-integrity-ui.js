@@ -31,8 +31,10 @@
       .hi-file-list code { min-width: 0; overflow-wrap: anywhere; font-size: 11.5px; }
       .hi-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
       .hi-field label { font-weight: 600; color: var(--text); }
-      .hi-field textarea, .hi-field input[type="url"], .hi-field input[type="text"] { width: 100%; box-sizing: border-box; }
+      .hi-field textarea, .hi-field input[type="password"], .hi-field input[type="url"], .hi-field input[type="text"] { width: 100%; box-sizing: border-box; }
       .hi-field :focus-visible, .hi-stack button:focus-visible, .hi-stack summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      #hubBugForm .badge { white-space:normal; overflow-wrap:anywhere; }
+      #hubBugForm input[type=file] { max-width:100%; min-width:0; }
       .hi-img-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
       .hi-img-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; min-width: 0; }
       .hi-img-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -100,7 +102,8 @@
       missingCount,
       modifiedCount,
       files,
-      checkedAt: data?.checkedAt || '',
+      checkedAt: data?.checkedAt || data?.audit?.checkedAt || '',
+      incomplete: data?.ok !== true || okCount < 1 || Number(data?.checked ?? okCount) !== okCount,
       version: data?.version || '',
       detail: data?.message || data?.note || '',
     };
@@ -167,10 +170,10 @@
         const data = await reqJson('/api/system/verify-integrity');
         if (!d.isConnected) return;
         const info = normalizeIntegrity(data);
-        const hasIssues = info.missingCount > 0 || info.modifiedCount > 0;
+        const hasIssues = info.incomplete || info.missingCount > 0 || info.modifiedCount > 0;
         const overallBadge = hasIssues
           ? '<span class="badge warn">⚠ 점검 필요</span>'
-          : '<span class="badge ok">✓ 무결성 정상</span>';
+          : info.isInstalled ? '<span class="badge ok">✓ 무결성 정상</span>' : '<span class="badge ok">✓ 개발 파일 확인됨</span>';
         const modeBadge = `<span class="badge ${info.isInstalled ? 'c' : 'dormant'}">${info.isInstalled ? '📦' : '🛠'} ${hEsc(info.modeLabel)}</span>`;
         root.innerHTML = `
           <div class="hi-card">
@@ -184,6 +187,10 @@
             ${info.checkedAt ? `<div class="ums" style="margin:0">검사 시각: ${hEsc(new Date(info.checkedAt).toLocaleString())}</div>` : ''}
             ${info.detail ? `<p class="ums" style="margin:0">${hEsc(info.detail)}</p>` : ''}
           </div>
+          ${hasIssues ? `<div class="hi-banner warn" role="alert">${info.isInstalled
+            ? '업데이트 확인에서 새 버전을 설치하거나, 복구할 버전이 있으면 이전 버전으로 되돌리세요.'
+            : '개발 모드에서는 실행 파일과 화면 파일의 존재를 확인합니다. 누락된 파일을 빌드한 뒤 다시 검사하세요.'}</div>`
+            : !info.isInstalled ? '<div class="ums">개발 모드에서는 파일 존재 여부만 확인합니다.</div>' : ''}
           ${info.restartPending ? `
             <div class="hi-banner warn" role="alert">
               <span aria-hidden="true">⚠</span>
@@ -274,23 +281,27 @@
         </div>
         <div class="hi-field">
           <label for="hubBugImages">스크린샷 첨부 (선택 · 최대 ${MAX_IMAGES}장)</label>
-          <span id="hubBugImgHint" class="ums" style="margin:0">PNG, JPEG, WebP만 허용 · 파일당 최대 5 MiB (서버에서 매직 바이트 및 해상도 재검증)</span>
+          <span id="hubBugImgHint" class="ums" style="margin:0">PNG, JPEG, 정지 WebP · 한 장당 5 MiB, 4096×4096 이하 · ZIP 최대 4 MiB. 사진 속 글자는 가려지지 않습니다.</span>
           <input id="hubBugImages" name="images" type="file" accept="image/png,image/jpeg,image/webp" multiple aria-describedby="hubBugImgHint">
           <ul class="hi-img-list" data-hi-img-list hidden></ul>
         </div>
         <div class="hi-card">
           <label class="hi-check" for="hubBugStageChbook">
             <input id="hubBugStageChbook" name="stageChbook" type="checkbox">
-            <span><strong>CHBook에 먼저 적재 (민감정보 마스킹 요약)</strong><br><span class="ums">전체 ZIP 전송 전에 마스킹된 요약 초안을 CHBook에 준비합니다.</span></span>
+            <span><strong>이 PC에 CHBook 초안 저장</strong><br><span class="ums">민감정보를 가린 설명을 로컬에 저장합니다. 기존 초안을 대체합니다.</span></span>
+          </label>
+          <label class="hi-check" for="hubBugPublishChbook" hidden>
+            <input id="hubBugPublishChbook" type="checkbox">
+            <span><strong>CHBook에 이슈 등록</strong><br><span class="ums">게시판에 설명만 공유합니다. 로그와 이미지는 제외합니다.</span></span>
           </label>
           <label class="hi-check" for="hubBugSendDiscord">
             <input id="hubBugSendDiscord" name="sendDiscord" type="checkbox">
-            <span><strong>Discord 웹훅으로 전송</strong><br><span class="ums">저장된 기본 웹훅 또는 아래 입력한 웹훅으로 리포트를 보냅니다.</span></span>
+            <span><strong>Discord 웹훅으로 전송</strong><br><span class="ums">설명, 진단 로그, 선택한 이미지를 ZIP으로 보냅니다. CHBook 등록도 선택하면 등록 성공 후 보냅니다.</span></span>
           </label>
           <div class="hi-field" data-hi-discord-wrap hidden>
             <label for="hubBugWebhook">Discord 웹훅 URL (선택)</label>
             <span id="hubBugWebhookHint" class="ums" style="margin:0">비워 두면 허브에 저장된 Discord 웹훅을 사용합니다.</span>
-            <input id="hubBugWebhook" name="discordWebhookUrl" type="url" inputmode="url" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="hubBugWebhookHint" placeholder="https://discord.com/api/webhooks/...">
+            <input id="hubBugWebhook" name="discordWebhookUrl" type="password" autocomplete="off" inputmode="url" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="hubBugWebhookHint" placeholder="https://discord.com/api/webhooks/...">
           </div>
         </div>
         <div data-hi-err class="hi-banner danger" role="alert" hidden></div>
@@ -307,6 +318,7 @@
     const imgInput = d.querySelector('#hubBugImages');
     const imgList = d.querySelector('[data-hi-img-list]');
     const chbookBox = d.querySelector('#hubBugStageChbook');
+    const publishBox = d.querySelector('#hubBugPublishChbook');
     const discordBox = d.querySelector('#hubBugSendDiscord');
     const discordWrap = d.querySelector('[data-hi-discord-wrap]');
     const webhookEl = d.querySelector('#hubBugWebhook');
@@ -314,7 +326,17 @@
     const resultEl = d.querySelector('[data-hi-result]');
     const submitBtn = d.querySelector('[data-hi-submit]');
 
-    let attached = [];
+    const attached = [];
+    const deliveryOptions=()=>{
+      publishBox.parentElement.hidden=!chbookBox.checked || !window.HUB_ADDONS?.isChbookConfigured?.();
+      if (publishBox.parentElement.hidden) publishBox.checked=false;
+      discordWrap.hidden=!discordBox.checked;
+      if (!discordBox.checked) webhookEl.value='';
+      submitBtn.textContent=publishBox.checked || discordBox.checked ? '전송 대상 확인' : '진단 리포트 생성';
+    };
+    for (const box of [chbookBox,publishBox,discordBox]) box.addEventListener('change', deliveryOptions);
+    window.addEventListener('hub:addons-updated',deliveryOptions);
+    d.addEventListener('close',()=>window.removeEventListener('hub:addons-updated',deliveryOptions),{once:true});
 
     function showError(msg) {
       if (!msg) {
@@ -338,7 +360,7 @@
       </li>`).join('');
       imgList.querySelectorAll('[data-hi-rm-img]').forEach((btn) => {
         btn.onclick = () => {
-          attached = attached.filter((_, idx) => idx !== Number(btn.dataset.hiRmImg));
+          attached.splice(Number(btn.dataset.hiRmImg),1);
           renderImages();
           showError('');
         };
@@ -348,11 +370,6 @@
     noteEl.addEventListener('input', () => {
       noteEl.setAttribute('aria-invalid', 'false');
       if (errEl.textContent.includes('설명')) showError('');
-    });
-
-    discordBox.addEventListener('change', () => {
-      discordWrap.hidden = !discordBox.checked;
-      if (!discordBox.checked) webhookEl.value = '';
     });
 
     imgInput.addEventListener('change', async () => {
@@ -365,7 +382,8 @@
         return;
       }
       for (const f of picked) {
-        if (!ALLOWED_MIMES.has(f.type)) {
+        const ext=f.name.split('.').pop().toLowerCase().replace(/^jpg$/,'jpeg');
+        if (!ALLOWED_MIMES.has(f.type) || 'image/'+ext!==f.type) {
           showError(`지원하지 않는 이미지 형식입니다: ${f.name} (PNG, JPEG, WebP만 가능)`);
           return;
         }
@@ -374,10 +392,16 @@
           return;
         }
       }
+      submitBtn.disabled=imgInput.disabled=true;
       try {
+        const next=[];
         for (const f of picked) {
           const encoded = await fileToBase64(f);
-          attached.push({
+          const image = new Image();
+          image.src=encoded.dataUrl;
+          try { await image.decode(); } catch { throw Error('손상되었거나 위조된 이미지입니다.'); }
+          if (Math.max(image.naturalWidth,image.naturalHeight)>4096) throw Error('이미지 해상도는 최대 4096×4096입니다.');
+          next.push({
             name: f.name,
             type: f.type,
             size: f.size,
@@ -385,16 +409,19 @@
             dataUrl: encoded.dataUrl,
           });
         }
+        attached.push(...next);
         renderImages();
       } catch (err) {
         showError(err?.message || '이미지를 인코딩하지 못했습니다.');
+      } finally {
+        submitBtn.disabled=imgInput.disabled=false;
       }
     });
 
     function channelBadge(label, statusObj) {
       if (!statusObj) return `<span class="badge dormant">— ${hEsc(label)}: 미요청</span>`;
-      if (statusObj === true || statusObj.ok || statusObj.sent || statusObj.staged) {
-        const extra = statusObj.message || (statusObj.staged ? '적재됨' : statusObj.sent ? '전송됨' : '완료');
+      if (!statusObj.error && (statusObj.posted || statusObj.sent || statusObj.staged)) {
+        const extra = statusObj.posted ? '이슈 등록됨' : statusObj.staged ? '로컬 초안 저장됨' : '전송됨';
         return `<span class="badge ok">✓ ${hEsc(label)}: ${hEsc(extra)}</span>`;
       }
       if (statusObj.skipped) {
@@ -408,6 +435,7 @@
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (submitBtn.disabled) return;
       showError('');
       resultEl.hidden = true;
       const note = noteEl.value.trim();
@@ -421,35 +449,55 @@
       if (discordBox.checked && webhookUrl) {
         try {
           const parsed = new URL(webhookUrl);
-          if (parsed.protocol !== 'https:') throw new Error();
+          if (parsed.origin !== 'https://discord.com' || parsed.username || parsed.password ||
+              !/^\/api\/webhooks\/\d+\/[\w-]+$/.test(parsed.pathname) || parsed.hash) throw new Error();
         } catch {
           webhookEl.setAttribute('aria-invalid', 'true');
-          showError('Discord 웹훅 URL은 https:// 주소여야 합니다.');
+          showError('Discord에서 복사한 HTTPS 웹훅 주소를 확인하세요.');
           webhookEl.focus();
           return;
         }
       }
       webhookEl.setAttribute('aria-invalid', 'false');
       submitBtn.disabled = true;
-      submitBtn.textContent = '리포트 생성 중…';
+      const publishChbook=chbookBox.checked && publishBox.checked;
+      const sendDiscord=discordBox.checked;
+      const external=publishChbook || sendDiscord;
+      const controls=[...form.querySelectorAll('input,textarea,button')];
+      let attempted=false;
       try {
+        if (external) {
+          const detail=[
+            publishChbook && 'CHBook 게시판에 마스킹한 설명과 작성자 이름을 공개합니다.',
+            sendDiscord && `Discord로 설명, 진단 로그, 이미지 ${attached.length}장을 보냅니다. 이미지 속 정보는 직접 확인하세요.`,
+          ].filter(Boolean).join(' ');
+          if (!await confirmHubAction({title:'진단 내용을 전송할까요?',detail,action:'확인 후 전송'}) || !d.isConnected) return;
+          if (publishChbook && !publishBox.checked) return showError('CHBook 연결 상태를 확인하세요.');
+        }
+        submitBtn.textContent = external ? '리포트 전송 중…' : '리포트 생성 중…';
+        controls.forEach(el=>{el.disabled=true;});
         const payload = {
           note,
           attachments: attached.map(({ name, type, data }) => ({ name, mime: type, dataBase64: data })),
           stageChbook: Boolean(chbookBox.checked),
-          sendDiscord: Boolean(discordBox.checked),
+          publishChbook,sendDiscord,mailDraft:true,
+          ...(external ? {confirmed:true,requestId:crypto.randomUUID()} : {}),
           ...(discordBox.checked && webhookUrl ? { webhookUrl } : {}),
         };
+        attempted=external;
         const res = await reqJson('/api/diagnostics/report', { method: 'POST', body: payload });
         if (!d.isConnected) return;
         const zipBytes = res?.zipBytes ?? res?.zipSize ?? res?.bytes;
         const scrubbed = Number(res?.scrubbedCount ?? res?.scrubbed ?? 0);
-        const chbStatus = res?.chbook ?? (chbookBox.checked ? { ok: true, status: '적재됨' } : null);
-        const dscStatus = res?.discord ?? (discordBox.checked ? { ok: true, status: '전송됨' } : null);
+        const chbStatus = chbookBox.checked ? res?.chbook || {} : null;
+        const dscStatus = sendDiscord ? res?.discord || {} : null;
+        const failed=chbookBox.checked && !(publishChbook ? chbStatus.posted : chbStatus.staged) ||
+          sendDiscord && !dscStatus.sent;
+        const heading=failed?'전송 결과를 확인하세요':'진단 리포트가 생성되었습니다';
         resultEl.hidden = false;
         resultEl.innerHTML = `
           <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>✓ 진단 리포트가 생성되었습니다</strong>
+            <strong>${heading}</strong>
             ${res?.reportId ? `<code class="ums">${hEsc(res.reportId)}</code>` : ''}
           </div>
           <div class="hi-metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
@@ -463,14 +511,24 @@
           ${res?.path ? `<div class="ums" style="margin:0">저장 경로: <code>${hEsc(res.path)}</code></div>` : ''}
           ${res?.warning ? `<div class="ums" style="margin:0;color:var(--warn)">⚠ ${hEsc(res.warning)}</div>` : ''}
         `;
-        window.toast?.('진단 리포트를 생성했습니다.');
+        if (res?.mailDraft?.body) {
+          const mail=document.createElement('a');
+          mail.textContent='마스킹된 요약으로 메일 작성';
+          mail.href='mailto:?subject='+encodeURIComponent(res.mailDraft.subject)+'&body='+encodeURIComponent(res.mailDraft.body);
+          resultEl.append(mail);
+        }
+        resultEl.scrollIntoView({block:'nearest'});
+        window.toast?.(heading);
       } catch (err) {
         if (!d.isConnected) return;
-        showError(err?.message || '진단 리포트 생성에 실패했습니다. 입력 내용을 확인하고 다시 시도하세요.');
+        showError(attempted?'전송을 확인하지 못했습니다. 다시 보내기 전에 등록 결과를 확인하세요.':
+          err?.message || '진단 리포트 생성에 실패했습니다. 입력 내용을 확인하세요.');
       } finally {
         if (submitBtn.isConnected) {
+          controls.forEach(el=>{el.disabled=false;});
           submitBtn.disabled = false;
-          submitBtn.textContent = '진단 리포트 생성';
+          if (attempted) publishBox.checked=discordBox.checked=false;
+          deliveryOptions();
         }
       }
     });

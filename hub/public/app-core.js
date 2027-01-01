@@ -790,7 +790,6 @@ function serverRecoveryRows(info) {
   const r=info?.recovery||{}, last=info?.lastError;
   const time=at=>at ? new Date(at).toLocaleString(uiLocale()) : '확인 중';
   const row=(name,value)=>`<div class="srv-row"><span>${esc(name)}</span><span>${esc(value)}</span></div>`;
-  const hub=r.runtime || (r.node ? 'Node.js '+r.node : info?.runtime || (window.HUB_RELAY_NATIVE ? 'Rust' : '미확인'));
   const hint={
     ENOSPC:'디스크 여유 공간 확인',
     EACCES:'실행 계정과 파일 권한 확인',EPERM:'파일 잠금 및 권한 확인',
@@ -804,7 +803,6 @@ function serverRecoveryRows(info) {
     (r.readyAt ? row('API·터미널 복구',((r.readyAt-r.lostAt)/1000).toFixed(1)+' s') : '') : '') +
     (r.disconnectedAt ? row('터미널 연결 끊김',time(r.disconnectedAt)) : '')+
     (r.reattachedAt ? row('터미널 다시 연결',time(r.reattachedAt)) : '')+
-    row('실행 환경 · Hub / PTY',hub+' / '+(r.ptyRuntime || (r.ptyNode ? 'Node.js '+r.ptyNode : '미확인')))+
     (last ? row('최근 오류 · '+last.tag+' × '+last.count,time(last.at)) : '')+
     (hint ? row(last.code,hint) : '');
 }
@@ -954,8 +952,7 @@ function interruptedTerm(t) {
   if (t?.turnActive || t?.status === 'busy' || terminalProgress.status(t)) return '';
   const result=terminalProgress.outcome(t);
   if(result)return result==='done'?'':result;
-  const since = Math.max(t?.lastInputAt || 0, t?.smartSubmission?.at || 0);
-  return (t?.turnStoppedAt && t.turnStoppedAt >= since) || (t?.turnAborted && (t.turnEndedAt || 0) >= since) ? 'stopped' : '';
+  return currentTurnStopped(t) ? 'stopped' : '';
 }
 const _seenSentAt = new Map();
 const termReadVersions = new WeakMap();
@@ -1524,7 +1521,7 @@ async function refreshOverview() {
     if (request < overviewApplied) return;
     overviewApplied = request;
     const ovMs = Math.round(performance.now() - ovT0), sp = state.sidePerf || {}, ovReason = o.timing?.slowReason || '';
-    state.sidePerf = { ...sp, ovMs, ovReason, apiMs: Math.max(ovMs, sp.recMs || 0), reason: ovReason || sp.recReason || '', detail: o.timing ? `PTY ${o.timing.ptyMs}ms · 집계 ${o.timing.decorateMs}ms` : sp.detail || '' };
+    state.sidePerf = { ...sp, ovMs, ovReason, ovTiming:o.timing, apiMs: Math.max(ovMs, sp.recMs || 0), reason: ovReason || sp.recReason || '', detail: o.timing ? `PTY ${o.timing.ptyMs}ms · 집계 ${o.timing.decorateMs}ms` : sp.detail || '' };
     state.hubAuthRequired = false;
     projectRevisions = o.projectRevisions;
     const starts=o.projectStarts || {};
@@ -1633,10 +1630,11 @@ async function refreshOverview() {
     for (const t of state.terms) {
       const id = String(t.id);
       aliveIds.add(id);
-      const cur = termStateOf(t);
-      const prev = prevTermStates.get(id);
-      const previous = previousById.get(id);
-      if (previous && !sameTermRequest(previous,t)) clearPendingTermDone(id);
+      const cur = termStateOf(t), prev = prevTermStates.get(id), previous = previousById.get(id);
+      const same = sameTermRequest(previous,t), ended = freshTurnEnd(previous,t);
+      const repeated = ended && same && !termPendingDone.has(id) &&
+        (interruptedTerm(t) ? interruptedTerm(previous)===interruptedTerm(t) : state.justDoneTerms.has(id));
+      if (previous && (!same || ended)) clearPendingTermDone(id);
       if (previous && previous.startedAt === t.startedAt && previous.sessionId === t.sessionId) {
         if (previous.seenAt) t.seenAt = Math.max(t.seenAt || 0, previous.seenAt);
         const version=termReadVersions.get(previous);
@@ -1670,7 +1668,7 @@ async function refreshOverview() {
       if (cur !== 'busy' && termCompletionSeen(t)) {
         clearReadCompletion(t);
       } else if (t.unreadDone && cur !== 'busy') {
-        if (viewingTerm(t) && !t.manualUnread && !(booted && !resyncQuiet && (freshTurnEnd(previous,t)||termPendingDone.has(id)))) {
+        if (viewingTerm(t) && !t.manualUnread && !(booted && !resyncQuiet && (ended&&!repeated||termPendingDone.has(id)))) {
           state.unreadTerms.delete(id);
           markTermSeen(t);
         } else {
@@ -1700,7 +1698,7 @@ async function refreshOverview() {
           if (booted && prev === 'busy' && !startup && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
             fireTermDoneNotice(t, cur);
           }
-        } else if (booted && cur === 'idle' && !startup && !t.needsInput && (freshTurnEnd(previous,t) || (prev==='busy' && sameTermRequest(previous,t))) && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
+        } else if (booted && cur === 'idle' && !startup && !t.needsInput && ((ended && !repeated) || (prev==='busy' && same)) && !shouldSuppressTermDoneNotice(t, busyInfo, now)) {
           if (!termPendingDone.has(id)) {
             const timer = setTimeout(() => {
               termPendingDone.delete(id);
@@ -1867,7 +1865,7 @@ async function readRecent(generation, branches, agent, scan) {
   if (recent) {
     const recReason = recentRes.timing?.slowReason || (recentRes.ms >= 500 ? '세션 목록 지연' : '');
     state.recent = recent; state.recentError = null;
-    state.sidePerf = { ...sp, recMs: recentRes.ms, recReason, apiMs: Math.max(recentRes.ms, sp.ovMs || 0), reason: recReason || sp.ovReason || '', detail: recentRes.timing ? `스캔 ${recentRes.timing.discoverMs}ms · 미리보기 ${recentRes.timing.previewMs}ms · ${recentRes.timing.scanned}건` : sp.detail || '' };
+    state.sidePerf = { ...sp, recMs: recentRes.ms, recReason, recTiming:recentRes.timing, apiMs: Math.max(recentRes.ms, sp.ovMs || 0), reason: recReason || sp.ovReason || '', detail: recentRes.timing ? `스캔 ${recentRes.timing.discoverMs}ms · 미리보기 ${recentRes.timing.previewMs}ms · ${recentRes.timing.scanned}건` : sp.detail || '' };
   } else if (recErr) {
     state.recentError = recErr.status ? `HTTP ${recErr.status}` : (recErr.message || '조회 실패');
     state.sidePerf = { ...sp, reason: recErr.status === 429 ? '요청 과다(429)' : recErr.status === 503 ? '목록 일시 불가(503)' : '세션 조회 오류', detail: recErr.message || state.recentError };
@@ -1920,19 +1918,19 @@ function windowTitle(raw) {
   if ([title, bare].some((x) => /^(?:[a-z]:[\\/]|\\\\|\/)|\.(?:exe|cmd|bat|ps1)$|^(?:claude(?: code)?|codex|agy|antigravity(?: cli)?|cursor(?: agent)?|(?:windows )?powershell|cmd|windows terminal)$/i.test(x))) return '';
   return cleanSideTitle(bare);
 }
-// Session name first (hub custom title, the name the CLI puts in its window title, the session's
-// custom title/summary), the first prompt only as a fallback: a long first prompt or a placeholder
-// such as "⭐ 7e16fb63" must not replace a name the session already has.
+// Prefer user and session names over window titles and first prompts.
 function termLabel(t) {
   if (t.operator) return '관제 세션';
   const custom = cleanSideTitle(t.customTitle);
   if (custom) return custom;
   if (t.projectTask) return t.title;
   const ownTitle = termOwnTitle(t);
+  if (t.agent === 'codex' && !ownTitle && !t.sessionId && !t.sessionName && !t.startupBlock &&
+      t.lastInputAt === 0 && !t.hasInitialPrompt && !t.queuedChatCount && !t.turnActive && t.status !== 'busy')
+    return (t.exited === null ? '새 Codex 터미널' : '종료된 Codex 터미널') + ' · t:' + t.id;
   if (/^🔬/u.test(ownTitle)) return ownTitle; // research directors: the project slug says more than "BRIEF.md 기반 자율 연구 P1"
   const session = recentSession(t.sessionId || (t.agy && state.sel.kind === 'term' && state.sel.id === t.id ? state.sel.agyResume : null));
   const con = t.pid && state.consoles.find(c => c.managed && (c.pids || []).includes(t.pid));
-  // A CLI window title can be the running command or model.
   const label = cleanSideTitle(session?.title) || cleanSideTitle(t.sessionName)
     || windowTitle(con?.title) || windowTitle(t.liveTitle) || windowTitle(ownTitle)
     || cleanSideTitle(session?.firstPrompt);
@@ -2077,7 +2075,7 @@ function termStatusMeta(t, now = Date.now()) {
   }
   if (!t.turnEndedAt && termPendingDone.has(String(t.id))) return { state: 'busy', dormant: false, label: '실행 중', shortLabel: '실행 중', badgeClass: 'warn', dot: 'busy', title: '' };
   if (isTermDormant(t, now)) return { state: 'idle', dormant: true, label: '유휴', shortLabel: '유휴', badgeClass: 'dormant', dot: 'dormant', title: `${dormantHoursSetting()}시간 이상 새 작업이나 입력 없음` };
-  if (result==='done' || state.unreadTerms.has(String(t.id)) || (t.turnEndedAt>0 && t.turnEndedAt>=Math.max(t.lastInputAt||0,t.smartSubmission?.at||0)))
+  if (result==='done' || state.unreadTerms.has(String(t.id)) || t.turnEndedAt>=termTurnStart(t))
     return { state:'idle', completed:true, dormant:false, label:'완료', shortLabel:'완료', badgeClass:'ok', dot:'idle', title:'' };
   const checking=t.status==='unknown' && !!t.sessionId && !t.linkedTerm && !!t.lastInputAt, label=checking?'확인 중':'대기';
   return { state: 'idle', checking, dormant: false, label, shortLabel:label, badgeClass:checking?'wait':'ok', dot:'idle', title:'' };

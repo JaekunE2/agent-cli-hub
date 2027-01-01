@@ -117,10 +117,13 @@ function projectWaitHTML(p, t, subs) {
   }
   if (!deps.length && t.dispatchWait && (p.autopilot || t.leaderTurnId)) {
     const wait = t.dispatchWait;
+    const message = wait.type === 'owner' ? '같은 경로를 수정하는 작업을 기다리고 있습니다.'
+      : wait.type === 'worktree' ? '지정한 격리 작업 폴더를 먼저 연결하세요.'
+      : wait.type === 'limit' ? '동시 실행 한도 대기' : wait.message;
     if (wait.taskId && p.tasks.some(x => x.id === wait.taskId)) {
-      return '<button type="button" class="ghost btn-sm pj-wait" data-plan-applied-task="' + esc(wait.taskId) + '">' + esc(wait.message) + '</button>';
+      return '<button type="button" class="ghost btn-sm pj-wait" data-plan-applied-task="' + esc(wait.taskId) + '">' + esc(message) + '</button>';
     }
-    return '<small class="pj-wait">' + esc(wait.message) + '</small>';
+    return '<small class="pj-wait">' + esc(message) + '</small>';
   }
   const reason = deps.length ? '선행 작업 대기'
     : p.scope?.version?.snapshotId && !p.scope.version.workspace ? '버전 작업 폴더 열기 필요'
@@ -166,6 +169,7 @@ function projectBoard(p) {
         <span data-project-start="${esc(startKey)}" class="badge warn" role="status" ${progress?'':'hidden'}>${progress}</span>
         ${projectReviewBadgeHTML(t)}
         ${subs.length ? `<span class="badge">하위 ${subDone}/${subs.length}</span>` : ''}
+        ${typeof taskTokenBadgeHTML === 'function' ? taskTokenBadgeHTML(p,t,true) : ''}
       </div>
       ${auto?.autoModel ? `<small class="pj-scope">${auto.aiChoice ? 'AI · '+esc(auto.model)+' · 추론 '+esc(auto.effort) : '실행 전 AI가 모델·추론 선택'}</small>` : ''}
       <span class="row" data-subchat-status-list></span>

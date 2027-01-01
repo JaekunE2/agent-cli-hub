@@ -5,6 +5,8 @@ function scheduleRunBadge(run) {
     failed: '실패', skipped: '건너뜀', cancelled: '취소됨', interrupted: '중단됨',
   };
   const status = run.reason === 'HELD' ? '일시 보류됨'
+    : run.reason === 'MISFIRE_SKIPPED' ? '누락된 예약 건너뜀'
+    : run.reason === 'OVERLAP' ? '진행 중인 작업과 겹쳐 건너뜀'
     : run.reason === 'PROJECT_PAUSED' ? '프로젝트 재개 대기'
     : run.reason === 'WORKER_UNCERTAIN' ? '실행 확인 필요'
     : run.recheckAt ? '사용 중 · 자동 재확인'
@@ -33,6 +35,7 @@ function openScheduleHistory(item, onClose, schedules = []) {
     focus: true,
     onClose: () => { generation++; clearTimeout(fallback); onClose?.(); },
     bodyHTML: `<h3>${esc(item.name)}</h3><p role="status" data-run-error></p>
+      <details data-sch-changes hidden><summary>보류 및 재개 이력</summary><ol></ol></details>
       <div class="seg sch-run-filters" role="group" aria-label="실행 이력 필터" data-run-filters hidden></div>
       <ol class="schedule-runs" aria-label="실행 이력" aria-live="polite"></ol><p data-run-empty hidden>아직 실행 이력이 없습니다.</p>
       <button type="button" data-run-more hidden>이전 실행 더 보기</button>`,
@@ -101,6 +104,15 @@ function openScheduleHistory(item, onClose, schedules = []) {
         if (cursor) query.set('before', cursor);
         const page = await scheduleRequest(schedulePath(item.id) + '/runs?' + query);
         if (!drawer.isConnected || generation !== current) return;
+        if (i === 0) {
+          const actions = page.stateHistory || [];
+          const details = $('[data-sch-changes]', drawer);
+          const labels = {hold:'일시 보류', release:'보류 해제', pause:'일시정지', resume:'예약 재개'};
+          const html = actions.map(({at,action}) => `<li><time>${esc(scheduleDate(at))}</time> · ${esc(labels[action])}</li>`).join('');
+          details.hidden = !actions.length;
+          if (details._html !== html) { $('ol',details).innerHTML = html; details._html = html; }
+          if (page.confirmation) rows.push(page.confirmation);
+        }
         seq ??= page.seq;
         rows.push(...page.items);
         cursor = page.nextCursor;
@@ -146,7 +158,7 @@ function openScheduleHistory(item, onClose, schedules = []) {
       return;
     }
     const button=event.target.closest('[data-confirm-ended]');
-    if(!button || button.disabled || !await confirmHubMessage('실행이 끝난 것을 직접 확인했나요? 기존 작업을 종료하거나 재전송하지 않고 대기 중인 다음 스케줄을 시작합니다.'))return;
+    if(!button || button.disabled || !await confirmHubMessage('실행이 끝난 것을 직접 확인했나요? 종료 확인만 기록하며 작업을 중단하거나 재전송하지 않습니다. 대기 작업은 자동으로 시작되지 않습니다. 해당 스케줄에서 ‘보류’를 누르면 그 스케줄의 대기 작업이 모두 취소됩니다.'))return;
     if(button.disabled)return;
     button.disabled=true;
     try{
@@ -209,6 +221,7 @@ function scheduleRunRow(run, schedules = [], retrying) {
   const notice=uncertain ? `<p>실행 결과를 확인할 때까지 다음 스케줄이 대기합니다.</p>
     ${local?`<button type="button" class="btn-sm" data-confirm-ended="${esc(run.id)}">실행 종료 확인</button>`:''}`
     : run.reason==='USER_CONFIRMED_END'?'<p>사용자가 실행 종료를 확인했습니다.</p>':'';
+  const missed = run.missedFromAt && run.missedThroughAt ? `<p class="schedule-target">누락 구간 · ${esc(scheduleDate(run.missedFromAt))}${run.missedThroughAt===run.missedFromAt?'':' ~ '+esc(scheduleDate(run.missedThroughAt))}${run.status==='skipped'?'':' · 한 번 실행'}</p>` : '';
   const heldNote = run.reason === 'HELD' ? '<p class="structured-tool-detail">⏸ 일시 보류됨 · 전달 보류 상태로 이번 실행을 건너뛰었습니다.</p>' : '';
   const detailsSummary = run.reason === 'HELD' ? '일시 보류됨 · 상세 로그' : '실행 결과 요약';
   const result = summary || (!linked && local) || run.reason
@@ -216,7 +229,7 @@ function scheduleRunRow(run, schedules = [], retrying) {
   return `<li data-run-id="${esc(run.id)}">${issue}<div class="schedule-row">
     <strong>${run.retryOf ? '단계 재실행' : run.trigger === 'manual' ? '즉시 실행' : run.trigger === 'event' ? '이벤트 실행' : '예약 실행'}</strong>
     ${scheduleRunBadge(run)} ${run.targetSnapshot?.usedFallback ? '<span>대체 계정 사용</span>' : ''}<time>${esc(scheduleDate(run.startedAt || run.createdAt))}${esc(durTxt)}</time>
-    </div>${notice}
+    </div>${notice}${missed}
     ${termLink || sessionLink || resultLink || verify || retry ? `<div class="schedule-row">${retry}${resultLink}${termLink}${sessionLink}${verify}</div>` : ''}
     ${check && check!==failure ? `<p>${check}</p>` : !check && run.status === 'succeeded' ? '<p class="structured-tool-detail">실행 종료 상태입니다. 수정·테스트 성공 여부는 실제 도구 결과를 확인하세요.</p>' : ''}
     ${scheduleArchiveNote(run)}${result}${trace}</li>`;

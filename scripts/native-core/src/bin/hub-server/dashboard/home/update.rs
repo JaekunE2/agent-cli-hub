@@ -36,5 +36,6 @@ pub(super) fn state(path:&str,body:Option<V>,relay:bool,terms:&[V])->Result<V>{
         }
         if old!=v{file.save(&v).map_err(|e|e.0)?}
     }
+    drop(_lock);
     Ok(view::get(&v,relay,terms))
 }

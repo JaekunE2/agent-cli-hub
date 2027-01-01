@@ -2,6 +2,8 @@
 const hubPath = self.registration?.scope ? new URL(self.registration.scope).pathname : '/';
 const validTarget = value => typeof value==='string' &&
   /^(?:term:\d{1,16}|structured:chat-[a-f0-9-]{36}|gemini:gemini-[a-f0-9-]{36}|recent:[\w.-]{1,200})$/.test(value);
+const canReply = data => /^term:\d{1,16}$/.test(data?.target) && typeof data.replyId==='string' &&
+  /^[a-f0-9]{64}$/.test(data.replyId) && Number.isSafeInteger(data.replyUntil) && data.replyUntil>Date.now();
 async function hubWindows() {
   const all = await self.clients.matchAll({type:'window',includeUncontrolled:true});
   return all.filter(c => {
@@ -26,9 +28,12 @@ self.addEventListener('push', e => {
   const title=name || [agent || 'Agent CLI Hub',ref && (target.startsWith('term:')?'#'+ref:ref.slice(0,8))].filter(Boolean).join(' · ');
   const status=Object.hasOwn(bodies,data?.status) ? bodies[data.status] : '세션을 확인하세요.';
   const body=name && agent ? agent+' · '+status : status;
-  e.waitUntil(self.registration.showNotification(title,{
-    body,icon:hubPath+'icon-192.png',tag:'hub-'+(hubPath==='/'?'':hubPath)+(target||'test'),renotify:true,data:{target},
-  }));
+  const options={body,icon:hubPath+'icon-192.png',tag:'hub-'+(hubPath==='/'?'':hubPath)+(target||'test'),renotify:true,data:{target}};
+  if (target && data.status==='done' && canReply(data)) {
+    options.actions=[{action:'reply',title:'답장 작성'}];
+    options.data={target,replyId:data.replyId,replyUntil:data.replyUntil};
+  }
+  e.waitUntil(self.registration.showNotification(title,options));
 });
 
 self.addEventListener('notificationclick', e => {
@@ -38,12 +43,20 @@ self.addEventListener('notificationclick', e => {
     const hits=await hubWindows();
     const hit=hits.find(c=>c.focused) || hits[0];
     if (validTarget(target)) {
+      const message={type:'hub-push-open',target};
+      if (e.action==='reply' && canReply(e.notification.data)) {
+        message.replyId=e.notification.data.replyId;
+        message.replyUntil=e.notification.data.replyUntil;
+      }
       if (hit) {
         await hit.focus();
-        hit.postMessage({type:'hub-push-open',target});
+        hit.postMessage(message);
         return;
       }
-      return self.clients.openWindow(hubPath+'#'+target+':chat');
+      const opened=await self.clients.openWindow(hubPath+'#'+target+':chat');
+      if (message.replyId && opened && new URL(opened.url).origin===self.location.origin &&
+          new URL(opened.url).pathname===hubPath) opened.postMessage(message);
+      return opened;
     }
     if (hit) await hit.focus();
     if (hit && !url) return;

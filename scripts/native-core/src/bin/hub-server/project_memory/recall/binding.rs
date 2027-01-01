@@ -3,7 +3,7 @@ use turns::Source;
 
 fn scalar(v:&V)->String{v.as_str().map(str::to_owned).unwrap_or_else(||v.to_string())}
 pub(super) async fn term(h:&Hub,b:&V)->Option<V>{
-    let (rows,_)=h.host.display(&h.auth.token).await.ok()?;
+    let (rows,_)=h.host.display_snapshot(&h.auth.token,false).await.ok()?;
     rows.into_iter().find(|t|
         scalar(&t["id"])==scalar(&b["id"])&&t["startedAt"].is_u64()&&
         scalar(&t["startedAt"])==scalar(&b["expectedStartedAt"])&&
@@ -11,7 +11,7 @@ pub(super) async fn term(h:&Hub,b:&V)->Option<V>{
         matches!(t["agent"].as_str(),Some("codex"|"claude"|"agy")))
 }
 pub(super) fn source(sid:&str,t:&V)->Option<(Source,PathBuf)>{
-    if !history::files::valid(sid)||history::policy::read()?.hidden.contains(sid){return None}
+    if !history::files::valid(sid)||!auto::visible(sid){return None}
     let src=history::catalog::current(sid)?;
     if !matches!(src.agent,"codex"|"claude"|"agy")||t["agent"]!=src.agent||t["sessionId"]!=sid{return None}
     let info=history::catalog::preview(&src)?;

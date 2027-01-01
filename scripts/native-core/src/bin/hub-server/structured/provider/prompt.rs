@@ -19,18 +19,16 @@ fn formatted(m:&V)->String{
     body
 }
 
-#[allow(dead_code)]
-pub fn build(c: &V,token: &str,local: bool,review:bool) -> Vec<V> {
-    build_with_budget(c, token, local, review, 120_000)
-}
-
-pub fn build_with_budget(c: &V,token: &str,local: bool,review:bool,budget: usize) -> Vec<V> {
+pub fn build_with_budget(c: &V,token: &str,local: bool,review:bool,budget: usize) -> Result<Vec<V>> {
     let mut history = vec![];
     let mut budget = budget;
     for m in rows(&c["messages"]).iter().rev().filter(|m|usable(m)).take(40) {
         let s = formatted(m);
         let size = s.chars().count();
-        if size > budget {break}
+        if size > budget {
+            if history.is_empty(){return Err(bad("요청이 모델의 입력 한도를 넘습니다. 내용을 줄이거나 컨텍스트 설정을 확인하세요."))}
+            break
+        }
         budget -= size;
         history.push(json!({"role":m["role"],"content":crate::redaction::clean(&s,token)}));
     }
@@ -43,5 +41,14 @@ pub fn build_with_budget(c: &V,token: &str,local: bool,review:bool,budget: usize
     };
     history.push(json!({"role":"system","content":prompt}));
     history.reverse();
-    history
+    Ok(history)
+}
+
+#[test]
+fn never_silently_drop_the_current_request(){
+    let doc=json!({"messages":[{"role":"assistant","text":"previous"},{"role":"user","text":"안녕🙂"}]});
+    assert!(build_with_budget(&doc,"",false,false,2).is_err());
+    let messages=build_with_budget(&doc,"",false,false,3).unwrap();
+    assert_eq!(messages.len(),2);
+    assert_eq!(messages[1]["content"],"안녕🙂");
 }

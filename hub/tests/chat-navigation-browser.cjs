@@ -2,11 +2,12 @@
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
 (async()=>{
- const {app}=await require('./chat-session-fixture')();
+ const {app,data}=await require('./chat-session-fixture')();
+ for(const text of ['중간 질문','마지막 질문'])data.messages.push({role:'user',text},{role:'assistant',text:'확인'});
  const browser=await chromium.launch({args:['--disable-gpu']});
  try{
-  for(const width of [390,1366]){
-   const p=await browser.newPage({viewport:{width,height:820}});
+  for(const width of [390,1280]){
+   const p=await browser.newPage({viewport:{width,height:820},isMobile:width===390,hasTouch:width===390});
    p.setDefaultTimeout(10000);
    const errors=[];
    p.on('pageerror',e=>errors.push(e.message));
@@ -14,23 +15,6 @@ const {chromium}=require('playwright');
    await p.route('**/api/session/impact?*',r=>r.fulfill({json:{git:true,refs:['test.spec.js'],files:['test.js'],check:[],regression:{checked:1,errors:[],skipped:0}}}));
    await p.goto(app.url+'/?t=fixture&open=t:2&tab=chat');
    await p.locator('#chatMsgsHost .msg.user').first().waitFor();
-   const tools=async label=>{
-     await p.locator('[data-chat-tools]').first().click();
-     if(width===390){
-       const menu=p.locator('.more-menu');
-       assert.ok(await menu.getByRole('menuitem').count()<=4);
-       await menu.getByText('더 보기',{exact:true}).click();
-       if(label==='채팅 미니맵'){
-         await menu.getByText('뒤로 가기',{exact:true}).click();
-         await menu.getByText('터미널 조작',{exact:true}).waitFor();
-         await menu.getByText('더 보기',{exact:true}).click();
-       }
-     }
-     const menu=p.locator('.more-menu');
-     await menu.getByRole('menuitem',{name:label,exact:true}).waitFor();
-     assert.equal(await menu.getByText(/집중 모드/).count(),0);
-     await menu.getByRole('menuitem',{name:label,exact:true}).click();
-   };
    await p.locator('#bar').waitFor();
    const prompt=p.locator('[data-chat-prompt]').first();
    await prompt.focus();
@@ -44,10 +28,27 @@ const {chromium}=require('playwright');
    await prompt.blur();
    if(width===390)await p.setViewportSize({width,height:820});
    await p.locator('#bar').waitFor();
-   await tools('채팅 미니맵');
-   await p.locator('.chat-map button').first().click();
-   assert.equal(await p.locator('.msg.user:focus').count(),1);
-   await tools('프로젝트 상황과 영향');
+   const rail=p.locator('.chat-q-rail');
+   for(const k of ['Home','ArrowDown','Enter'])await rail.press(k);
+   await p.locator('.msg.user.msg-jump-flash').filter({hasText:'중간 질문'}).waitFor();
+   assert.ok(await rail.evaluate(e=>e.matches(':focus-visible')));
+   const tools=p.locator('[data-chat-tools]:visible').first(),menu=p.locator('.more-menu');
+   const item=name=>menu.getByRole('menuitem',{name,exact:true});
+   if(width===390){
+     await tools.tap();
+     assert.deepEqual((await menu.getByRole('menuitem').allTextContents()).sort(),
+       ['공용 LLM 위키','실행 설정','AI 협업','터미널 조작','더 보기'].sort());
+     await item('AI 협업').tap();
+     await menu.getByRole('menuitemcheckbox',{name:'AGY 검토'}).tap();
+     assert.equal(await p.locator('[data-cooperate]').first().inputValue(),'agy');
+     await tools.tap();
+     await item('더 보기').tap();
+     await item('뒤로 가기').tap();
+     await item('터미널 조작').waitFor();
+     await item('더 보기').tap();
+   }else await tools.click();
+   assert.equal(await menu.getByText(/집중 모드|채팅 미니맵/).count(),0);
+   await item('프로젝트 상황과 영향').click();
    await p.getByText('test.js',{exact:true}).last().waitFor();
    await p.locator('[data-impact]').getByText(/test.spec.js/).waitFor();
    assert.equal(await p.locator('.drw-body').evaluate(e=>e.scrollWidth>e.clientWidth+1),false);

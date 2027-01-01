@@ -1,7 +1,11 @@
 use super::*;
 // Compatibility with the JS guard. Missing array entries serialize as null.
 pub(super) fn signature(p:&V,t:&V)->String{
-    let config=|v:&V|json!([v["agent"],v["account"],v["model"],v["effort"],v["title"],v["detail"],v["after"],v["role"]]);
+    let config=|v:&V|{
+        let mut fields=json!([v["agent"],v["account"],v["model"],v["effort"],v["title"],v["detail"],v["after"],v["role"]]);
+        if let Some(tier)=v.get("serviceTier"){fields.as_array_mut().unwrap().push(tier.clone())}
+        fields
+    };
     let parent=rows(&p["tasks"]).iter().find(|v|v["id"]==t["parentId"]).map(config);
     let workspace=rows(&p["versions"]).iter().find(|v|v["number"]==t["version"]&&
         !text(&v["snapshotId"]).is_empty()).map_or(text(&p["cwd"]),|v|text(&v["workspace"]));

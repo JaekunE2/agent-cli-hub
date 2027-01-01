@@ -1,6 +1,13 @@
 use super::*;
 
 impl Job{
+    pub async fn blocking_change(&self,run:impl FnOnce()->Result<String>+Send+'static)->Result<String>{
+        let pending=self.changes.subscribe();
+        spawn_blocking(move||{
+            let _pending=pending;
+            run()
+        }).await.map_err(|_|IO)?
+    }
     pub fn tool(&self,name:&str,outcome:&'static str)->Result<()>{
         self.record(name,outcome,None,None)
     }
@@ -35,4 +42,31 @@ impl Job{
         self.changed.send_modify(|i|*i+=1);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cancelled_provider_waits_for_cleanup_evidence(){
+    let job=detached(json!({"agent":"local"}),false,true).unwrap();
+    let owner=job.clone();
+    let (started,ready)=tokio::sync::oneshot::channel();
+    let (release,rx)=std::sync::mpsc::channel();
+    job.tool("run_command","running").unwrap();
+    tokio::select!{
+        done=job.blocking_change(move||{
+            started.send(()).unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            owner.rejected("run_command","execution","cleanup failed")?;
+            Err(IO)
+        })=>panic!("early completion {done:?}"),
+        started=ready=>started.unwrap(),
+    }
+    job.stop().unwrap();
+    assert_eq!(job.changes.receiver_count(),1);
+    release.send(()).unwrap();
+    job.changes.closed().await;
+    let live=job.live.lock().unwrap();
+    assert_eq!(live.tools.len(),1);
+    assert_eq!(live.tools[0]["detail"],"cleanup failed");
+    assert_eq!(live.tools[0]["outcome"],"failed");
 }

@@ -10,7 +10,8 @@ module.exports=async({api,dir,host,key})=>{
     app=await import('../apps/ai-relay/integrated-agents.mjs');
   }finally{for(const [k,v] of Object.entries(prior))if(v==null)delete process.env[k];else process.env[k]=v}
   const plan=await import('../apps/ai-relay/integrated-plan.mjs');
-  for(const raw of ['secret=fixture-private-value','"api_key":"fixture-private-value"','github_pat_'+'a'.repeat(21)]){
+  for(const raw of ['secret=fixture-private-value','"api_key":"fixture-private-value"','github_pat_'+'a'.repeat(21),
+    'Authorization: Bearer '+'z'.repeat(20),'-----BEGIN PRIVATE KEY-----','xoxb-'+'b'.repeat(10)]){
     a.throws(()=>plan.clean(raw,200));
   }
   const set=mode=>api({mode:'off',allowedAgents:[],maxCallsPerDay:1,maxCallsPerSession:1,relay:{
@@ -19,7 +20,7 @@ module.exports=async({api,dir,host,key})=>{
     workflowId:randomUUID(),issuedAt:Date.now()};
   const sign=b=>app.signWorkflow(key,b);
   const proof=sign(base);
-  a.ok(proof===require('../hub/relay-workflow.js').sign(key,base),'same workflow signature');
+  a.match(proof,/^[0-9a-f]{64}$/); // Rust verifies the exact signed bytes below.
   const ask=(b,status=200,p=sign(b),h={})=>api(b,status,{},{
     'x-relay-workflow':p,...h},'transcript/sidechat');
   await set('auto');

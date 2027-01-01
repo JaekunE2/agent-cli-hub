@@ -31,6 +31,7 @@ pub(super) fn run(c:&mut Room,m:&str,path:&[&str],v:&V)->Result<V>{
         ("POST",["threads",id,op @ ("stop"|"resume")])=>threads::change(c,id,v,*op=="stop"),
         ("POST",["notices"])=>notices::post(c,v),
         ("POST",["notices",id,"read"])=>notices::read(c,id,v),
+        ("POST",["claim-next"])=>claims::next(c,v),
         ("POST",["tasks",id,op @ ("claim"|"release")])=>claims::set(c,id,v,*op=="release"),
         ("POST",["subscriptions"])=>events::watch(c,v),
         ("DELETE",["subscriptions",id])=>events::cancel(c,id),

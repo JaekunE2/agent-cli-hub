@@ -1,6 +1,6 @@
 'use strict';
 const a=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-module.exports=async({api,wait,state,create,host})=>{
+module.exports=async({api,wait,state,create,host,dir})=>{
   const {id}=await api(create,201);
   const config={...create,id,revision:0,action:'configure',allowHostCommands:true};
   const headers={'x-real-ip':'192.0.2.1'};
@@ -37,6 +37,8 @@ module.exports=async({api,wait,state,create,host})=>{
     const v=await send(request);
     a.ok(v.prompt?.localOnly,v.error);
     a.match(v.prompt.title,/synthetic\.cjs/);
+    a.ok(v.prompt.expiresAt>Date.now());
+    a.deepEqual((await api(null,200,{id})).prompt,v.prompt);
     a.ok(v.prompt.title.includes(command));
     a.ok(v.prompt.title.includes(create.cwd));
     a.equal(fs.existsSync(marker),false);
@@ -45,7 +47,9 @@ module.exports=async({api,wait,state,create,host})=>{
     await api({...b,automatic:true},403);
     await api({...b,caller:'ai'},403);
     await api({...b,sandbox:true},403);
+    await api({...b,args:['changed']},409);
     await api(b);
+    await api(b,409);
     const end=await wait(id,r=>['done','failed'].includes(r.status));
     revision=end.revision;
     a.equal(end.status,value==='deny'?'failed':'done',end.error);
@@ -57,4 +61,5 @@ module.exports=async({api,wait,state,create,host})=>{
   a.match(output.stderr,/REDACTED/);
   a.doesNotMatch(output.stderr,/a{20}/);
   await require('./native-structured-command-cancel.cjs')({host,api,id,settingsRevision,create,send,wait});
+  await require('./native-structured-isolation.cjs')({api,wait,create,state,dir});
 };

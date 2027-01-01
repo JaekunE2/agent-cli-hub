@@ -3,6 +3,10 @@ use super::*;
 pub(super) fn valid(s:&str)->bool{
     (4..=120).contains(&s.len())&&s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'))
 }
+pub(super) fn visible(id:&str)->bool{
+    history::policy::read().is_some_and(|p|!p.hidden.contains(id))&&
+        history::policy::archived().is_some_and(|a|!a.contains(id))
+}
 pub(super) fn available(s:&Store)->bool{
     s.cwd.parent().is_some()&&store::folder(&s.home)!=s.key&&files::directory(&s.cwd).unwrap_or(false)
 }
@@ -41,6 +45,9 @@ pub(super) fn state(s:&Store,b:&V,local:bool)->Output{
     let mut out=json!({"enabled":enabled});
     if !project||dir.is_none(){
         out=json!({"enabled":if mode=="inherit"{enabled}else{mode=="on"},"projectEnabled":enabled,"mode":mode});
+    }
+    if local&&!project&&out["enabled"]==true&&lookup::Scope::new(s,b).is_ok_and(|scope|scope.current(sid)){
+        if let Some(dir)=&dir{out["context"]=recall::boundary::status(dir,sid)}
     }
     if local&&project{
         if let Ok(mut wiki)=wiki::policy(s,&V::Null){

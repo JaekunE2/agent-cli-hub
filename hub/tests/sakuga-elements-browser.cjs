@@ -37,7 +37,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict')
   ["#btnSideCollapse","shururu","scrollRollShut"],
   ["#btnSideReopen,#btnMenu","buon","windRibbon"],
   ["#btnEventInbox","basha","splashCrown"],
-  ["#btnMultiMonitor","gogo","beamJet"],
+  ["[data-hopen-new],[data-side-new-project]","don","groundSlamSmoke"],
   [".srow-open","shubaba","afterimageDash"],
   [".smart-chip,.slash-option","katakata","lines"],
   [".h-stat","pachin","wob"],
@@ -65,6 +65,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict')
  if(sel[0]==='#')btn.id=sel.slice(1)
  else if(sel[0]==='.')btn.className=sel.slice(1)
  else{const [key,v]=sel.slice(1,-1).split('=');btn.setAttribute(key,v?.replaceAll('"','')||'')}
+ if(btn.matches('[data-hopen-new],[data-side-new-project]'))btn.innerHTML=UI_ICO.plus
  doc.body.append(btn)
  calls.length=0
  btn.click()

@@ -35,7 +35,7 @@ const {chromium}=require('playwright');
       await p.waitForFunction(()=>historySignals.length);
       await p.evaluate(()=>select({kind:'term',id:'2'},'chat'));
       const chat=p.locator('#chatMsgsHost');
-      await chat.locator('.toolgrp').first().waitFor();
+      await chat.locator('.turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")').first().waitFor();
       await p.waitForFunction(()=>booted && typeof state.chatEventsOnline==='function');
       assert.deepEqual(await p.evaluate(()=>[historySignals.every(s=>s.aborted),location.hash,location.search,
         JSON.parse(localStorage['ach-last-sel']).sel.id]),[true,'#term:2:chat','','2']);
@@ -43,7 +43,7 @@ const {chromium}=require('playwright');
       await p.waitForFunction(()=>recentSession('old'));
       assert.doesNotMatch(await chat.innerText(),/Old passage/);
       await p.reload();
-      await chat.locator('.toolgrp').first().waitFor();
+      await chat.locator('.turn-ux-foot[data-turn-gi="13"]:has-text("도구 12건")').first().waitFor();
       assert.equal(await p.evaluate(()=>state.sel.id),'2');
       assert.deepEqual(errors,[]);
       console.log('PASS leaving a delayed history link and restoring selection',width);

@@ -701,7 +701,8 @@ window.createProgressView = (host,readTerminal=()=>null) => {
     setProgressText(get('strong'),status==='running' && reading.title || label);
     setProgressText(get('.smart-value'),reading.label);
     elapsed.hidden=!row;
-    meter.hidden=!row || !!reading.activity || status==='no-report' || status==='answered';
+    meter.hidden=!row || !!reading.activity || status==='no-report' || status==='answered' ||
+      (number==null && ['continuing','paused','blocked'].includes(status));
     const moved = meter.getAttribute('aria-valuenow') !== (number==null ? null : String(number));
     if (row && before?.requestId === row.requestId && window.hubStyleFx?.enabled()) {
       const changed = prior !== status;

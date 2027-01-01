@@ -4,7 +4,11 @@ pub(super) use tail::{dirty,reason};
 
 fn label(row:&V,signal:&str)->Option<(&'static str,&'static str,&'static str)>{
     if !row["exited"].is_null()||row["startupHandling"]==true||row["startupBlock"]=="hooks-running"{return None}
-    let idle=row["status"]!="busy";
+    let idle=row["status"]!="busy"&&row["turnActive"]!=true;
+    let since=[&row["lastInputAt"],&row["startedAt"],&row["smartSubmission"]["at"]]
+        .into_iter().filter_map(V::as_u64).max().unwrap_or(0).max(1);
+    let stopped=row["turnStoppedAt"].as_u64().is_some_and(|at|at>=since)||
+        row["turnAborted"]==true&&row["turnEndedAt"].as_u64().is_some_and(|at|at>=since);
     let input=row["needsInput"]==true;
     match row["startupBlock"].as_str(){
         Some("login")=>return Some(("auth","로그인 필요","CLI 계정 인증을 확인하세요.")),
@@ -21,7 +25,7 @@ fn label(row:&V,signal:&str)->Option<(&'static str,&'static str,&'static str)>{
         "auth"=>Some(("auth","로그인 필요","CLI 계정 인증을 확인하세요.")),
         "rate"=>Some(("rate_limit","사용량 제한","한도가 초기화된 뒤 다시 시도하세요.")),
         "context"=>Some(("context_full","컨텍스트 한도 근접","대화가 길어졌습니다. /compact 명령을 확인하세요.")),
-        _ if idle&&(row["turnStoppedAt"].is_u64()||row["turnAborted"]==true)=>
+        _ if idle&&stopped=>
             Some(("aborted","중단됨","직전 작업을 다시 이어갈 수 있습니다.")),
         "fail" if idle&&row["lastInputAt"].as_u64().unwrap_or(0)>0&&(input||row["unreadDone"]==true)=>
             Some(("test_fail","실행 실패 확인","실패한 테스트나 명령 출력을 확인하세요.")),

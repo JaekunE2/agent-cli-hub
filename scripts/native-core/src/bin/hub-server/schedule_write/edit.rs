@@ -25,12 +25,24 @@ pub fn apply(data:&mut V,id:Option<&str>,op:&str,b:&V,now:i64,terms:&[V])->Resul
     if op=="update"{
         if item["state"]!="paused"{return Err(("SCHEDULE_CONFLICT","Pause before editing"))}
         let mut value=fields::parse(b,item,now)?;
+        if view::needs_review(item)&&b["replaceUnsupported"]!=true&&(
+            (!item["verification"].is_null()&&value["verification"]!=item["verification"])||
+            (!item["target"]["fallbackAccountId"].is_null()&&value["target"]["fallbackAccountId"]!=item["target"]["fallbackAccountId"])||
+            (matches!(item["overlap"].as_str(),Some("queue"|"replace"))&&value["overlap"]=="skip")||
+            (item["trigger"]["event"]=="error"&&value["trigger"]!=item["trigger"])
+        ){
+            return Err(("SCHEDULE_CONFLICT","이전 예약 설정을 바꾸려면 변경 내용을 먼저 확인하세요."))
+        }
         target::check(&mut value,terms,item)?;
         let fields=item.as_object_mut().ok_or(BUSY)?;
-        for k in ["nativeTimer","nativeFolder","nativeAppKey","verification","verificationRoot","eventSeen","eventPending","eventError"]{fields.remove(k);}
+        for k in ["nativeTimer","nativeFolder","nativeAppKey","verification","verificationRoot","eventSeen","eventPending","eventError","eventBaselineRequired"]{fields.remove(k);}
         fields.extend(value.as_object().ok_or(BUSY)?.clone());
     }else if op=="resume"{
-        if item["state"]=="active"{return Ok((item.clone(),false))}
+        if item["state"]=="active"{
+            if item["nativeTimer"]!=true{return Err(("SCHEDULE_CONFLICT","이전 예약을 일시정지한 뒤 실행 대상을 확인하고 다시 시작하세요."))}
+            return Ok((item.clone(),false))
+        }
+        if view::needs_review(item){return Err(("CAPABILITY_UNSUPPORTED","이전 예약의 지원되지 않는 설정을 먼저 확인하세요."))}
         if bound::live(&item["target"]){bound::find(terms,&item["target"])?;}
         else{target::check(item,terms,&V::Null)?;}
         activate(item,now)?;
@@ -39,7 +51,7 @@ pub fn apply(data:&mut V,id:Option<&str>,op:&str,b:&V,now:i64,terms:&[V])->Resul
         let until=if held{
             match b.get("holdUntil"){
                 None|Some(V::Null)=>None,
-                Some(V::String(s)) if chrono::DateTime::parse_from_rfc3339(s).is_ok()=>Some(s.clone()),
+                Some(value) if manual::ms(value).is_some_and(|end|end>now)=>value.as_str().map(str::to_owned),
                 _=>return Err(("INVALID_INPUT","holdUntil must be an RFC3339 timestamp")),
             }
         }else{None};
@@ -57,6 +69,13 @@ pub fn apply(data:&mut V,id:Option<&str>,op:&str,b:&V,now:i64,terms:&[V])->Resul
         if item["state"]==state{return Ok((item.clone(),false))}
         item["state"]=json!(state);
         item["nextRunAt"]=V::Null;
+    }
+    if matches!(op,"hold"|"resume"|"pause"){
+        let action=if op=="hold"&&item["held"]==false{"release"}else{op};
+        let entries=item.as_object_mut().ok_or(BUSY)?.entry("stateHistory").or_insert_with(||json!([]));
+        let entries=entries.as_array_mut().ok_or(BUSY)?;
+        entries.insert(0,json!({"action":action,"at":stamp}));
+        entries.truncate(20);
     }
     item["updatedAt"]=json!(stamp);
     item["revision"]=json!(item["revision"].as_u64().ok_or(BUSY)?+1);
@@ -119,6 +138,12 @@ mod tests{
         assert_eq!(item["held"],false);
         assert!(item.get("holdUntil").is_none());
         assert_eq!(item["revision"],3);
+        assert_eq!(item["stateHistory"][0]["action"],"release");
+        assert_eq!(item["stateHistory"][1]["action"],"hold");
+        assert_eq!(item["stateHistory"].as_array().unwrap().len(),2);
+        assert!(apply(&mut data,Some("s1"),"hold",&json!({
+            "revision":3,"held":true,"holdUntil":"2020-12-31T01:00:00Z"
+        }),now,&[]).is_err());
 
         // Paused schedule can also be held
         let (paused,changed)=apply(&mut data,Some("s2"),"hold",&json!({

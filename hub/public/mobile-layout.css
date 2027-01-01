@@ -37,12 +37,6 @@
   #homeStats .h-stat-val { font-size:16px; }
   #homeLists .m-row { padding-block:var(--sp-1); }
   #homeLists .sheet-hd { padding-block:var(--sp-1); }
-  #homeLists .sheet.schedule-empty { flex-direction:row; align-items:center; justify-content:space-between; gap:var(--sp-1); }
-  #homeLists .schedule-empty .sheet-hd { display:contents; }
-  #homeLists .schedule-empty .sheet-hd h2 { padding-inline-start:var(--sp-3); flex:none; white-space:nowrap; }
-  #homeLists .schedule-empty .sheet-hd + div { min-width:0; }
-  #homeLists .schedule-empty button { order:1; margin-inline-end:var(--sp-1); flex:none; }
-  #homeLists .schedule-empty .empty { padding:var(--sp-1); font-size:11px; word-break:keep-all; }
   #view .apps-first { flex-direction:row; flex-wrap:wrap; justify-content:center; gap:var(--sp-2); padding:var(--sp-3); }
   #view .apps-first > b { width:100%; }
   #view .apps-first > div { padding:0; }

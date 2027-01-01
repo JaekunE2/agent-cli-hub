@@ -7,7 +7,7 @@ fn change(data:&mut V,v:&V)->Result<bool>{
     if v.get("updateCli").is_some_and(|flag|!flag.is_boolean()){return Err(BAD)}
     let update=v["updateCli"]!=false;
     let mut clean=json!({});
-    settings::choice(&mut clean,v,false).ok_or(BAD)?;
+    settings::cli_fields(&mut clean,v,false).ok_or(BAD)?;
     let raw_tier=match v.get("serviceTier"){
         None|Some(V::Null)=>"",
         Some(t)=>{

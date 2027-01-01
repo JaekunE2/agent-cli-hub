@@ -5,7 +5,7 @@ module.exports=async({sid,file,api,h,cwd,relay,files})=>{
   const version=async(target=file)=>{
     const res=await h.api('artifact-file?session='+sid+'&path='+encodeURIComponent(target));
     a.equal(res.status,200);await res.text();
-    const tag=res.headers.get('etag');a.match(tag,/^"\d+-\d+-\d+"$/);
+    const tag=res.headers.get('etag');a.match(tag,/^"\d+-[a-f0-9]{64}"$/);
     return tag;
   };
   const doc=await api(transcript),stamp=doc.messages[1].ts;
@@ -32,7 +32,21 @@ module.exports=async({sid,file,api,h,cwd,relay,files})=>{
   a.equal(run.previousId,x.run.id);
   a.equal((await open()).length,0);
   const after=await api(transcript+'&ifTag='+first.etag);
-  a.deepEqual(after.verificationRuns,[run,x.run]);
+  a.equal(run.evidenceTier,'verified');
+  a.equal(run.contentSha256,require('node:crypto').createHash('sha256').update('[1]').digest('hex'));
+  a.deepEqual(after.verificationRuns,[run,{...x.run,current:false,evidenceTier:'prepared'}]);
+  const list=async()=> (await api('artifacts?session='+sid+'&details=1')).items.find(v=>v.path===file).verification;
+  a.equal((await list()).current,true);
+  const stampBefore=fs.statSync(file).mtime;
+  fs.writeFileSync(file,'[2]');
+  fs.utimesSync(file,stampBefore,stampBefore);
+  a.equal((await list()).current,false);
+  const changed=await api(transcript+'&ifTag='+after.etag);
+  a.equal(changed.verificationRuns[0].id,run.id);
+  a.equal(changed.verificationRuns[0].current,false);
+  await api(verify,next,409);
+  fs.writeFileSync(file,'[1]');
+  a.equal((await list()).current,true);
   await require('./native-evidence-checks.cjs')({relay,api,files,version,cwd,next,run});
   console.log('PASS artifact version, response binding, duplicate saves, history cache and resolved alerts');
 };

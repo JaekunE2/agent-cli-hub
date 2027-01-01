@@ -18,7 +18,7 @@ module.exports=async({dir,key,h,work,wait,overview})=>{
   };
   const card=(id,opts)=>({id,title:'card '+id,stage:'planned',after:[],detail:'check only',...opts});
   if(process.argv.includes('--requests-check'))return require('./native-project-requests.cjs').local({post,h,key,work,card,overview,wait});
-  for(const mode of ['subchat','harness','review','dialogue','wake','team','improvement','activity','focus','baseline'])if(process.argv.includes('--'+mode+'-check'))
+  for(const mode of ['tier','subchat','harness','review','dialogue','wake','team','improvement','activity','focus','baseline'])if(process.argv.includes('--'+mode+'-check'))
     return await require('./native-project-'+mode+'.cjs')({dir,key,work,card,post,h,wait,overview});
   if(process.argv.includes('--api-only'))return await require('./native-project-api.cjs')({dir,key,work,card,post,h,wait,overview});
   if(process.argv.includes('--auto-only'))return await require('./native-project-auto.cjs')({dir,work,h,key,card,post,wait,overview});
@@ -50,6 +50,7 @@ module.exports=async({dir,key,h,work,wait,overview})=>{
   a.match(require('./native-project-unwrap.cjs')(dir,JSON.parse(inputs[0])),/card a.*check only.*읽기 전용/s);
   if(process.argv.includes('--observe-only'))return await require('./native-project-observe.cjs')({dir,h,key,q,id,sid,wait,board,post,work});
   if(process.argv.includes('--retry-only'))return await require('./native-project-retry.cjs')({dir,post,h,q,id,sid,file,wait,board});
+  if(process.argv.includes('--fresh-check'))return await require('./native-project-fresh.cjs')({dir,work,h,post,q,id,sid,wait,board,overview});
   await require('./native-project-followup.cjs')({dir,work,key,h,wait,overview,post,card,board,q,id,sid,file});
   console.log('Project start OK: one terminal, one input, bound session, role, dependency and capacity guards');
 };

@@ -7,7 +7,7 @@ static CHANGE:Notify=Notify::const_new();
 use std::sync::atomic::{AtomicBool,Ordering};
 static ACTIVE:AtomicBool=AtomicBool::new(true);
 fn active(s:&V)->bool{
-    s["state"]=="active" && s["nativeTimer"]==true && s["trigger"]["kind"]=="event"
+    s["trigger"]["kind"]=="event" && timer::enabled(s)
 }
 pub fn notify(data:&V){
     let enabled=data["schedules"].as_array().is_some_and(|rows|rows.iter().any(active));

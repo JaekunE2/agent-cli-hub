@@ -1,6 +1,7 @@
 use super::*;
 mod file;
-pub(super) fn make(p:&V,t:&V,token:&str)->Output{
+mod results;
+pub(super) fn make(p:&V,t:&V,token:&str,source:Option<&V>)->Output{
     let mut body=format!("[프로젝트] {}\n[작업] {}",text(&p["name"]),text(&t["title"]));
     for (label,v) in [("목표",&p["goal"]),("결정",&p["decisions"]),("역할",&t["role"]),("상세",&t["detail"])]{
         if let Some(s)=v.as_str().filter(|s|!s.trim().is_empty()){
@@ -10,6 +11,7 @@ pub(super) fn make(p:&V,t:&V,token:&str)->Output{
     for r in rows(&p["tasks"]).iter().filter(|r|rows(&t["after"]).contains(&r["id"])){
         body.push_str(&format!("\n[선행 작업 완료] {}",text(&r["title"])))
     }
+    if let Some(data)=source{body.push_str(&results::results(data,p,t,token))}
     if let Some(paths)=t["writePaths"].as_array(){
         if paths.is_empty(){body.push_str("\n읽기 전용 작업입니다. 파일을 수정하지 마세요.")}
         else{body.push_str(&format!("\n수정 범위는 다음 경로로 제한됩니다. {}",t["writePaths"]))}

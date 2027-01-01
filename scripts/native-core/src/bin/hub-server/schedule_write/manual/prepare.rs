@@ -1,5 +1,6 @@
 use super::*;
-pub fn reserve(h:&Hub,id:&str,body:&V,terms:&[V])->Result<Plan>{
+mod collision;
+pub fn reserve(h:&Hub,id:&str,body:&V,requested:i64,terms:&[V])->Result<Plan>{
     let (mut data,version)=db::snapshot(true).ok_or(BUSY)?;
     let item=data["schedules"].as_array().ok_or(BUSY)?.iter().find(|s|s["id"]==id)
         .ok_or(("SCHEDULE_MISSING","Schedule not found"))?.clone();
@@ -13,7 +14,13 @@ pub fn reserve(h:&Hub,id:&str,body:&V,terms:&[V])->Result<Plan>{
         if r["retryOf"]!=body["retryRunId"]{return Err(CONFLICT)}
         return Ok(Plan::Replay(reply(Status::OK,r,&data["seq"])))
     }
-    if item["revision"]!=body["revision"]||busy(runs){return Err(CONFLICT)}
+    if item["revision"]!=body["revision"]{return Err(CONFLICT)}
+    if item["held"]==true{return Err(("SCHEDULE_HELD","Release the hold before running"))}
+    if view::needs_review(&item){return Err(("CAPABILITY_UNSUPPORTED","이전 예약의 지원되지 않는 설정을 먼저 확인하세요."))}
+    if body["retryRunId"].is_null()&&collision::timer(&item,runs,requested,at){
+        return Err(("SCHEDULE_DUE","This slot is reserved by the timer"))
+    }
+    if busy(runs){return Err(CONFLICT)}
     let source=if let Some(run)=body["retryRunId"].as_str(){
         let selected=db::retry::candidates(data["schedules"].as_array().ok_or(BUSY)?,runs);
         let r=*selected.get(run).filter(|r|r["scheduleId"]==id).ok_or(CONFLICT)?;
@@ -30,7 +37,7 @@ pub fn begin(h:&Hub,data:&mut V,version:String,item:&V,terms:&[V],key:Option<Str
     let t=&item["target"];
     let app=t["appId"].is_string();
     let folder=!app&&!bound::live(t);
-    if folder{
+    if folder&&skip.is_none(){
         target::standalone(item)?;
         if !h.host.schedule_launch||key.is_none()&&item["nativeFolder"]!=true{return Err(BUSY)}
     }
@@ -46,7 +53,11 @@ pub fn begin(h:&Hub,data:&mut V,version:String,item:&V,terms:&[V],key:Option<Str
         if let Some(source)=event{row["retryOf"]=source["retryOf"].clone()}
     }
     let mut failure=None;
-    let request=if app{
+    if let Some(range)=event.filter(|v|v["missedFromAt"].is_string()){
+        row["missedFromAt"]=range["missedFromAt"].clone();
+        row["missedThroughAt"]=range["missedThroughAt"].clone();
+    }
+    let request=if skip.is_some(){Ok(String::new())}else if app{
         super::app::prepare(item,&mut row,event)
     }else{
         let check=if folder{target::check_folder(t).and_then(|_|target::runner(t))}else{Ok(())};

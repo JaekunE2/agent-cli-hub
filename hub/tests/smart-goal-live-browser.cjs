@@ -1,11 +1,7 @@
 'use strict';
-const assert=require('node:assert/strict'),{chromium}=require('playwright');
-(async()=>{
-  const app=await require('./chat-progress-fixture.cjs')('ko');
-  const browser=await chromium.launch({args:['--disable-gpu']});
-  try{
-    const p=await browser.newPage({reducedMotion:'reduce'});
-    await p.goto(app.url);
+const assert=require('node:assert/strict');
+require('./phase-fixture.cjs')(()=>{},async({open})=>{
+    const p=await open(1280,page=>page.emulateMedia({reducedMotion:'reduce'}));
     await p.waitForFunction(()=>state.chatEventsOnline);
     for(const width of [320,390,1280]){
       await p.setViewportSize({width,height:740});
@@ -56,5 +52,4 @@ const assert=require('node:assert/strict'),{chromium}=require('playwright');
       assert.equal(result.value,'AI 추정 80%');
       console.log('PASS',width,result.prior,result.late);
     }
-  }finally{await browser.close();await app.close();}
-})().catch(e=>{console.error(e);process.exitCode=1});
+}).catch(e=>{console.error(e);process.exitCode=1});

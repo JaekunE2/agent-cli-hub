@@ -4,8 +4,9 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
 
 (async () => {
   const old = Date.now() - 7200000;
-  const terms = [{id:'1', pid:123, exited:null, status:'idle', agent:'codex', startedAt:old, lastActivityAt:old},
-    {id:'2', exited:0, agent:'codex'}];
+  const terms = [{id:'1', pid:123, exited:null, status:'idle', agent:'claude', startedAt:old, lastActivityAt:old},
+    {id:'2', exited:0, agent:'codex'},
+    {id:'3', pid:124, exited:null, status:'idle',agent:'codex',startedAt:old,lastActivityAt:old}];
   const calls = [];
   let ready = false;
   const app = await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()}, async (url, req, res) => {
@@ -16,7 +17,9 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     if (req.method !== 'POST' || url.pathname !== '/api/term/cleanup') return false;
     let body = '';
     for await (const chunk of req) body += chunk;
-    calls.push(JSON.parse(body).cleanup);
+    const target=JSON.parse(body);
+    assert.notEqual(target.id,'3','unbound Codex cannot hibernate or fall through to cleanup');
+    calls.push(target.cleanup);
     if (calls.length === 2) res.end('{"ok":false,"error":"retry test"}');
     else res.end('{"ok":true}');
     return true;
@@ -35,7 +38,7 @@ const {chromium} = require(process.env.HUB_PLAYWRIGHT || 'playwright');
         window.addEventListener('unhandledrejection', e=>failures.push(e.reason.message));
       });
       await p.goto(app.url);
-      await p.waitForFunction(()=>booted && state.terms.length===2);
+      await p.waitForFunction(()=>booted && state.terms.length===3);
       if (width===360) await p.click('#btnMenu');
       await p.click('[data-session-menu]');
       await p.getByRole('menuitem',{name:'터미널 정리'}).click();

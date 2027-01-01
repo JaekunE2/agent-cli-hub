@@ -39,7 +39,7 @@ const {chromium}=require('playwright');
       assert.equal(await group(),'b');
       if(width===1200){
         await q('[data-key="term:3"]').click({button:'right'});
-        await p.getByText(/호출한 세션 열기/).first().click();
+        await p.getByRole('menuitem',{name:'호출한 세션 · t:1',exact:true}).click();
         await q('[data-key="term:1"].sel').waitFor();
       }
       assert.deepEqual(errors,[]);

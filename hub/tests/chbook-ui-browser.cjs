@@ -5,11 +5,11 @@ const assert = require('node:assert/strict');
   const data={options:{},peers:[{id:'chb-1111',label:'동명'},{id:'chb-2222',label:'동명'}],issues:[],inbox:[{type:'request',at:Date.now(),title:'<b>followup</b>',body:'task',unread:true,id:'one',postId:'p'}]};
   const project={id:'sample',name:'Fixture',agent:'codex',tasks:[{id:'task',title:'Linked task',stage:'planned',after:[],detail:'demo'}]};
   data.inbox[0].card={projectId:project.id,taskId:'task'};
-  const calls=[];
+  const calls=[],errors=[];
   const app=await require('./browser-fixture')({list:()=>[project],hidden:()=>new Set(),allSubChats:()=>[],tokenSummary:()=>({}),listSubChats:()=>[],vaultRuns:()=>[]},async(url,req,res)=>{
     if(url.pathname==='/api/chbook/config'){
       res.setHeader('content-type','application/json');
-      res.end(JSON.stringify({hubId:'chb-fixture',displayName:'테스트'}));
+      res.end(JSON.stringify({enabled:true,hubId:'chb-fixture',displayName:'테스트'}));
       return true;
     }
     if(url.pathname!=='/api/chbook/activity') return;
@@ -23,11 +23,18 @@ const assert = require('node:assert/strict');
     res.end(JSON.stringify(data));
     return true;
   });
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({args:['--disable-gpu']});
   try {
-    const page=await browser.newPage({viewport:{width:390,height:844}});
-    page.setDefaultTimeout(5000);
-    await page.goto(app.url);
+    const setup=async viewport=>{
+      const page=await browser.newPage({viewport,serviceWorkers:'block'});
+      await page.route('**/*',r=>new URL(r.request().url()).origin===app.url?r.continue():r.abort());
+      page.on('pageerror',e=>errors.push(e.message));
+      page.setDefaultTimeout(5000);
+      await page.goto(app.url);
+      await page.waitForFunction(()=>booted&&HUB_ADDONS.isChbookConfigured());
+      return page;
+    };
+    const page=await setup({width:390,height:844});
     await page.evaluate(()=>openCHBookActivity());
     await page.locator('[data-inbox]').getByText('<b>followup</b>',{exact:false}).waitFor();
     await page.locator('[data-inbox]').getByText('읽음').click();
@@ -41,6 +48,7 @@ const assert = require('node:assert/strict');
     await page.uncheck('[data-options] [name=repeat]');
     await page.check('[data-options] [name=receive]');
     await page.locator('[data-options] button').click();
+    await page.locator('.chbook-status').filter({hasText:'설정 저장 완료'}).waitFor();
     await page.locator('[data-inbox]').getByText('답글').click();
     await page.fill('.drw-panel textarea[name=text]','reply');
     await page.getByText('CHBook에 게시',{exact:true}).click();
@@ -66,9 +74,7 @@ const assert = require('node:assert/strict');
     assert.equal(calls.length,3);
 
     data.issues.push({id:'local',at:Date.now(),label:'앱 실행',reason:'APP_FAILED',count:1,unread:true,draft:{body:'draft'}});
-    const local=await browser.newPage();
-    local.setDefaultTimeout(4000);
-    await local.goto(app.url);
+    const local=await setup({width:1280,height:850});
     await local.evaluate(()=>select({kind:'hub-issue',id:'local'}));
     await local.locator('[data-inbox] article').first().waitFor();
     assert.equal(await local.locator('[data-inbox] article').count(),1);
@@ -76,6 +82,7 @@ const assert = require('node:assert/strict');
     assert.equal(await local.locator('[data-inbox] details[open]').count(),0);
     assert.equal(calls.length,3);
 
-    console.log('PASS');
+    assert.deepEqual(errors,[]);
+    console.log('PASS CHBook inbox, options, reply, draft and local error');
   } finally {await browser.close(); await app.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

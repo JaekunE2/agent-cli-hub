@@ -17,6 +17,8 @@ module.exports=async({api,from,to,q,send})=>{
   await api('/questions/'+m.id+'/reply',reply,409);
   await api('/questions/'+m.id+'/reply',{...reply,accept:true});
   a.equal((await api()).claims.a.sessionId,to.sessionId);
+  const loop=await api('/questions',{from:to,to:from,taskId:'a',purpose:'delegate',body:'재위임'},409);
+  a.equal(loop.code,'RECURSIVE_DELEGATION');
   await api('/tasks/a/release',to);
   const {message:held}=await api('/questions',{...send,idempotencyKey:'limit',threadId:q.threadId,maxRounds:1});
   a.equal(held.status,'held');

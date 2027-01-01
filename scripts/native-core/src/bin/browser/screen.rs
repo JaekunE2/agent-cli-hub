@@ -9,6 +9,7 @@ impl Browser{
         self.tab("Storage.clearDataForOrigin",json!({"origin":self.origin,"storageTypes":"all"})).await?;
         self.tab("Network.clearBrowserCookies",json!({})).await?;
         self.tab("Page.navigate",json!({"url":"about:blank"})).await?;
+        self.console_errors=0;self.page_errors=0;
         self.step=0;self.activity=0;self.incidents.clear();self.network.clear();
         Ok(())
     }

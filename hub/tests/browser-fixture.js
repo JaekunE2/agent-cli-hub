@@ -6,6 +6,8 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
   const root = path.resolve(__dirname, '..');
   const assets = {
     '/': path.join(root, 'public/index.html'),
+    '/plugins/mobile-web/sw.js': path.join(root, 'plugins/mobile-web/sw.js'),
+    '/plugins/mobile-web/push-worker.js': path.join(root, 'plugins/mobile-web/push-worker.js'),
     '/wiki-purify.js': path.join(root, 'node_modules/dompurify/dist/purify.es.mjs'),
     '/xterm.js': require.resolve('@xterm/xterm'),
     '/addon-fit.js': require.resolve('@xterm/addon-fit'),
@@ -115,6 +117,7 @@ module.exports = async function fixture(store, handleRoute, { language = 'ko', h
     if (url.pathname.startsWith('/api/')) return json(responses[url.pathname] || {});
     const file = assets[url.pathname] || path.join(root, 'public', url.pathname.startsWith('/fonts/') ? 'fonts' : '', path.basename(url.pathname));
     const mime = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+    if (url.pathname === '/plugins/mobile-web/sw.js') res.setHeader('service-worker-allowed', '/');
     res.setHeader('content-type', mime[path.extname(file)] || 'text/html');
     if (language === 'en' && file.startsWith(path.join(root, 'public')) && fs.existsSync(file)) {
       const i18n = require('../i18n');

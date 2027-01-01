@@ -36,6 +36,18 @@ pub fn base(b:&V,item:&V,id:&str)->Result<V> {
     }
     Ok(row)
 }
+// Transcript reads may only include the indexed session, never a caller-supplied terminal.
+pub(crate) fn attach_direct(q:Params,page:&mut V) {
+    let Some(id)=q.get("id") else{return};
+    let path=format!("data/direct-calls/{}.json",digest(id.as_bytes()));
+    if crate::history::files::plain(Path::new(&path)).is_none(){return}
+    let Ok(scope)=keys(&json!({"sessionId":id})) else{return};
+    let Ok(V::Object(mut fields))=disk::update(scope,q) else{return};
+    if let Some(out)=page.as_object_mut(){
+        fields.remove("ok");
+        out.extend(fields);
+    }
+}
 pub fn publish(h:&Hub,b:&V) {
     crate::events::publish(&h.bus,"direct",&json!({"sessionId":b["sessionId"],"termId":b["termId"]}));
 }

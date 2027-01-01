@@ -11,6 +11,7 @@ pub fn save(job: &Job,stopped: bool,result: Result<()>) -> Result<Option<Arc<Job
     let error = if status=="failed" {result.err().map_or(IO.1,|e|e.1)} else {""};
     if !live.partial.is_empty() || !live.tools.is_empty() || !error.is_empty() {
         let mut msg = json!({"id":uuid()?,"role":"assistant","ts":now(),"model":doc["account"],"text":live.partial});
+        if live.provider_report.is_object(){msg["providerReport"]=live.provider_report.take()}
         if !error.is_empty() {
             msg["error"] = json!(error);
             if job.cli {msg["code"]=json!(cli::failure::code(error))}
@@ -26,6 +27,9 @@ pub fn save(job: &Job,stopped: bool,result: Result<()>) -> Result<Option<Arc<Job
     if doc["agent"]=="codex" {
         if status=="stopped" {doc["pendingQuestions"]=json!([])}
         else if let Some(q)=live.doc.get("pendingQuestions"){doc["pendingQuestions"]=q.clone()}
+    }
+    if let Some(id)=rows(&doc["messages"]).iter().rev().find(|m|m["role"]=="user").map(|m|m["id"].clone()){
+        delivery::settle(&mut doc,&id,status)
     }
     doc["updatedAt"] = json!(now());
     doc["status"] = json!(status);

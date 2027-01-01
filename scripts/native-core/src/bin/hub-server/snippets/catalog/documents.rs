@@ -1,5 +1,6 @@
 use super::*;
 mod commit;
+pub(super) use commit::save as restore;
 pub fn change(root:&Path,b:&V,skill:bool)->R<()>{
     let action=s(b,"action");
     if !skill && action=="save-shared"{
@@ -26,11 +27,19 @@ pub fn change(root:&Path,b:&V,skill:bool)->R<()>{
         return commit::remove(root,&dest,skill,&n,file,meta)
     }
     if skill && action!="save" || !skill && action!="save-rule"{return Err(BAD)}
+    let nested=skill&&old.is_none()&&b.get("content").is_none()&&exists.is_some();
     let body=match b.get("content"){
+        None if nested=>{
+            let mut found=vec![];
+            let mut remaining=512;
+            check::snapshot::targets(&dir,Path::new(&n),&mut remaining,&mut found)?;
+            if found.is_empty(){return Err(MISS)}
+            ""
+        }
         None=>old.as_deref().ok_or(MISS)?,
         Some(v)=>v.as_str().ok_or(BAD)?,
     };
-    if skill && (b["createOnly"]==true||old.is_none()){
+    if skill && !nested && (b["createOnly"]==true||old.is_none()){
         let info=frontmatter::parse(body);
         if info.name!=n || info.description.is_empty(){return Err(BAD)}
     }
@@ -51,5 +60,6 @@ pub fn change(root:&Path,b:&V,skill:bool)->R<()>{
     }
     meta[key][&n]["enabled"]=json!(b["enabled"]!=false);
     meta[key][&n]["targets"]=targets(b,skill);
+    if nested{return file.save(&meta)}
     commit::save(&path,body,old.as_deref(),file,&meta)
 }

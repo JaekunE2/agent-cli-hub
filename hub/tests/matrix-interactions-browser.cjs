@@ -21,12 +21,19 @@ const {chromium}=require('playwright');
       assert.equal(await rain.inputValue(),'still');
       await toggle.click();
       assert.equal(await rain.inputValue(),'soft');
-      async function changes(selector){
+      async function changes(selector,moving=true){
         await p.waitForSelector(selector);
         const frame=()=>p.$eval(selector,c=>c.toDataURL());
         const a=await frame();
-        await p.waitForTimeout(650);
-        return a!==await frame();
+        if(!moving){
+          await p.waitForTimeout(650);
+          return a!==await frame();
+        }
+        await p.waitForFunction(([s,initial])=>{
+          const c=document.querySelector(s);
+          return c&&c.toDataURL()!==initial;
+        },[selector,a],{polling:160,timeout:3500});
+        return true;
       }
       assert.ok(await changes('#matrixSample'));
       await p.emulateMedia({reducedMotion:'reduce'});
@@ -42,7 +49,7 @@ const {chromium}=require('playwright');
       });
       await p.waitForFunction(()=>document.querySelector('.ax-land').getBoundingClientRect().bottom<0);
       await p.waitForTimeout(250);
-      assert.equal(await changes('.ax-land'),false);
+      assert.equal(await changes('.ax-land',false),false);
       await p.locator('.ax-land').evaluate(e=>e.scrollIntoView());
       await p.waitForTimeout(250);
       assert.ok(await changes('.ax-land'));
@@ -55,6 +62,7 @@ const {chromium}=require('playwright');
       await toggle.click();
       assert.equal(await rain.inputValue(),'soft');
       assert.deepEqual(errors,[]);
+      await p.close();
     }
   } finally {await b.close();await app.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

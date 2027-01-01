@@ -13,7 +13,7 @@ pub fn list()->Result<V>{
 }
 fn emit(h:&Hub,row:&V){
     let mut view=json!({});
-    for key in ["id","kind","agent","status","termId","expectedStartedAt","sessionId","createdAt","updatedAt"]{
+    for key in ["id","kind","agent","status","termId","expectedStartedAt","sessionId","createdAt","updatedAt","counts"]{
         view[key]=row[key].clone();
     }
     crate::events::publish(&h.bus,"delegation",&json!({"type":"pipeline","pipeline":view}));
@@ -40,6 +40,11 @@ pub fn set(h:&Hub,id:&str,patch:V)->Result<()>{
         return if patch["status"]=="cancelled"&&item.row["status"]=="cancelled"{Ok(())}else{Err(CONFLICT)}
     }
     if patch["status"]=="cancelled"{item.cancel.send_replace(true);}
+    if patch.get("children").is_none(){
+        if let Some(children)=item.row["children"].as_array_mut(){
+            for child in children{child["status"]=patch["status"].clone()}
+        }
+    }
     item.row.as_object_mut().ok_or(IO)?.extend(patch.as_object().ok_or(IO)?.clone());
     item.row["updatedAt"]=json!(now());
     emit(h,&item.row);

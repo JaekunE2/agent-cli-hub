@@ -1,23 +1,19 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-const brief=require('../hud-brief');
-(async()=>{
- const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
- const browser=await chromium.launch({args:['--disable-gpu']});
- try{
-  for(const width of [320,1280]){
-   const p=await browser.newPage({viewport:{width,height:700}});
+require('./phase-fixture.cjs')(()=>{},async fixture=>{
+ const brief=require('./hud-parity-brief.cjs')(fixture.dir);
+ for(const width of [320,390,1280]){
+   const {page:p,close}=await require('./hud-parity-ui.cjs')(fixture,width,700);
    p.setDefaultTimeout(6000);
    let calls=0,failure=false;
    const term={id:'33',exited:null,status:'busy',needsInput:true,responseKind:'approval',customTitle:'Signal HUD 통합 점검'};
    const jobs=[term];
    await p.route('**/api/overview',r=>r.fulfill({json:{terms:jobs,consoles:[],live:[],consolesOff:true}}));
-   const json=brief({terms:[term],activeApiChats:[],attention:[{kind:'projects'}]});
-   const at=json.at;
-   json.days=require('../hud-days')({local:true,rows:[{at,state:'ok'},{at:at-86400000,state:'failed'}]},at);
+   const at=Date.now();
+   const json=await brief.summary({terms:[term],activeApiChats:[],attention:[{kind:'projects'}]},
+     {local:true,rows:[{at,state:'ok'},{at:at-86400000,state:'failed'}]});
    await p.route('**/api/hud-control',r=>r.fulfill({json:{controls:[]}}));
-   await p.route('**/app-hud-studio/*/hub-brief',r=>{
+   await p.route('**/api/webapps/hud-studio/view/hub-brief',r=>{
     calls++;
     assert.equal(r.request().method(),'POST');
     assert.equal(r.request().postData(),null);
@@ -26,7 +22,6 @@ const brief=require('../hud-brief');
    });
    await p.route('**/app-signal-hud/fixture/sim',r=>r.fulfill({contentType:'text/html',
     body:'<form id="write"><input id="draft"><button id="send">보내기</button></form>'}));
-   await p.goto(app.url+'/?t=fixture');
    await p.evaluate(t=>{
     const host=document.createElement('div');
     host.style.cssText='position:fixed;inset:0;z-index:1;background:var(--bg)';
@@ -327,7 +322,7 @@ const brief=require('../hud-brief');
    assert.equal(calls,since+30);
    let resolveRead;
    const waiting=new Promise(done=>resolveRead=done);
-   await p.route('**/app-hud-studio/*/hub-brief',resolveRead,{times:1});
+   await p.route('**/api/webapps/hud-studio/view/hub-brief',resolveRead,{times:1});
    await frame.locator('#draft').fill('허브 어제 업무 요약');
    await frame.locator('#send').click();
    const interrupted=await waiting;
@@ -611,7 +606,7 @@ const brief=require('../hud-brief');
    const now=Date.now();
    const terms=[1200001,600123,600000,500123,300098,123456,0,null].map((age,i)=>({
     id:i+1,exited:null,...(i<3?{responseKind:'approval'}:{needsInput:true}),attentionSince:age==null?null:now-age}));
-   Object.assign(json,brief({terms,attention:[],activeApiChats:[]},now));
+   Object.assign(json,await brief.timed({terms,attention:[],activeApiChats:[]},now,true));
    await lookup('허브 대기 시간이 10분 이상인 작업은 몇 건이야?',/10분 이상 최소 3건, 최대 4건\. 대기 시간 미확인 1건/);
    await closeWork();
    await lookup('그중에 10분 넘은 건?',/10분 초과 최소 2건, 최대 3건\. 대기 시간 미확인 1건/);
@@ -630,7 +625,7 @@ const brief=require('../hud-brief');
    assert(await box.evaluate(n=>n.scrollWidth<=n.clientWidth));
    await closeWork();
    const attention=Array.from({length:6},(_,i)=>({kind:'structured',id:'q'+i}))
-   const read=async enabled=>require('../hud-brief').read(async path=>{
+   const read=async enabled=>brief.read(async path=>{
     if(path==='/api/overview')return {terms:[],attention,activeApiChats:[]}
     if(path==='/api/work-summary')return null
     const key=path.split('sessionId=')[1],i=Number(key.slice(1))
@@ -666,7 +661,7 @@ const brief=require('../hud-brief');
     {startupBlock:'other'},{startupBlock:'login'},{queuedChatState:'uncertain'},{stallReason:{code:'check',label:'private'}}]
    const queue=Array.from({length:224},(_,i)=>({
     exited:null,id:i+1,...kinds[i%7],attentionSince:now-(i+1)*60000}))
-   const large=require('../hud-brief')({terms:queue,attention:[],activeApiChats:[]},now)
+   const large=await brief.timed({terms:queue,attention:[],activeApiChats:[]},now,true)
    assert.equal(large.waitBuckets,undefined)
    assert.ok(Buffer.byteLength(JSON.stringify(large))<8192)
    delete json.waitBuckets;
@@ -735,7 +730,7 @@ const brief=require('../hud-brief');
    assert.equal(calls,reconnectBase+40);
    const mixed=[57,8,5,null].map((m,i)=>({id:i+1,exited:null,responseKind:'approval',attentionSince:m===null?undefined:now-m*60000}));
    delete json.waitTriples;
-   Object.assign(json,brief({terms:mixed,attention:[],activeApiChats:[]},now));
+   Object.assign(json,await brief.timed({terms:mixed,attention:[],activeApiChats:[]},now,true));
    for(const [question,expected] of [
      ['허브 승인 대기 시간이 십 분 미만인 건 몇 건이야?',/^승인 대기 4건\. 10분 미만 최소 2건, 최대 3건\. 대기 시간 미확인 1건\.$/],
      ['그럼 최소 몇 건이야?',/^승인 대기 4건\. 10분 미만 최소 2건\. 대기 시간 미확인 1건\.$/],
@@ -821,7 +816,7 @@ const brief=require('../hud-brief');
      delete json.waitStats;
      delete json.waitBuckets;
      delete json.waitTriples;
-     Object.assign(json,brief({terms,attention:[],activeApiChats:[]},now));
+     Object.assign(json,await brief.timed({terms,attention:[],activeApiChats:[]},now,n===1100));
      if(n===640){
        await lookup('허브 대기 시간 평균과 최장 알려줘',/^응답 대기 640건\. 평균 대기 320분 30초\. 최장 대기 640분\.$/);
        await closeWork();
@@ -847,7 +842,7 @@ const brief=require('../hud-brief');
    const paired=[12,20,4,2,18,6].map((m,i)=>({
     exited:null,id:i+1,responseKind:i%2?'selection':'approval',attentionSince:now-m*60000}))
    delete json.waitTriples
-   Object.assign(json,brief({terms:paired,attention:[],activeApiChats:[]},now))
+   Object.assign(json,await brief.timed({terms:paired,attention:[],activeApiChats:[]},now,true))
    let temporary=0
    for(const [question,expected] of [
     ['허브 승인과 선택 대기 시간 평균과 최장은?','승인 대기 3건. 평균 대기 11분 20초. 최장 대기 18분. 선택 대기 3건. 평균 대기 9분 20초. 최장 대기 20분.'],
@@ -890,7 +885,7 @@ const brief=require('../hud-brief');
    assert.equal(calls,reconnectBase+93);
    const secondsPair=[731,779,630].map((s,i)=>({
     exited:null,id:i+1,responseKind:i%2?'selection':'approval',attentionSince:now-s*1000}))
-   Object.assign(json,brief({terms:secondsPair,attention:[],activeApiChats:[]},now))
+   Object.assign(json,await brief.timed({terms:secondsPair,attention:[],activeApiChats:[]},now))
    for(const [question,expected] of [
     ['허브 승인과 선택 대기 중 더 오래 기다린 건?','최장 대기가 더 긴 쪽 · 선택 대기. 승인 대기 2건. 최장 대기 12분 11초. 선택 대기 1건. 최장 대기 12분 59초.'],
     ['그럼 두 유형 차이는 몇 초야?','최장 대기 차이 48초. 승인 대기 2건. 최장 대기 12분 11초. 선택 대기 1건. 최장 대기 12분 59초.'],
@@ -931,7 +926,7 @@ const brief=require('../hud-brief');
    }
    assert.equal(calls,reconnectBase+111);
    assert.deepEqual(errors,[]);
+   await close();
    console.log('PASS work drawer',width);
   }
- }finally{await browser.close();await app.close()}
-})().catch(e=>{console.error(e);process.exitCode=1});
+}).catch(e=>{console.error(e.message.split('?')[0].slice(0,750),e.stack?.match(/hud-[-a-z]+\.cjs:\d+/)?.[0]);process.exitCode=1});

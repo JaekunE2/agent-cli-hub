@@ -21,10 +21,13 @@ module.exports = async (page, url, native) => {
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()); });
   page.on('request', (req) => calls.push(new URL(req.url()).pathname));
+  await page.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
   await page.route('**/api/upload?*', (route) => route.fulfill({ json: { path: file } }));
   if (native) await page.addInitScript((folder) => {
+    window.picks = 0;
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
       if (cmd !== 'pick_folder' || args.initialPath !== folder) throw Error('unexpected native call');
+      window.picks++;
       return window.cancelFolder ? null : folder;
     } };
   }, folder);
@@ -40,6 +43,7 @@ module.exports = async (page, url, native) => {
       await openFolderPickerDialog(folder, () => { window.chosen = 'unexpected'; });
     }, folder);
     assert.equal(await page.evaluate(() => window.chosen), folder);
+    assert.equal(await page.evaluate(() => picks), 2);
     assert.ok(!calls.includes('/api/fs/dirs'));
   } else {
     await page.locator('#fpSelectBtn').click();

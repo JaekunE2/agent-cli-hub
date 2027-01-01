@@ -6,7 +6,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
   const b=await chromium.launch({args:['--disable-gpu']});
   let release;
   try {
-    const p=await b.newPage();
+    const p=await site.open(b);
     p.setDefaultTimeout(5000);
     await p.addInitScript(sub=>{
       window.Notification=class {static permission='granted';};

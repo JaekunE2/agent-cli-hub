@@ -1,0 +1,27 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async(p,press)=>{
+  const el=s=>p.locator(s);
+  const held=el('[data-sch-filt=held]');
+  assert.match(await held.innerText(),/On hold\s+1/);
+  await press(held);
+  assert.equal(await el('.schedule-card').count(),1);
+  assert.equal(await el('[data-schedule-held]').innerText(),'⏸ On hold');
+  assert.match(await el('.schedule-action-note').innerText(),/Runs are skipped/);
+  assert.match(await el('[data-schedule-action=hold]').getAttribute('title'),/Release the hold/);
+  await press(el('[data-sch-filt=all]'));
+  assert.match(await el('[data-id=s1][data-schedule-action=hold]').getAttribute('title'),/skip runs/);
+  await press(el('[data-id=s1][data-schedule-action=history]'));
+  await el('[data-run-filters]').waitFor();
+  assert.equal(await el('[data-run-filters]').getAttribute('aria-label'),'Run history filter');
+  await press(el('[data-run-filt=failed]'));
+  assert.equal(await el('[data-run-empty]').innerText(),'No runs match this filter.');
+  await press(el('[data-run-filt=skipped]'));
+  assert.equal(await el('.schedule-runs .schedule-badge').innerText(),'On hold');
+  const summary=el('.sch-run-details summary');
+  assert.equal(await summary.innerText(),'On hold · Run details');
+  await press(summary);
+  assert.match(await el('.sch-run-details .structured-tool-detail').innerText(),/Run skipped/);
+  await p.keyboard.press('Escape');
+  await el('.schedule-runs').waitFor({state:'detached'});
+};

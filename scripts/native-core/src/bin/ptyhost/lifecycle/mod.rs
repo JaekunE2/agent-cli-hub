@@ -48,7 +48,13 @@ impl Host{
         };
         if op=="children"{
             return match children::list(&b["expected"]){
-                Ok(rows)=>(200,json!({"ok":true,"children":rows})),Err(e)=>fail(409,e)
+                Ok(rows)=>{
+                    #[cfg(windows)]
+                    let fresh=children::fresh_codex(&b["expected"])&&children::companion::startup(&b["expected"])==Some(true);
+                    #[cfg(not(windows))]
+                    let fresh=false;
+                    (200,json!({"ok":true,"children":rows,"freshCodex":fresh}))
+                },Err(e)=>fail(409,e)
             }
         }
         if op!="forget"&&crate::guard::allowed(id,&meta).is_none(){

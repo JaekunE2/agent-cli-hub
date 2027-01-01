@@ -27,7 +27,7 @@ fn serve(b:Option<V>,terms:Vec<V>,cancel:Cancel)->Result<V>{
             let src=catalog::current(id).ok_or(ERROR)?;
             copy(&src,Some(&cancel))?.ok_or(ERROR)
         }
-        "list"=>paths::list(&target(text(&config()?["folder"]))?),
+        "list"=>paths::list(&read_dir(b)?),
         "validate"=>{
             let Some(folder)=b["folder"].as_str() else { return Err(INVALID) };
             Ok(rescue::validate_target(folder))
@@ -39,7 +39,7 @@ fn serve(b:Option<V>,terms:Vec<V>,cancel:Cancel)->Result<V>{
             if paths::parse(name).is_none(){
                 return Err((Code::BAD_REQUEST,"올바른 백업 파일 이름을 지정하세요."))
             }
-            let dir=target(text(&config()?["folder"]))?;
+            let dir=read_dir(b)?;
             let path=dir.join(name);
             rescue::build_seed_payload(&path,text(&b["id"])).map_err(|msg|{
                 let code=if msg=="백업 파일을 찾을 수 없습니다."{Code::NOT_FOUND}else{Code::BAD_REQUEST};
@@ -49,7 +49,7 @@ fn serve(b:Option<V>,terms:Vec<V>,cancel:Cancel)->Result<V>{
         "preview"=>{
             static PREVIEW:Mutex<()>=Mutex::new(());
             let _one=PREVIEW.try_lock().map_err(|_|busy)?;
-            preview::read(&target(text(&config()?["folder"]))?,b,&cancel)
+            preview::read(&read_dir(b)?,b,&cancel)
         }
         _=>Err(INVALID)
     }

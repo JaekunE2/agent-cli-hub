@@ -4,12 +4,14 @@ pub(super) fn record(p:&V,b:&V,num:&str,scope:&str,token:&str)->Result<V>{
     let run=&b["sourceFileRun"];
     let current=rows(&p["fileRuns"]).iter().find(|r|r["id"]==run["id"]);
     let mut tasks=vec![];
+    let mut summaries=view::children::collect(p);
     for t in rows(&p["tasks"]){
         if !current.map_or(text(&t["version"])==scope,|r|t["id"]==r["taskId"]){continue}
         let start=run["phase"]=="start";
         let result=verification::load(p,t,true);
         let mut item=view::pick(t,"id title stage");
         if start{item["stage"]=json!("doing")}
+        else if let Some(v)=summaries.remove(text(&t["id"])){item["childResults"]=v}
         let output=if start||run.is_object()&&t["lastRun"]["fileRunId"]!=run["id"]{""}else{text(&t["lastOutput"])};
         item["output"]=json!(clean(output,token).chars().take(6000).collect::<String>());
         item["runId"]=current.map_or_else(||t["lastRun"]["fileRunId"].clone(),|r|r["id"].clone());
@@ -22,7 +24,10 @@ pub(super) fn record(p:&V,b:&V,num:&str,scope:&str,token:&str)->Result<V>{
         }
         if !run.is_object(){
             if let Some(r)=result.as_ref().and_then(|v|rows(&v["runs"]).first()){
-                item["verification"]=view::pick(r,"status older");
+                item["verification"]=view::pick(r,"status older failureOrigin workspaceChanged");
+                if let Some(proof)=result.as_ref(){
+                    item["verification"]["evidenceTier"]=proof["evidenceTier"].clone();
+                }
             }
         }
         tasks.push(item)
@@ -40,6 +45,7 @@ pub(super) fn view(p:&V,item:&V,token:&str)->V{
             crate::history::policy::read().is_none_or(|policy|policy.hidden.contains(text(&r["lastSessionId"]))));
         if !private{row["output"]=json!(clean(text(&t["output"]),token))}
         row["verification"]=t["verification"].clone();
+        if t["childResults"].is_object(){row["childResults"]=t["childResults"].clone()}
         row["files"]=t["files"].clone();
         tasks.push(row)
     }

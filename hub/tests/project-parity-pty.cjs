@@ -1,0 +1,50 @@
+'use strict';
+module.exports=async({browser,server,work,key,post,width,wait,a})=>{
+  const p=await browser.newPage({viewport:{width,height:844},hasTouch:width===390,serviceWorkers:'block'});
+  const origin='http://127.0.0.1:'+server.port,errors=[];
+  p.setDefaultTimeout(7000);
+  p.on('pageerror',e=>errors.push(e.message));
+  p.on('console',m=>{if(m.type()==='error')errors.push(m.text().split('?')[0])});
+  await p.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  await p.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:undefined}));
+  const {project:{id}}=await post('',{name:'Reply '+width,cwd:work,agent:'codex',termIds:[],
+    tasks:[{id:'one',title:'Check',stage:'planned',after:[],writePaths:[]}]});
+  const task=await post('/start',{projectId:id,taskId:'one'});
+  const read=async()=>(await server.api('projects/task-reply?projectId='+id+'&taskId=one')).json();
+  await wait(async()=>{const r=await read();return r.termId===task.id&&r.canDefer&&r.canSend});
+  const r=await read(),queries=[];
+  p.on('response',v=>{
+    const u=new URL(v.url());
+    if(u.pathname==='/api/term/chat-queue')queries.push([v.status(),...['term','expectedStartedAt','expectedSessionId'].map(k=>u.searchParams.get(k))]);
+  });
+  await p.goto(origin+'/?t='+key+'#projects:'+id+':board');
+  const open=()=>p.locator('[data-task=one] .pj-title').click();
+  const input=p.locator('[data-card-reply-form] textarea');
+  const close=async()=>{await p.keyboard.press('Escape');await input.waitFor({state:'hidden'})};
+  const status=hasText=>p.locator('[data-card-reply-status]').filter({hasText}).waitFor();
+  const send=async(text,mode)=>{
+    await input.fill(text);
+    await p.locator('[data-card-reply-form] [value='+mode+']').click();
+    await status(mode==='after'?'현재 작업 후 전달 대기':'Hub 접수 · CLI 전달');
+  };
+  const cancel=p.locator('[data-cancel-reply]');
+  await open();
+  for(const text of ['earlier','later'])await send(text,'after');
+  await cancel.nth(1).click();await status('전달 취소');
+  const list=(await read()).receipts;
+  a.deepEqual(list.map(r=>r.state),['queued','skipped']);
+  a.ok(list[1].at>list[0].at);
+  await close();await open();await status('전달 취소');
+  await cancel.click();await status('전달 취소');
+  await send('Retry '+width,'now');
+  await p.reload();await open();await status('Hub 접수 · CLI 전달');
+  a.deepEqual((await read()).receipts.map(r=>r.state),['accepted','skipped','skipped']);
+  const log=()=>require('node:fs').readFileSync(work+'/'+task.id+'.inputs','utf8').trim().split('\n');
+  await wait(()=>log().length>1);
+  a.deepEqual(log().slice(1),[JSON.stringify('Retry '+width)]);
+  a.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  a.ok(queries.length>=2);
+  for(const q of queries)a.ok(q[0]===200&&q[1]===r.termId&&q[2]===String(r.startedAt)&&q[3]===r.sessionId);
+  a.deepEqual(errors,[]);
+  await p.close();
+};

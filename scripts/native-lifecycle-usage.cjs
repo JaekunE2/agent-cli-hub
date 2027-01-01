@@ -31,7 +31,7 @@ exports.seed=({dir,work,key})=>{
       cache_read_tokens:3,cache_write_tokens:4,content:'out'})));
   const project={id:'p1',name:'Check',cwd:work,tasks:[{id:'a',title:'parent',stage:'doing'},
     {id:'b',title:'child',parentId:'a',stage:'doing'}]};
-  const data=require('../hub/import-portable').projects([project]);
+  const data={projects:[project],links:{}};
   data.hidden=['hidden'];
   data.links.p1={ids:[id,cid,aid,'hidden'],tasks:{[id]:'a',[cid]:'b',[aid]:'b'},
     roles:{[id]:'review',[aid]:work},tokenLedger:{

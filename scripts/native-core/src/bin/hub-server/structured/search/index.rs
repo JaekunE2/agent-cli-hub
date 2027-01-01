@@ -1,5 +1,6 @@
 use super::*;
 mod load;
+pub(super) use load::scoped;
 mod misses;
 #[cfg(windows)] mod cache;
 const MAX:usize=32*1024*1024;
@@ -11,7 +12,7 @@ type Stamp=(SystemTime,SystemTime,u64);
 pub struct Doc {
     pub info:Info,pub agent:String,pub mtime:u64,pub count:usize,pub items:VecDeque<Item>,
     bytes:usize,stamp:Option<Stamp>,path:PathBuf,access:u64,offset:u64,boundary:String,
-    complete:bool,truncated:bool,restored:bool,
+    pub(super) complete:bool,pub(super) truncated:bool,restored:bool,
 }
 #[derive(Clone,serde::Serialize,serde::Deserialize)]
 pub struct Item{pub i:usize,pub user:bool,pub ts:u64,pub body:String}

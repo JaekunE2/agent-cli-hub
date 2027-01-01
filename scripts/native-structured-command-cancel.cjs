@@ -21,8 +21,12 @@ module.exports=async({host,api,id,settingsRevision,create,send,wait})=>{
   a.ok(Number.isSafeInteger(info.id)&&info.id>0&&info.id!==process.pid&&info.id!==host.id.pid);
   a.deepEqual(info.argv,[process.execPath,inWork(name),arg]);
   await api({id,action:'stop',revision:approved.revision,settingsRevision});
-  await wait(id,row=>row.status==='stopped');
-  await pause(150);
+  const stopped=await wait(id,row=>row.status==='stopped');
+  const trace=stopped.messages.at(-1).tools;
+  a.equal(trace.filter(t=>t.name==='run_command').length,1);
+  a.equal(trace.at(-1).outcome,'stopped');
+  const saved=await api(null,200,{id});
+  a.deepEqual(saved.messages.at(-1).tools,trace);
   const beats=fs.statSync(inWork('beats')).size;
   await pause(250);
   a.equal(fs.statSync(inWork('beats')).size,beats);

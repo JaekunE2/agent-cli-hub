@@ -30,6 +30,7 @@ pub(super) fn update(tasks:&mut [V],prior:&HashMap<&str,&V>,p:&V){
         if prev.is_none()&&t["stage"]=="done"||prev.is_some_and(|q|q["stage"]==t["stage"]&&t["stage"]!="planned"){continue}
         let phase=phase(t,p,&done,&parents);
         append(t,phase,false);
+        handoff::plan(t,matches!(phase,"dependency"|"children"|"ready"));
     }
 }
 pub(in crate::projects::edit) fn append(t:&mut V,phase:&str,repeat:bool){

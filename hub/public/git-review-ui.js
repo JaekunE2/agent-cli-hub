@@ -613,6 +613,9 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     const selection = !projectId && state.sel;
     const owner = selection?.kind === 'term' ? state.terms.find(t=>String(t.id)===String(selection.id) && !t.operator) : null;
     const scope = sessionScope(owner,selection?.kind === 'recent' ? selection.id : '');
+    const item = owner || (selection?.kind === 'recent' ? recentSession(selection.id) : null);
+    let primary = '';
+    const preferred = target => target.pinned ? target.cwd : primary || target.cwd || target.suggested;
     let lastKey;
     let info={cwd:owner?.cwd || cwd,revision:0}, expectedRoot='', reviewed={};
     const ownerKey=owner && {term:String(owner.id),startedAt:owner.startedAt};
@@ -622,7 +625,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         const latest=await api('/api/git/target?'+new URLSearchParams(ownerKey),{requireOk:true});
         if (latest.cwd && Number.isInteger(latest.revision)) {
           info=latest;
-          activeCwd=info.suggested || info.cwd;
+          activeCwd=preferred(info);
         }
       } catch {}
     };
@@ -772,9 +775,9 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
     };
 
 
-    const querySuffix = () => {
+    const querySuffix = (resolveOwner=false) => {
       const qs = new URLSearchParams();
-      if (owner) {
+      if (owner && (resolveOwner || window.HUB_RELAY_NATIVE || normPath(activeCwd)===normPath(info.cwd))) {
         qs.set('ownerTerm',owner.id);
         if (owner.startedAt) qs.set('ownerStarted',owner.startedAt);
       }
@@ -791,7 +794,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       if (!picker || repoChoices.length < 2) return;
       picker.hidden = false;
       picker.replaceChildren(...[...new Set([...repoChoices,activeCwd])].map((dir,i) => {
-        const label = dir===info.cwd ? 'Git 대상' : i===0 ? '시작 폴더' : `참조 ${i}`;
+        const label = dir===info.cwd ? 'Git 대상' : dir===primary ? '작업 폴더' : i===0 ? '시작 폴더' : `참조 ${i}`;
         return new Option(label+' · '+base(dir),dir,false,normPath(dir)===normPath(activeCwd));
       }));
       picker.onchange = () => {
@@ -849,11 +852,12 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         if (resolveTarget && !joint) await loadTarget();
         if (!host.isConnected || reading!==generation) return;
         const targetQuery=joint ? '&resolveStarted='+encodeURIComponent(owner.startedAt) : '';
-        r = snapshot || await api(`/api/git/review?${querySuffix()}${activeTab==='worktrees' ? '&view=worktrees' : '&view=changes'}${targetQuery}`);
+        r = snapshot || await api(`/api/git/review?${querySuffix(joint)}${activeTab==='worktrees' ? '&view=worktrees' : '&view=changes'}${targetQuery}`);
         if (joint && reading===generation && host.isConnected) {
           if (!r.target?.cwd || !Number.isInteger(r.target.revision)) throw Error(r.error || 'Git 대상을 다시 확인하세요.');
           info=r.target;
-          activeCwd=info.suggested || info.cwd;
+          activeCwd=preferred(info);
+          if (!window.HUB_RELAY_NATIVE && normPath(activeCwd)!==normPath(info.cwd)) return render();
         }
       } catch (e) {
         if (host.isConnected && reading === generation) host.innerHTML = `<div class="err">${esc(e.message || 'Git 정보를 불러오지 못했습니다.')}</div>`;
@@ -1120,7 +1124,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
           host.querySelector('.pg-review')?.append(more);
         }
       }
-      if (owner && (r.branchOps || !r.nativeGit) && !r.readOnly) mountSessionGit(host, owner, r.root, render, scope, r.origin,info.revision,r.branchOps?bodyBase():null);
+      if (owner && !reference && (r.branchOps || !r.nativeGit) && !r.readOnly) mountSessionGit(host, owner, r.root, render, scope, r.origin,info.revision,r.branchOps?bodyBase():null);
       if (overlap) host.querySelector('[data-gr-overlaps]').replaceWith(overlap);
       else if ((!r.nativeGit && !r.readOnly) || r.shared > (owner ? 0 : 1)) showEditOverlaps(host.querySelector('[data-gr-overlaps]'), activeCwd || r.root, r.root);
       if (activeTab === 'graph') {
@@ -1307,11 +1311,10 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
         const hunkBtn = e.target.closest('[data-gr-hunk-act]');
         if (hunkBtn) {
           const action = hunkBtn.dataset.grHunkAct;
-          if(hunkBtn.disabled)return;
           if(action==='revert' && !await confirmHubMessage(hunkBtn.dataset.grHunkFile+' · '+hunkBtn.parentElement.firstChild.textContent+' 선택 범위를 백업한 뒤 되돌릴까요?'))return;
-          if(!hunkBtn.isConnected || hunkBtn.disabled)return;
-          hunkBtn.disabled=true;
-          try { await api('/api/git/range', {
+          // host.onclick owns the busy lock, including while the confirmation is open.
+          if (!hunkBtn.isConnected) return;
+          await api('/api/git/range', {
             method: 'POST', requireOk: true,
             body: {
               ...bodyBase(),
@@ -1322,7 +1325,7 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
               start: Number(hunkBtn.dataset.grHunkStart),
               end: Number(hunkBtn.dataset.grHunkEnd),
             },
-          }); }finally{hunkBtn.disabled=false;}
+          });
           toast(action==='revert'?'선택 범위를 되돌렸습니다.':action === 'unstage' ? 'Hunk를 언스테이징했습니다.' : 'Hunk를 스테이징했습니다.');
           return render();
         }
@@ -1472,25 +1475,13 @@ function mountSessionGit(parent, term, root, refresh, scope, origin, targetRevis
       };
     };
 
-    const effectiveSessionKey = sessionKey || (typeof state !== 'undefined' && state?.sel
-      ? (state.sel.kind === 'term' ? `term:${state.sel.id}`
-        : state.sel.kind === 'recent' ? ((typeof folderTarget === 'function' && folderTarget(owner)?.key) || `session:${owner?.agent || 'claude'}:${state.sel.id}`)
-        : '')
-      : '');
     host.innerHTML = '<div class="empty" role="status">Git 상태를 불러오는 중…</div>';
-    if (!repoChoices.length && effectiveSessionKey && !projectId && !window.HUB_RELAY_NATIVE) {
-      api(`/api/sessions/${encodeURIComponent(effectiveSessionKey)}/folders`).then((info) => {
-        const refs = Array.isArray(info?.referenceDirs) ? info.referenceDirs : [];
-        if (!refs.length || !host.isConnected) return;
-        const merged = [...new Set([owner?.cwd || info.primaryCwd || activeCwd, ...refs].filter(Boolean))];
-        if (merged.length > 1) {
-          repoChoices = merged;
-          if (!activeCwd) {
-            activeCwd = merged[0];
-            void render();
-          } else syncRepoPicker();
-        }
-      }).catch(() => {});
+    if (!projectId && !repoChoices.length && (item || sessionKey)) {
+      const workspace = await sessionWorkspace(item,!!owner,sessionKey);
+      if (!host.isConnected) return;
+      primary = workspace.primary;
+      if (!owner && primary) activeCwd = primary;
+      repoChoices = [...new Set([owner?.cwd || cwd, primary, ...workspace.refs].filter(Boolean))];
     }
     await render(null,true);
   }

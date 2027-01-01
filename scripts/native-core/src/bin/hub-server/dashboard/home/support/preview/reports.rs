@@ -18,7 +18,7 @@ pub(super) fn save(key:&str,id:&str,entry:&str,recipe:&V,results:&[V],previous:&
     let mut devices=vec![];
     for item in results{
         let mut device=json!({});
-        for k in ["device","width","height","passed","error","incidents","network","overflow","elapsedMs"]{
+        for k in ["device","width","height","passed","error","incidents","network","overflow","elapsedMs","visualQa"]{
             device[k]=item[k].clone()
         }
         devices.push(device);

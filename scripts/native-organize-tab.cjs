@@ -12,7 +12,10 @@ module.exports=async page=>{
         const c=new MessageChannel();
         c.port1.onmessage=e=>{if(e.data?.blob)resolve(e.data)};
         return c.port2;
-      },(_,file,pick)=>()=>pick([file]));
+      },(view,file,pick)=>{
+        view.append(document.createElement('div'));
+        return ()=>pick([file]);
+      });
     });
     return status.organize.length;
   });

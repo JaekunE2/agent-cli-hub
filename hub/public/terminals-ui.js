@@ -108,7 +108,9 @@ function mountMini(t, host = $(`#mini-${t.id}`), track = true) {
   if (t.startedAt) params.set('start', t.startedAt);
   if (t.pid) params.set('pid', t.pid);
   const url = hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?${params}`);
-  const m = {id:String(t.id), host, attempts:0};
+  const card = !hubNarrow.matches && host.matches('#termsBody .card[data-term] .mini');
+  if (card) inner.inert = true;
+  const m = {id:String(t.id), host, card, attempts:0};
   const refresh = compact ? () => {
     if (m.paint || m.disposed || !output.isConnected) return;
     m.paint = requestAnimationFrame(() => {
@@ -215,7 +217,8 @@ function unmountMini(m) {
   try { m.ws?.close(); } catch {}
   themedTerminals.delete(m.term);
   try { m.term?.dispose(); } catch {}
-  const inner = $('.mini-in', m.host); if (inner) inner.replaceChildren();
+  const inner = $('.mini-in', m.host);
+  if (inner) { if (m.card) inner.inert = false; inner.replaceChildren(); }
   const index = minis.indexOf(m);
   if (index >= 0) minis.splice(index, 1);
 }
@@ -225,8 +228,10 @@ function fitMini(m) {
   const inner = $('.mini-in', m.host);
   const el = $('.xterm-screen', inner) || inner;
   const w = el.offsetWidth || 1, h = el.offsetHeight || 1;
-  if (m.host.classList.contains('win-term-preview')) {
-    const width = m.host.clientWidth, height = m.host.clientHeight;
+  // Mounting a visible preview must not move the rows below it.
+  if (m.card || m.host.classList.contains('win-term-preview')) {
+    const inset = m.card ? 2 * parseFloat(getComputedStyle(m.host).paddingLeft) : 0;
+    const width = m.host.clientWidth - inset, height = m.host.clientHeight - inset;
     const scale = Math.min(1, width / w, height / h);
     inner.style.transform = `translate(${(width - w * scale) / 2}px, ${(height - h * scale) / 2}px) scale(${scale})`;
     return;
@@ -883,22 +888,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const connectionNote = $('#termConnectionStatus', fullEl);
   let detectedResume = null;
   let resumeBannerShown = false;
-  const detectResumeFromText = (raw) => {
-    const clean = String(raw || '').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
-    if (t?.agent === 'codex') {
-      const mCodex = /To continue this session,\s*run:\s*(?:\r?\n)+\s*codex\s+resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
-      if (mCodex) return { kind: 'codex', sessionId: mCodex[1] };
-    }
-    if (t?.agent === 'claude') {
-      const mClaude = /\bclaude\s+--resume\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
-      if (mClaude) return { kind: 'claude', sessionId: mClaude[1] };
-    }
-    if (t?.agent === 'agy') {
-      const mAgy = /\bagy\s+--conversation\s+([0-9a-f]{8}-[0-9a-f-]{27})\b/i.exec(clean);
-      if (mAgy) return { kind: 'agy', sessionId: mAgy[1] };
-    }
-    return null;
-  };
   const resumeSessionAction = async (info, btn, idleLabel, skipPermissions) => {
     btn.disabled = true;
     btn.textContent = '세션 여는 중…';
@@ -987,7 +976,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (chatResumeEl) chatResumeEl.hidden = true;
   };
   let ws, disposed = false, connected = false, exited = t?.exited != null;
-  let polling = false, httpReady = false, cursor = '';
+  let polling = false, httpReady = false;
+  const viewHistory = terminalViewHistory(t,screen);
   const pendingInput = [];
   let lastPlain = false, bufferedChars = 0, inputTimer, inputInFlight = false, pollTimer, pollInFlight = false, refreshAfterPoll = false;
   let lastHttpInputAt = 0;
@@ -1205,6 +1195,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       } else if (resume) { lastCols = lastRows = 0; wakeTerminal(); resyncTerminal(); }
     }
     if (!show || awaitingSnapshot || !wrapEl.clientWidth || !wrapEl.clientHeight) return;
+    resyncTerminal();
     try {
       screen.element.style.zoom = '';
       const local = fit.proposeDimensions?.();
@@ -1259,12 +1250,12 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (screenReads.signal.aborted) screenReads = new AbortController();
     pollInFlight = true;
     try {
-      const qs = new URLSearchParams({ ...binding, cursor });
-      const reply = await api(`${streamPath}?${qs}`, { requireOk: true, signal: AbortSignal.any([screenReads.signal, AbortSignal.timeout(5000)]) });
+      const qs = new URLSearchParams({ ...binding, cursor:viewHistory.cursor });
+      const packet = await api(`${streamPath}?${qs}`, { requireOk: true, signal: AbortSignal.any([screenReads.signal, AbortSignal.timeout(5000)]) });
       if (!current() || !polling || screenReads.signal.aborted || !visible()) return;
       const needsResize = !httpReady;
       httpReady = true;
-      cursor = reply.cursor;
+      const reply = viewHistory.append(packet, packet.reset !== false, connected);
       if (reply.reset && connected) screen?.write('\x1bc');
       connected = true;
       if (needsResize || reply.reset) {
@@ -1273,6 +1264,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         lastCols = 0; lastRows = 0;
         replay(reply.data || '', () => {
           if (!current() || !polling) return;
+          if (reply.anchor != null) screen.scrollToLine(reply.anchor);
           awaitingSnapshot = false;
           resize();
         }, reply.sizes, reply.cols, reply.rows);
@@ -1313,7 +1305,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   };
   const queueScreenWrite = (data, recovered) => {
     if (!data) return;
-    const hit = detectResumeFromText(data);
+    const hit = terminalResumeFromText(t,data);
     if (hit) detectedResume = hit;
     if (recovered) {
       if (writeRaf) { cancelAnimationFrame(writeRaf); flushScreenWrite(); }
@@ -1328,7 +1320,6 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
   const fallback = () => {
     if (!current() || exited || !visible()) return;
     if (!polling) {
-      cursor = '';
       polling = true;
       showConnection('터미널 화면을 다시 불러오는 중…');
       void poll();
@@ -1340,9 +1331,11 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (!current() || exited || candidate || !visible() || (httpReady && !upgradeFromPoll)) return;
     if (!upgradeFromPoll && ws && ws.readyState < WebSocket.CLOSING) return;
     clearTimeout(retryWsTimer);
+    const cursor = viewHistory.cursor;
     let socket;
     try {
       const qs = new URLSearchParams({id:termId, ...(start && {start})});
+      if (cursor) qs.set('cursor',cursor);
       socket = new WebSocket(hubAuthUrl(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term?${qs}`));
     } catch { fallback(); return; }
     candidate = socket;
@@ -1395,15 +1388,17 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
           });
         } else if (!receivedSnapshot) screen.resize(msg.cols, msg.rows);
       }
+      if (msg.type === 'data') msg = viewHistory.append(msg, !receivedSnapshot && !msg.resumed, connected);
       if (msg.type === 'data' && !receivedSnapshot) {
-        if (connected) screen?.write('\x1bc');
+        if (connected && !msg.resumed) screen?.write('\x1bc');
         connected = true;
         showConnection('');
         receivedSnapshot = true;
-        detectedResume ||= detectResumeFromText(msg.data);
+        detectedResume ||= terminalResumeFromText(t,msg.data);
         restoring = true;
         replay(msg.data || '', () => {
           if (!current() || socket !== ws) return;
+          if (msg.anchor != null) screen.scrollToLine(msg.anchor);
           restoring = false;
           awaitingSnapshot = false;
           for (const frame of backlog.splice(0)) receive(frame);
@@ -1427,8 +1422,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
       if (candidate === socket) {
         if (msg?.type === 'resize') { initialSize = msg; return; }
         if (msg?.type !== 'data') { if (msg?.type === 'exit') stalled(); return; }
-        // Stay on HTTP until a complete screen arrives and accepted input has drained.
-        if (inputInFlight || pendingInput.length) { stalled(); return; }
+        // An in-flight HTTP read may have delivered part of this cursor's delta.
+        if (inputInFlight || pendingInput.length || (msg.resumed && cursor!==viewHistory.cursor)) { stalled(); return; }
         clearTimeout(snapshotTimer);
         candidate = null;
         ws = socket;
@@ -1468,9 +1463,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (t?.agent === 'codex' && e.ctrlKey && !e.altKey && !e.shiftKey && k === 'r') { e.preventDefault(); return false; }
     if ((e.ctrlKey || e.metaKey) && k === 'c' && (e.shiftKey || screen.hasSelection())) { copyText(screen.getSelection()); screen.clearSelection(); return false; }
     if ((e.ctrlKey || e.metaKey) && k === 'v') { pasteWithShift = !!e.shiftKey; return false; }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (k === 'j' || e.code === 'KeyO')) return false;
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === 'k' || k === 'p')) return false;
-    if (e.ctrlKey && !e.altKey && !e.metaKey && e.shiftKey && (k === 'i' || k === 'm' || k === 'f' || e.code === 'Backquote' || /^Digit[1-4]$/.test(e.code))) return false;
+    if (window.HUB_SHORTCUTS?.match(e)) return false;
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.shiftKey && (k === 'i' || k === 'm' || e.code === 'Backquote')) return false;
     if ((e.altKey || e.ctrlKey) && !e.metaKey && !e.shiftKey && /^Digit[1-9]$/.test(e.code)) return false;
     if ((e.altKey || e.ctrlKey) && !e.metaKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return false;
     return true;
@@ -1584,7 +1578,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
         const scope = {id:termId, expectedStartedAt:target.startedAt, expectedSessionId:target.sessionId};
         if (shell) return sendTerminalAction(streamPath, {...scope, data: sendText + '\r'});
         return sendTerminalAction('/api/term/send', {
-          ...scope, text: sendText, submit: true, fromTerminalInput: true, clearDraft: true,
+          ...scope, text: sendText, submit: true, clearDraft: true,
           nativeSlash: Boolean(nativeCommand && !isPromptSlash), queueIfBusy: !nativeCommand || isPromptSlash,
         });
       });
@@ -1743,6 +1737,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     if (disposed) return;
     if (!exited && !replaced && (socketKeys?.waiting || pendingInput.some(item => item.data || item.action)))
       toast('화면 전환으로 대기 중이던 터미널 입력을 취소했습니다.', 5000, 'danger');
+    if (!exited && !replaced) viewHistory.remember();
     disposed = true;
     if (disposeTerminalView === dispose) disposeTerminalView = null;
     screenReads.abort();
@@ -1755,7 +1750,8 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     screen.dispose();
   };
   if (!embedded) disposeTerminalView = dispose;
-  return { resize, syncChatPane, dispose, focus: () => screen.focus() };
+  const redraw = () => { lastCols = lastRows = 0; resize(); };
+  return { resize, redraw, syncChatPane, dispose, focus: () => screen.focus() };
 }
 
 function viewTerm() {
@@ -1856,6 +1852,7 @@ function viewTerm() {
       return openMoreMenu(more, [
         ...mobileSessionItems(more),
         t?.cwd ? {heading:t.cwd} : null,
+        dock?.isOpen('term') ? { label:'터미널 화면 다시 그리기', icon:ICO.refresh || ICO.terminal, onClick:() => termCtl?.redraw() } : null,
         window.openSessionShareDrawer ? { label: '현재 세션 공유', icon: ICO.share || ICO.external, onClick: () => window.openSessionShareDrawer(`term:${id}`) } : null,
         t?.cwd ? (!IS_REMOTE
           ? {

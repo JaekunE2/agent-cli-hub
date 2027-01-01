@@ -18,6 +18,13 @@ pub fn change(root:&Path,b:&V)->R<()>{
         probe::clear(root,n);
         return Ok(())
     }
+    map[n]=proposed(n,b,prev)?;
+    f.save(&map)?;
+    probe::clear(root,n);
+    Ok(())
+}
+pub(super) fn proposed(n:&str,b:&V,prev:&V)->R<V>{
+    let action=s(b,"action");
     if !prev.is_null()&&!prev.is_object(){return Err(IO)}
     let mut next=prev.clone();
     if action=="targets"{
@@ -40,8 +47,5 @@ pub fn change(root:&Path,b:&V)->R<()>{
     if next["cliOnly"]==true{selected.as_array_mut().ok_or(BAD)?.retain(|id|id==&next["source"])}
     next["targets"]=selected;
     next["enabled"]=json!(b["enabled"]!=false);
-    map[n]=next;
-    f.save(&map)?;
-    probe::clear(root,n);
-    Ok(())
+    Ok(next)
 }

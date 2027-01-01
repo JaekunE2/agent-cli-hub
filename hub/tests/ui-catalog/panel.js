@@ -1,5 +1,5 @@
 function inspect(i){
- const r=items[i],idx=r.pages[0],{width,theme}=screens[idx],height=width>500?900:844
+ const r=inArea(items[i]),idx=r.pages[0],{width}=screens[idx],height=width>500?900:844
  const [x,y,w,h]=r.box
  const note='글자 '+r.font+'px / '+r.weight+' · 높이 '+h+'px · 반경 '+r.radius+' · 테두리 '+r.border
  openDetail(r.label,crop(r)+'<b>'+esc(screen(idx))+' · '+format(r.mode)+' · '+r.state+'</b><p>'+note+'<br>글자색 '+esc(r.fg)+'<br>배경색 '+esc(r.bg)+'<br>명암비 '+(r.ratio?r.ratio+' 대 1':'자동 판정 제외')+'</p><code>'+esc(r.key)+'</code><button id="find" class="jump">같은 선택자 비교</button><button id="code" class="jump">코드에서 찾기</button><div class="context"><img alt="원래 화면" src="'+photo(idx)+'"><mark style="left:'+x/width*100+'%;top:'+y/height*100+'%;width:'+w/width*100+'%;height:'+h/height*100+'%"></mark></div>')

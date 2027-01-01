@@ -4,8 +4,8 @@ pub(super) fn fingerprint(body:&V)->V{
     json!(digest(text(body).replace("\r\n","\n").trim().as_bytes()))
 }
 fn scope(p:&V,t:&V)->V{
-    let project=view::pick(p,"cwd name goal decisions agent account model effort autoModel worktreeIsolation");
-    let task=view::pick(t,"id title detail agent role account model effort version worktreePath parentId");
+    let project=view::pick(p,"cwd name goal decisions agent account model effort serviceTier autoModel worktreeIsolation");
+    let task=view::pick(t,"id title detail agent role account model effort serviceTier version worktreePath parentId");
     let data=json!([project,task,t["checks"],t["after"],t["writePaths"]]);
     json!(digest(data.to_string().as_bytes()))
 }
@@ -20,13 +20,16 @@ pub(in crate::projects::edit::run) fn record(t:&mut V,term:&V){
         r["crashAt"]=json!(now());
     }
 }
-pub(in crate::projects::edit::run) fn prompt(p:&V,t:&V,b:&V,terms:&[V],token:&str)->Output{
+pub(in crate::projects::edit::run) fn prompt(data:&V,p:&V,t:&V,b:&V,terms:&[V],token:&str)->Output{
     if let Some(s)=b["_extra"].as_str().filter(|_|b["_improvement"].is_string()){
         let mut draft=t.clone();
         draft["detail"]=json!(format!("{}\n[추가 지시] {s}",text(&t["detail"])));
-        return super::super::super::prompt::make(p,&draft,token)
+        return super::super::super::prompt::make(p,&draft,token,None)
     }
-    if !b["_recover"].is_object(){return super::super::super::prompt::make(p,t,token)}
+    if !b["_recover"].is_object(){
+        let initial=b["_automatic"]==true&&!t["apiExecution"].is_object()&&!t["lastRun"].is_object();
+        return super::super::super::prompt::make(p,t,token,initial.then_some(data))
+    }
     let entry=&b["_recover"];
     let r=&t["lastRun"];
     let sid=&t["lastSessionId"];

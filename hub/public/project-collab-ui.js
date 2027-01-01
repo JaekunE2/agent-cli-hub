@@ -137,6 +137,13 @@
     </svg>`;
   }
 
+  function scopeWarnings(slot) {
+    if (!slot) return '';
+    return `<span class="ums">담당 변경 기준 ${Number(slot.revision)}</span>
+      ${slot.blocked || slot.overlap ? `<span class="badge lim">${slot.blocked ? '수정 범위 충돌 · 배정 대기' : '수정 예정 경로 겹침'}</span>` : ''}
+      ${slot.sensitive ? '<span class="badge lim">민감 경로 · 위임 제한</span>' : ''}`;
+  }
+
   function renderUI(project, snap) {
     ensureStyles();
     const container = activeState.container;
@@ -328,17 +335,18 @@
             <h4 style="margin-top:6px"><span>작업 담당 선택 · 반납</span></h4>
             <div class="pj-collab-list" style="max-height:180px">
               ${(project.tasks || []).length ? (project.tasks || []).map(t => {
-                const cl = claims[t.id];
+                const cl = claims[t.id], slot = snap.taskBoard?.tasks?.[t.id];
                 return `<div class="pj-collab-item">
                   <div class="pj-collab-row" style="justify-content:space-between">
                     <span><b>${escapeHtml(t.title)}</b></span>
+                    ${scopeWarnings(slot)}
                     ${cl ? `<span class="badge ok">담당: ${escapeHtml(cl.agent)} (${escapeHtml(String(cl.sessionId).slice(0, 10))})</span>` : '<span class="badge">미배정</span>'}
                   </div>
                   <div class="pj-collab-row">
                     ${!cl&&t.stage!=='planned'?'<span class="ums">계획 단계에서 선택 가능</span>':cl
                       ? `<button type="button" class="ghost btn-sm" data-collab-release="${escapeHtml(t.id)}">담당 반납 (해제)</button>`
-                      : `<select data-collab-claim-select="${escapeHtml(t.id)}" class="btn-sm"><option value="">담당자 선택</option>${memberOptions}</select>
-                         <button type="button" class="primary btn-sm" data-collab-claim="${escapeHtml(t.id)}">작업 선택</button>`}
+                      : `<select data-collab-claim-select="${escapeHtml(t.id)}" class="btn-sm" aria-label="${escapeHtml(t.title)} 담당자 선택"><option value="">담당자 선택</option>${memberOptions}</select>
+                         <button type="button" class="primary btn-sm" data-collab-claim="${escapeHtml(t.id)}" ${slot?.blocked ? 'disabled' : ''}>작업 선택</button>`}
                   </div>
                 </div>`;
               }).join('') : '<div class="empty">프로젝트 작업이 없습니다.</div>'}
@@ -592,6 +600,8 @@
       } catch (err) { toast(err.message, 4000, 'danger'); }
     });
 
+    const board = activeState.snapshot?.taskBoard;
+    const version = id => board ? {expectedRevision:board.tasks[id]?.revision,projectRevision:board.projectRevision} : {};
     root.querySelectorAll('[data-collab-claim]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const taskId = btn.dataset.collabClaim;
@@ -599,7 +609,7 @@
         const sessionId = sel?.value;
         if (!sessionId) return toast('담당자를 선택하세요.', 3000, 'warn');
         try {
-          await collabApi(`/api/projects/${encodeURIComponent(project.id)}/collab/tasks/${encodeURIComponent(taskId)}/claim`, 'POST', { sessionId });
+          await collabApi(`/api/projects/${encodeURIComponent(project.id)}/collab/tasks/${encodeURIComponent(taskId)}/claim`, 'POST', { sessionId, ...version(taskId) });
           toast('작업을 선택했습니다.');
           await loadAndRender(project);
         } catch (err) { toast(err.message, 4000, 'danger'); }
@@ -609,7 +619,7 @@
     root.querySelectorAll('[data-collab-release]').forEach(btn => {
       btn.addEventListener('click', async () => {
         try {
-          await collabApi(`/api/projects/${encodeURIComponent(project.id)}/collab/tasks/${encodeURIComponent(btn.dataset.collabRelease)}/release`, 'POST', { force: true });
+          await collabApi(`/api/projects/${encodeURIComponent(project.id)}/collab/tasks/${encodeURIComponent(btn.dataset.collabRelease)}/release`, 'POST', { force: true, ...version(btn.dataset.collabRelease) });
           toast('담당을 반납했습니다.');
           await loadAndRender(project);
         } catch (err) { toast(err.message, 4000, 'danger'); }

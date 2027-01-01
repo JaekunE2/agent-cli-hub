@@ -1,6 +1,6 @@
 use super::*;
 use models::entry;
-pub(in crate::projects) fn pairs(agent:&str,account:&str)->Vec<String>{
+fn pairs(agent:&str,account:&str,fast:bool)->Vec<String>{
     let mut pairs=vec![];
     let mut push=|m:&str,e:&str|{
         if !entry::model(m)||e.is_empty()||entry::label(e).is_none()||pairs.len()>=256{return}
@@ -20,7 +20,7 @@ pub(in crate::projects) fn pairs(agent:&str,account:&str)->Vec<String>{
                 else{return vec![]};
             let cfg=config::for_home(root);
             for v in list(&cfg.cache["models"]){
-                if v["visibility"]!="list"||v["supported_in_api"]==false{continue}
+                if v["visibility"]!="list"||v["supported_in_api"]==false||fast&&!models::supports_fast(v){continue}
                 for level in list(&v["supported_reasoning_levels"]){
                     let effort=s(&level["effort"]);
                     if cfg.enabled.is_empty()||cfg.enabled.iter().any(|e|e==effort){push(s(&v["slug"]),effort)}
@@ -36,7 +36,10 @@ pub(in crate::projects) fn pairs(agent:&str,account:&str)->Vec<String>{
     pairs
 }
 pub(in crate::projects) fn catalog(agent:&str,account:&str)->(Vec<String>,V){
-    let mut available=pairs(agent,account);
+    for_tier(agent,account,false)
+}
+pub(in crate::projects) fn for_tier(agent:&str,account:&str,fast:bool)->(Vec<String>,V){
+    let mut available=pairs(agent,account,fast);
     let left=quota::constrain(agent,account,&mut available);
     (available,left)
 }

@@ -2,19 +2,21 @@
 const assert=require('node:assert/strict');
 const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
 (async()=>{
-  let auth=0, sync=0, release;
+  let auth=0, release;
+  const sync=[];
   const held=new Promise(done=>release=done);
   const google={configured:true,connected:true,needsReauth:true,error:'invalid_grant'};
+  const ms={connected:true,lastSync:new Date().toISOString()};
   const site=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},async(url,req,res)=>{
     if(!url.pathname.startsWith('/api/calendar'))return false;
     const send=o=>res.end(JSON.stringify(o));
     if(url.pathname.endsWith('/auth')){auth++;send({url:'https://accounts.google.com/fixture'});}
     else if(url.pathname.endsWith('/sync')){
-      sync++;
+      sync.push(url.pathname);
       await held;
       google.error=null;
       send({ok:true,primary:3});
-    } else send({items:[],google,ms:{connected:true}});
+    } else send({items:[],google,ms});
     return true;
   });
   const b=await chromium.launch({args:['--disable-gpu']});
@@ -56,7 +58,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     assert.match(await p.locator('[data-cal-connection]').textContent(),/동기화 중/);
     release();
     await p.waitForFunction(()=>!CAL.syncing);
-    assert.equal(sync,1);
+    assert.deepEqual(sync,['/api/calendar/google/sync']);
     assert.equal(auth,1);
     assert.equal(await warning.count(),0);
     assert.deepEqual(errors,[]);

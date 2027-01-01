@@ -14,12 +14,16 @@ mod target;
 mod read;
 mod stream;
 mod snapshot;
+mod content;
+pub(crate) use content::content_sha256;
 pub(crate) use snapshot::verified;
 pub(crate) fn code_kind(ext:&str)->&'static str{metadata::media::kind(ext).0}
 pub(crate) fn code_stream(f:fs::File,info:&V,headers:&HeaderMap,dl:bool)->Option<Response>{
     stream::reply(f,info,headers,dl).ok()
 }
 mod write;
+mod converted;
+pub use converted::converted;
 pub use read::{list,download};
 pub(crate) fn trace(key:&str)->Option<V>{read::entries(key,false).ok()}
 pub use write::{add,check,hide,open_native};

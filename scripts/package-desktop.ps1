@@ -1,3 +1,4 @@
+param([switch]$Candidate)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 & node scripts/native-cutover.cjs
@@ -17,7 +18,10 @@ $oldTemp, $oldTmp, $oldFlags = $env:TEMP, $env:TMP, $env:CARGO_ENCODED_RUSTFLAGS
 $oldIncremental = $env:CARGO_INCREMENTAL
 $scratchParent = if ($stage -match '(?i)[\\/]\.hub-worktrees[\\/]' -and $oldTemp -and (Test-Path -LiteralPath $oldTemp)) { $oldTemp } else { $stage }
 $scratch = $null
+$sourceIndex = $env:GIT_INDEX_FILE
 try {
+# Git fixtures own independent repositories. An alternate package index is only for source selection.
+$env:GIT_INDEX_FILE = $null
 $scratch = (New-Item -ItemType Directory -Path (Join-Path $scratchParent ('scratch-' + $id))).FullName
 $env:TEMP = $scratch
 $env:TMP = $scratch
@@ -37,7 +41,7 @@ $runtime = New-Item -ItemType Directory -Path "$base/payload/runtime"
 # Node runs local build checks only. Neither it nor the compatibility addon belongs in the payload.
 $bridge = Join-Path $base.FullName 'hub-native.node'
 Run-Checked node scripts/check-service-retirement.cjs
-Run-Checked node --test scripts/browser-vendor.test.cjs scripts/check-native-payload.test.cjs scripts/check-native-delivery.test.cjs
+Run-Checked node --test scripts/browser-vendor.test.cjs scripts/check-native-payload.test.cjs scripts/check-native-delivery.test.cjs scripts/check-archive-content.test.cjs
 Run-Checked cargo test --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked --bins --lib
 Run-Checked cargo build --manifest-path scripts/native-core/Cargo.toml --target-dir dist/native-target --release --locked
 Copy-Item dist/native-target/release/ai-usage.exe -Destination "$runtime/ai-usage.exe"
@@ -89,7 +93,9 @@ Run-Checked node scripts/check-native-settings.cjs
 Run-Checked node scripts/check-native-layout.cjs $bridge
 Run-Checked node scripts/check-usage-client.cjs $bridge
 Run-Checked node scripts/check-migration.cjs $bridge
+$env:GIT_INDEX_FILE = $sourceIndex
 Run-Checked node scripts/pack-hub.cjs $base.FullName
+$env:GIT_INDEX_FILE = $null
 Run-Checked node scripts/release-manifest.cjs $base.FullName
 Run-Checked node scripts/check-native-cold-start.cjs $base.FullName
 $env:HUB_PAYLOAD_MANIFEST = "$base/integrity.json"
@@ -138,6 +144,20 @@ $updateZipShaPath = "$updateZip.sha256"
 [IO.File]::WriteAllText($updateZipShaPath, "$updateZipHash  $updateZipName`n", [Text.UTF8Encoding]::new($false))
 Run-Checked node scripts/release-manifest.cjs $base.FullName --only-update-manifest --update-manifest $updateZip
 Run-Checked node scripts/check-distribution.cjs $base.FullName
+# The signed Windows catalog binds the ZIP and the complete file list as one release.
+$updateCatalog = Join-Path $stage 'update-manifest.cat'
+$catalogFiles = @((Join-Path $stage 'update-manifest.json'), $updateZip)
+New-FileCatalog -Path $catalogFiles -CatalogFilePath $updateCatalog -CatalogVersion 2 | Out-Null
+& ./scripts/sign-desktop.ps1 $updateCatalog
+$checked = Test-FileCatalog -Path $catalogFiles -CatalogFilePath $updateCatalog -Detailed
+if ($checked.Status -ne 'Valid' -or $checked.HashAlgorithm -ne 'SHA256' -or $checked.CatalogItems.Count -ne 2) {
+    throw 'Update catalog validation failed.'
+}
+if ($env:HUB_SIGN_CERT -and ($checked.Signature.Status -ne 'Valid' -or
+    $checked.Signature.SignerCertificate.Thumbprint -ne $env:HUB_SIGN_CERT)) {
+    throw 'Update publisher signature verification failed.'
+}
+Write-Output "Verified update catalog: SHA256, publisher status $($checked.Signature.Status)"
 Run-Checked node scripts/check-installer-local.cjs $base.FullName
 function Move-AtomicFile([string]$src, [string]$dst) {
     if ([IO.File]::Exists($dst)) {
@@ -149,17 +169,23 @@ function Move-AtomicFile([string]$src, [string]$dst) {
         [IO.File]::Move($src, $dst)
     }
 }
-$installer = Join-Path $dist 'Agent-CLI-Hub-Setup.exe'
+# Keep review packages separate from the current installer and update manifest.
+$destination = if ($Candidate) {
+    (New-Item -ItemType Directory -Path (Join-Path $dist ('candidate-' + $id))).FullName
+} else { $dist }
+$installer = Join-Path $destination 'Agent-CLI-Hub-Setup.exe'
 Move-AtomicFile (Join-Path $stage 'Agent-CLI-Hub-Setup.exe') $installer
-Move-AtomicFile (Join-Path $stage 'Agent-CLI-Hub-Setup.exe.sha256') (Join-Path $dist 'Agent-CLI-Hub-Setup.exe.sha256')
-Move-AtomicFile $updateZip (Join-Path $dist $updateZipName)
-Move-AtomicFile $updateZipShaPath (Join-Path $dist "$updateZipName.sha256")
-Move-AtomicFile (Join-Path $stage 'update-manifest.json') (Join-Path $dist 'update-manifest.json')
+Move-AtomicFile (Join-Path $stage 'Agent-CLI-Hub-Setup.exe.sha256') (Join-Path $destination 'Agent-CLI-Hub-Setup.exe.sha256')
+Move-AtomicFile $updateZip (Join-Path $destination $updateZipName)
+Move-AtomicFile $updateZipShaPath (Join-Path $destination "$updateZipName.sha256")
+Move-AtomicFile $updateCatalog (Join-Path $destination 'update-manifest.cat')
+Move-AtomicFile (Join-Path $stage 'update-manifest.json') (Join-Path $destination 'update-manifest.json')
 if (Test-Path -LiteralPath (Join-Path $stage 'integrity.json')) {
-    Move-AtomicFile (Join-Path $stage 'integrity.json') (Join-Path $dist 'integrity.json')
+    Move-AtomicFile (Join-Path $stage 'integrity.json') (Join-Path $destination 'integrity.json')
 }
 Write-Output $installer
 } finally {
+    $env:GIT_INDEX_FILE = $sourceIndex
     $env:CARGO_INCREMENTAL = $oldIncremental
     $env:TEMP, $env:TMP, $env:CARGO_ENCODED_RUSTFLAGS = $oldTemp, $oldTmp, $oldFlags
     if ($scratch -and (Test-Path -LiteralPath $scratch)) {

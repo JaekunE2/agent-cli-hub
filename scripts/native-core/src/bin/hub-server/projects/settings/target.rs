@@ -3,6 +3,10 @@ fn model(s:&str)->bool{
     s.len()<=120&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b"_.-:/[]".contains(&b))
 }
 pub(in crate::projects) fn choice(row:&mut V,b:&V,task:bool)->Option<()>{
+    cli_fields(row,b,task)?;
+    tier::set(row,b)
+}
+pub(in crate::projects) fn cli_fields(row:&mut V,b:&V,task:bool)->Option<()>{
     if task&&b["account"].is_null(){row["account"]=V::Null}
     else{
         let account=match b.get("account"){None=>"",Some(v)=>v.as_str()?};
@@ -17,6 +21,7 @@ pub(in crate::projects) fn choice(row:&mut V,b:&V,task:bool)->Option<()>{
     Some(())
 }
 pub(in crate::projects) fn api(t:&V)->Option<V>{
+    if t.get("serviceTier").is_some(){return None}
     let m=t["model"].as_str()?;
     let e=t["effort"].as_str()?;
     match text(&t["agent"]){

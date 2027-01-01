@@ -1,6 +1,7 @@
 use super::*;
 use std::io::{Read,Write};
 use crate::archive::file::checked;
+#[cfg(test)] mod tests;
 
 pub fn absolute(s:&str)->Result<PathBuf,String>{
     if !Path::new(s).is_absolute()||s.replace('/',r"\").starts_with(r"\\")||
@@ -43,22 +44,31 @@ pub fn read(path:&Path,max:usize)->Result<Option<Vec<u8>>,String>{
     if buf.len()!=m.len() as usize{return Err(BAD.into())}
     Ok(Some(buf))
 }
-fn temp(path:&Path,body:&[u8])->Result<tempfile::NamedTempFile,String>{
+fn temp(path:&Path,body:&[u8])->Result<(tempfile::NamedTempFile,PathBuf),String>{
     let parent=path.parent().ok_or(BAD)?;
     if !directory(parent)?{return Err(BAD.into())}
+    // tempfile passes both paths directly to MoveFileExW, including long history names.
+    #[cfg(windows)]
+    let parent=parent.canonicalize().map_err(|_|BAD)?;
+    let target=parent.join(path.file_name().ok_or(BAD)?);
     let mut t=tempfile::NamedTempFile::new_in(parent).map_err(|_|BAD)?;
     t.write_all(body).map_err(|_|BAD)?;
     t.as_file().sync_all().map_err(|_|BAD)?;
-    Ok(t)
+    Ok((t,target))
 }
 pub fn create(path:&Path,body:&[u8])->Result<(),String>{
-    temp(path,body)?.persist_noclobber(path).map(|_|()).map_err(|_|"같은 이름의 문서가 있습니다.".into())
+    let (file,target)=temp(path,body)?;
+    file.persist_noclobber(target).map(|_|()).map_err(|e|match e.error.kind(){
+        std::io::ErrorKind::AlreadyExists=>"같은 이름의 문서가 있습니다.",
+        _=>BAD,
+    }.into())
 }
 pub fn atomic(path:&Path,body:&[u8])->Result<(),String>{
-    temp(path,body)?.persist(path).map(|_|()).map_err(|_|BAD.into())
+    let (file,target)=temp(path,body)?;
+    file.persist(target).map(|_|()).map_err(|_|BAD.into())
 }
 pub fn edit(path:&Path,body:&[u8],old:&[u8])->Result<(),String>{
-    let file=temp(path,body)?;
+    let (file,target)=temp(path,body)?;
     if read(path,old.len())?.as_deref()!=Some(old){return Err(REFRESH.into())}
-    file.persist(path).map(|_|()).map_err(|_|BAD.into())
+    file.persist(target).map(|_|()).map_err(|_|BAD.into())
 }

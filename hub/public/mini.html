@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>미니 허브 · 메모</title>
+<link rel="stylesheet" href="/mini.css">
+<script defer src="/mini-window.js"></script>
+
+<script defer src="/mini.js"></script>
+</head><body>
+<button id="capsule" hidden>허브 열기</button>
+<header><strong id="drag">미니 허브</strong><button id="main">허브 열기 ↗</button>
+<button id="pin" class="native" aria-pressed="true">고정</button>
+<button id="fold" class="native" aria-label="가장자리로 접기">−</button>
+<button id="close" aria-label="닫기">×</button></header>
+<aside id="notice" hidden aria-live="polite" aria-atomic="true">
+  <div class="row"><b id="noticeType"></b><small id="noticeCount"></small></div>
+  <button id="noticeOpen"><b id="noticeTitle"></b><small id="noticeDetail"></small></button>
+  <div class="row"><button id="noticeResult">결과 확인</button><button id="noticeClose">닫기</button></div>
+</aside>
+<nav><button id="notes" aria-pressed="true">메모</button><button id="jobs">작업</button>
+<button id="settings">설정</button><button id="add">＋ 새 메모</button></nav>
+<main id="paper">
+<div class="row"><select id="list" aria-label="메모 목록"></select><button id="detach" class="native">따로 열기</button></div>
+<input id="title" placeholder="제목" aria-label="메모 제목" maxlength="100">
+<textarea id="body" maxlength="50000" aria-label="메모 본문" placeholder="생각을 적거나 할 일을 추가하세요."></textarea>
+<div id="preview" hidden></div>
+<div class="row"><button id="check">☐ 할 일</button><button id="view">미리보기</button><small id="saved" role="status"></small></div>
+<div class="row"><select id="link" aria-label="연결 세션"><option value="">세션 연결</option></select><button id="go">대화 열기</button></div>
+<small id="project"></small>
+<div class="row actions"><button id="ai">AI 초안</button><button id="task">할 일 등록</button><button id="event">일정</button><button id="wiki">위키 초안</button></div>
+</main>
+<section id="work" hidden><div class="row"><button id="calendar">캘린더</button><button id="usage">사용량</button><button id="gpu">GPU</button></div><div id="sessions"></div></section>
+<section id="options" hidden>
+<label>메모 색상<select id="tone"><option value="cream">크림</option><option value="mint">민트</option><option value="sky">하늘</option><option value="night">밤</option></select></label>
+<label>불투명도<input id="opacity" type="range" min="60" max="100"></label>
+<label class="native"><input id="auto" type="checkbox"> 포커스를 잃으면 접기</label>
+<label>알림 시간<input type="datetime-local" id="alarm"></label>
+<small>이 기기에서 허브가 실행 중일 때 알립니다.</small>
+<fieldset id="sounds"><legend>세션 알림음</legend></fieldset>
+<h3>기기 연결</h3><p>기본은 이 기기에만 저장됩니다. 같은 허브에서 연결 키를 입력하면 이 메모를 동기화합니다. 키는 다른 사람에게 공개하지 마세요.</p>
+<div class="row"><button id="share">연결 키 만들기</button><button id="join">다른 메모 연결</button></div>
+<input hidden autocomplete="off" spellcheck="false" id="code" aria-label="연결 키">
+<p id="sync" role="status"></p>
+<button id="unlink" hidden>이 기기 연결 해제</button>
+<button id="remove">이 기기에서 메모 삭제</button>
+</section>
+<footer id="info" role="status"></footer>
+</body></html>

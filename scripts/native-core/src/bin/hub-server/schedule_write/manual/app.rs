@@ -42,6 +42,9 @@ pub(super) fn apply(r:&mut V,event:&V)->Result<bool>{
     }else{
         r["status"]=event["status"].clone();
         r["reason"]=event["reason"].clone();
+        if event["status"]=="failed"&&event["reason"]=="APP_FAILED"&&event["errorSummary"].is_string(){
+            r["errorSummary"]=event["errorSummary"].clone();
+        }
         if event["appOutput"].is_object(){r["appOutput"]=event["appOutput"].clone()}
     }
     let end=now();

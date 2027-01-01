@@ -6,11 +6,10 @@
 /* -------------------------------------------------------------------------
  * #17: Sidebar reopen clearance, mobile header dock & side header spacing
  * ------------------------------------------------------------------------- */
-body.side-collapsed .bar,
-body.side-collapsed .page-wrap > .page-hd,
-body.side-collapsed .h-hero,
-body.side-collapsed .pj > .pj-top {
-  padding-inline-start: max(64px, var(--sp-12));
+@media (min-width: 761px) {
+  body.side-collapsed :is(.bar,.page-wrap > .page-hd,.h-hero,.pj > .pj-top) {
+    padding-inline-start: max(64px, var(--sp-12));
+  }
 }
 
 .side-hd {
@@ -19,6 +18,41 @@ body.side-collapsed .pj > .pj-top {
 }
 .side-hd > :not(.brand) {
   flex: none;
+}
+
+#side { gap:var(--sp-3); padding-inline:var(--sp-2); }
+#side .side-status-chips { gap:2px; align-items:stretch; }
+#side .side-status-chip {
+  flex:1 1 auto; min-inline-size:min-content; flex-wrap:wrap; align-content:center;
+  white-space:normal; word-break:keep-all; line-height:1.15; row-gap:0; padding-inline:1px;
+}
+#side .side-status-chip:first-child { padding-inline:var(--sp-1); }
+#side .side-status-chip b { white-space:nowrap; }
+#side:lang(en) .snav-search-btn { gap:var(--sp-1); padding-inline:var(--sp-1); }
+#side:lang(en) .side-status-chips { flex-wrap:wrap; }
+#side:lang(en) .side-status-chip { flex-basis:26%; }
+#side:lang(en) [data-sfilt=attention] { flex-basis:55%; }
+#side .side-status-chip:focus-visible, .more-menu .mm-item:focus-visible { outline-offset:-2px; }
+#side .srow .fav { --btn-press:scale(.94); }
+.ops-inbox-dot { color:var(--bg); font-variant-numeric:tabular-nums; }
+
+@media (min-width:761px) and (hover:hover) and (pointer:fine) {
+  #side .side-history .srow { padding-inline:var(--sp-2); gap:var(--sp-1); }
+  /* Keep the title's centre clickable when the other actions appear on hover. */
+  #side .side-history .srow:not(:hover,:focus-within) .srow-end:not(:has(.srow-unread,[data-term-hibernate])) {
+    inline-size:var(--ctrl-h-md); justify-content:flex-end;
+  }
+}
+@media (max-width:760px) {
+  #side { gap:var(--sp-1); }
+  #side :is(.snav-search-row button,.snav-item,.snav-subitem), .side-filter input, .h-hero .primary {
+    min-height:var(--sp-10);
+  }
+  #side:lang(en) .snav { grid-template-columns:4fr 5fr 6fr; }
+  #side .snav-search-file { width:var(--sp-10); }
+  #side .side-history .srow-end :is(.fav,[data-side-actions]) {
+    width:var(--sp-10); height:var(--sp-10);
+  }
 }
 
 @media (max-width: 760px) {
@@ -104,6 +138,10 @@ body.side-collapsed .pj > .pj-top {
 /* -------------------------------------------------------------------------
  * #58 / #38 / #36: More-menu width, ellipsis & side-by-side desc pane
  * ------------------------------------------------------------------------- */
+.fm-context [data-fm-dir-chip] {
+  max-inline-size:100%; height:auto; padding-block:var(--sp-1); white-space:normal; overflow-wrap:anywhere;
+}
+
 .more-menu {
   min-inline-size: min(220px, calc(100vw - 16px));
   width: max-content;
@@ -200,24 +238,54 @@ body.side-collapsed .pj > .pj-top {
  * #9: Home list cards uniform height & scroll ergonomics
  * ------------------------------------------------------------------------- */
 #homeLists {
-  align-items: stretch;
+  --home-row:max(80px,5rem);
+  --home-rows:4;
+  align-items:stretch;
+  gap:var(--sp-4);
 }
-#homeLists .sheet > :not(.sheet-hd) {
-  min-height: 240px;
-  max-height: 360px;
-  overflow-y: auto;
-  overscroll-behavior: auto;
+#homeLists .sheet > :not(.sheet-hd) { overscroll-behavior:auto; }
+#homeLists .sheet > [data-home-scroll] {
+  --home-list-height:calc(var(--home-rows) * var(--home-row));
+  min-block-size:var(--home-list-height);
+  max-block-size:var(--home-list-height);
+  scrollbar-gutter:stable;
+  overflow-anchor:none;
 }
-#homeLists .home-schedule {
-  min-height: 48px;
+#homeLists [data-home-scroll]:has(> .empty) { display:grid; place-items:center; text-align:center; }
+#homeLists [data-home-scroll]:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+#homeLists .m-row { gap:var(--sp-2); padding-inline:var(--sp-3); }
+#homeLists [data-home-scroll] .m-row { padding-block:var(--sp-2); align-items:center; min-block-size:var(--home-row); }
+#homeLists .m-row-main > button.m-row-t {
+  font-weight:600; line-height:1.35; color:var(--card-face,var(--text)); word-break:keep-all;
+}
+#homeLists .home-schedule :is(.m-row-s,.home-failure) {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#homeLists .home-schedule .m-row-main > button.m-row-t { -webkit-line-clamp: 1; }
+@media (min-width:761px) and (pointer:fine) {
+  #homeLists .m-row-end button { min-height:var(--ctrl-h-md); }
+  #homeLists .m-row-end .icon-btn { width:var(--ctrl-h-md); }
+}
+@media (max-width:1080px), (max-height:720px) {
+  #homeLists { --home-rows:3; }
+}
+@media (max-width:760px) {
+  #homeLists { gap:var(--sp-3); --home-rows:2; }
+  #homeLists :is(.sheet-hd,.m-row-end) button { min-height:var(--sp-10); }
+  #homeLists .m-row-end .icon-btn { width:var(--sp-10); }
 }
 
 /* -------------------------------------------------------------------------
  * #11: Favorite star hover neutralization & smooth tactile transition
  * ------------------------------------------------------------------------- */
+:root :is(#side,#termsBody) :is(.srow,.m-row):not(.sel):has(.fav:is(:hover,:focus-visible)) {
+  --card-art: none;
+  --card-ink: var(--control-hover);
+  --card-face: var(--text);
+}
 .fav:hover,
 .srow:hover .fav:hover,
-.m-row:hover .fav:hover {
+#termsBody .m-row .fav:is(:hover,:focus-visible) {
   background: color-mix(in srgb, var(--star) 12%, transparent);
   color: var(--star);
 }
@@ -225,7 +293,7 @@ body.side-collapsed .pj > .pj-top {
   color: var(--star);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .fav {
+  :is(.srow,.m-row) .fav {
     transition: color var(--dur-fast, 120ms) var(--ease-out, ease-out),
       background var(--dur-fast, 120ms) var(--ease-out, ease-out),
       transform var(--dur-fast, 120ms) var(--ease-out, ease-out),
@@ -238,6 +306,10 @@ body.side-collapsed .pj > .pj-top {
     transform: scale(0.94);
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  :is(.srow,.m-row) .fav { transition: none; transform: none; }
+}
+:root[data-motion="off"] :is(.srow,.m-row) .fav { transition: none; transform: none; }
 
 /* -------------------------------------------------------------------------
  * #54: Unified button motion tokens
@@ -254,7 +326,7 @@ body.side-collapsed .pj > .pj-top {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button) {
+  :root:not([data-motion="off"]) :is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button) {
     transition:
       background var(--btn-dur) var(--btn-ease),
       color var(--btn-dur) var(--btn-ease),
@@ -262,7 +334,7 @@ body.side-collapsed .pj > .pj-top {
       box-shadow var(--btn-dur) var(--btn-ease),
       transform var(--btn-dur) var(--btn-ease);
   }
-  :is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button):not(:disabled):active {
+  :root:not([data-motion="off"]) :is(button, .primary, .ghost, .danger, .icon-btn, .btnlike, .seg button, .btn-grp button):not(:disabled):active {
     transform: var(--btn-press);
   }
 }
@@ -552,7 +624,7 @@ mark {
 @media (min-width:1041px) {
   .drw-compact .drw-panel { height:var(--opened-height,auto); }
 }
-:is(.settings-groups,.hub-system-top,.drw-panel,dialog) button:is(:hover,:active):not(:disabled) {
+:is(.settings-groups,.hub-system-top,.drw-panel,dialog) button:hover:not(:active,:disabled) {
   transform:none; translate:none; scale:none;
 }
 .wiki-layout nav [aria-current] { font-weight:inherit; }

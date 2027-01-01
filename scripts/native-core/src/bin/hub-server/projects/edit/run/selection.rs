@@ -6,7 +6,7 @@ fn valid(execution:&str,reason:&str,pairs:&[String])->bool{
 pub(super) fn select(p:&V,t:&V,cfg:&V,again:bool,port:u16,token:&str)->Output{
     let agent=text(&cfg["kind"]);
     let account=text(&cfg["account"]);
-    let (pairs,remaining)=options::choices::catalog(agent,account);
+    let (pairs,remaining)=options::choices::for_tier(agent,account,cfg["serviceTier"]=="fast");
     if pairs.is_empty(){return Err(conflict("이 계정의 모델과 추론 강도 목록이 없습니다. CLI에서 목록을 갱신하세요."))}
     let last=&t["lastRun"];
     if !again{

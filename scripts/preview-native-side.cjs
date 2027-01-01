@@ -10,9 +10,9 @@ async function preview(test){
   try{
     process.env.TMP=process.env.TEMP=dir;
     process.env.CCD_NATIVE_RELAY='0';
-    process.env.HUB_NATIVE_DEV='1';
+    if(interactive||!process.env.HUB_STAGED_CHECK)process.env.HUB_NATIVE_DEV='1';
     for(const name of ['HUB_DIR','CCD_BASE','CCD_TOKEN','CCD_HARNESS'])delete process.env[name];
-    require('./native-ui-fixture.cjs')(dir,false);
+    require('./native-check-assets.cjs')().ui(dir,false);
     fs.writeFileSync(path.join(dir,'.token'),key,{flag:'wx'});
     fs.writeFileSync(path.join(dir,'config.json'),'{}');
     const fixture=interactive?null:require('./native-history-data.cjs')(dir,true);

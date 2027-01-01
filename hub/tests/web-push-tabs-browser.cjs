@@ -5,7 +5,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
   const site=await require('./web-push-site')();
   const b=await chromium.launch({args:['--disable-gpu']});
   try {
-    const ctx=await b.newContext();
+    const ctx=await site.context(b);
     ctx.setDefaultTimeout(5500);
     await ctx.addInitScript(sub=>{
       window.Notification=class {static permission='granted';};
@@ -41,7 +41,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
     await a.p.waitForFunction(()=>state.notifyEnabled);
     await other.p.evaluate(()=>localStorage.setItem('ach-notify','0'));
     await a.p.waitForFunction(()=>!state.notifyEnabled);
-    assert.deepEqual(site.messages,[]);
+    assert.deepEqual(site.tests,[]);
     console.log('PASS push settings follow another tab without leaving a live subscription');
   } finally {await b.close();await site.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

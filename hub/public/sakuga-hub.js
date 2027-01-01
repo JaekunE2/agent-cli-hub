@@ -104,7 +104,7 @@
   const caret = window.hubCaret;
   // Specific actions take precedence over the button's generic role.
   const accents = [
-    ['#btnSideNew,#mBtnNew', 'don', (x,y) => { fx.groundSlamSmoke(x,y+6,{halfW:19,height:16,bolts:false,life:.48});fx.burst(x,y,{r:17,spikes:9,life:.24});fx.scatter(x,y,22,vivid); }],
+    ['#btnSideNew,#mBtnNew,:has([data-hub-icon=plus])', 'don', (x,y) => { fx.groundSlamSmoke(x,y+6,{halfW:19,height:16,bolts:false,life:.48});fx.burst(x,y,{r:17,spikes:9,life:.24});fx.scatter(x,y,22,vivid); }],
     ['[data-chat-retry],[data-att-retry],[data-review-retry]', 'doon', (x,y) => { fx.ignitionFlare(x,y,{r:24,life:.25}); }],
     ['[data-live-stop],[data-structured-stop],[data-chat-pipeline-cancel]', 'zuza', (x,y) => { fx.brakeDust(x,y,{scale:.28,life:.42}); }],
     ['[data-fork-mi],[data-ed-fork]', 'bashi', (x,y) => { fx.animeBolt(x-21,y+6,x+21,y-6,{width:4,life:.32}); }],
@@ -116,12 +116,12 @@
     ['[data-chat-quote-clear],[data-remove-command]', 'kyu', (x,y) => { fx.suctionLines(x,y,9,5,{n:7,len:15,life:.24}); }],
     ['.att-chip-rm,[data-att-rm]', 'fuwa', (x,y) => { fx.puff(x,y,{n:4,size:6,life:.38});fx.smokeRingWisp(x,y,{r:10,life:.42});fx.ring(x,y,{rx:18,ry:6,w:2,life:.28}); }],
     ['[data-apath],[data-work-file],[data-tool-jump-path]', 'kasha', (x,y) => { fx.slashWrap(x,y,42,16,{life:.27}); }],
-    ['[data-art-refresh],[data-av-refresh],[data-memory-refresh]', 'hyururu', (x,y) => { fx.capeVortex(x,y,{scale:.26,life:.34}); }],
+    ['[data-art-refresh],[data-av-refresh],[data-memory-refresh],:has([data-hub-icon=refresh])', 'hyururu', (x,y) => { fx.capeVortex(x,y,{scale:.26,life:.34}); }],
     ['[data-chat-mic]', 'pon', (x,y) => { fx.donut(x,y,{r:9,vx:0,vy:-18,life:.4}); }],
     ['.scroll-bottom-btn,[data-new-output]', 'byun', (x,y) => { fx.zipTail(x,y,{height:36,width:10,life:.29}); }],
     ['[data-pin-jump],[data-open-parent-sid]', 'hyun', (x,y) => { fx.itanoContrail(t=>[x-23+46*t,y-10*Math.sin(t*Math.PI)],{life:.38,width:5,cardW:12,cardH:6}); }],
     ['[data-drw-close],[data-br-close]', 'shun', (x,y) => { fx.dialogZipDismiss(x,y,{bladeW:12,bladeH:26,tailH:36,life:.29}); }],
-    ['[data-fav]', 'kiraan', (x,y) => { fx.starNova(x,y,{r:19,life:.32});fx.scatter(x,y,19,vivid); }],
+    ['[data-fav],:has([data-hub-icon^=star])', 'kiraan', (x,y) => { fx.starNova(x,y,{r:19,life:.32});fx.scatter(x,y,19,vivid); }],
     ['[data-cal="prev"],[data-cal="next"]', 'shu', (x,y,target) => { fx.windSpear(x,y,{dir:target.dataset.cal==="prev"?-1:1,len:34,thick:3,life:.26}); }],
     ['[data-cal="today"]', 'ka', (x,y) => { fx.impactRays(x,y,{innerR:10,outerR:27,life:.29}); }],
     ['[data-cal="addev"]', 'bon', (x,y) => { fx.inkBurst(x,y,{r:21,spikes:9,life:.28});fx.scatter(x,y,21,vivid); }],
@@ -129,13 +129,13 @@
     ['[data-cit],[data-cday],[data-cal-day]', 'kacha', (x,y) => { fx.pebble(x,y,{size:4,vy:-25,life:.35,drift:5}); }],
     ['#btnSideCollapse', 'shururu', (x,y) => { fx.scrollRollShut(x,y,38,23,{life:.32}); }],
     ['#btnSideReopen,#btnMenu', 'buon', (x,y) => { fx.windRibbon(x,y,{len:52,thick:4,life:.32}); }],
-    ['#btnEventInbox', 'basha', (x,y) => { fx.splashCrown(x,y+5,{w:32,h:18,life:.42}); }],
+    ['#btnEventInbox,:has([data-hub-icon=bell])', 'basha', (x,y) => { fx.splashCrown(x,y+5,{w:32,h:18,life:.42}); }],
     ['.srow-open', 'shubaba', (x,y) => { fx.afterimageDash(x-19,x+16,y,{w:15,h:8,r:4,life:.27}); }],
     ['.smart-chip,.slash-option', 'katakata', (x,y) => { fx.lines(x,y,{n:4,len:23,spread:11,life:.26}); }],
     ['.h-stat', 'pachin', (x,y) => { fx.wob(x,y,{r:9,life:.35}); }],
     ['[data-live-toggle]', 'dododo', (x,y) => { fx.smokePlume(x-6,y,{startR:3,len:26,headR:7,life:.45}); }],
     ['[data-ed-rewind]', 'zuza', (x,y) => { fx.windRibbon(x,y,{ang:Math.PI,len:43,curl:.4,thick:5,life:.3}); }],
-    ['[data-cal="more"],#btnSideMore', 'basha', (x,y) => { fx.splash(x,y,{w:19,h:12,life:.34}); }],
+    ['[data-cal="more"],#btnSideMore,:has([data-hub-icon=more])', 'basha', (x,y) => { fx.splash(x,y,{w:19,h:12,life:.34}); }],
   ];
   // Thin out secondary particles during rapid actions without delaying the controls.
   let lastHit = -Infinity, streak = 0;
@@ -617,16 +617,6 @@
     el.animate([{clipPath: vertical ? 'inset(0 0 98%)' : 'inset(0 98% 0 0)',opacity:.5},
       {clipPath:'inset(0)',opacity:1}],{duration:vertical?300:210,easing:'ease-out'});
   }
-  // Follow the actual selection, without reading its contents or modifying it.
-  document.addEventListener('pointerup',e=>{
-    if (!vivid() || !e.target.closest?.('.msg-bubble')) return;
-    const sel = getSelection();
-    if (!sel?.rangeCount || sel.isCollapsed || !sel.anchorNode?.parentElement?.closest('.msg-bubble')) return;
-    const range = sel.getRangeAt(0).cloneRange();
-    range.collapse(sel.focusNode===range.startContainer && sel.focusOffset===range.startOffset);
-    const r=range.getBoundingClientRect();
-    if (r.height) fx.slash(r.left+scrollX-8,r.bottom+scrollY-1,{len:23,ang:-.06,thick:3,life:.3});
-  },true);
   document.addEventListener('pointermove', e=>{
     if (e.buttons && e.target.matches?.('#sideResize.dragging,.chat-pv-resizer.dragging'))
       trail(e.target,e);

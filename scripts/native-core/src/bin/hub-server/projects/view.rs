@@ -1,5 +1,7 @@
 use super::*;
+mod handoff;
 mod timeline;
+pub(super) mod children;
 pub(super) mod review;
 
 pub(super) fn pick(row: &V, keys: &str) -> V {
@@ -29,7 +31,7 @@ pub(super) fn restore(row: &mut V, source: &V) -> Option<()> {
     for key in ["pausedAt","archivedAt","updatedAt","revision"] {
         if !source[key].is_number() { row.as_object_mut()?.remove(key); }
     }
-    let keys = "revision updatedAt currentVersion pausedAt archivedAt agent model account effort autopilot \
+    let keys = "revision updatedAt currentVersion pausedAt archivedAt agent model account effort serviceTier autopilot \
                 autoCloseDoneTerms planFirst useWiki autoModel nativeChecks earlyChecks maxConcurrent mcpFallbackAgent";
     for (k,v) in pick(source,keys).as_object()? { row[k] = v.clone(); }
     row["worktreeIsolation"]=json!(source["worktreeIsolation"]==true);
@@ -50,19 +52,21 @@ pub(super) fn restore(row: &mut V, source: &V) -> Option<()> {
     for (t,old) in row["tasks"].as_array_mut()?.iter_mut().zip(source["tasks"].as_array()?) {
         restore_task(t, old)?;
         if source["nativeChecks"]==true{links::activity::restore(t,old)}
+        handoff::apply(t,old);
         timeline::apply(t,old);
         review::show(t,old,false);
     }
+    children::attach(row,source);
     edit::run::auto::decorate(row);
     Some(())
 }
 
 fn restore_task(task: &mut V, old: &V) -> Option<()> {
-    let keys = "role agent account model effort termId autoExclude reviewStatus reviewPaused \
+    let keys = "role agent account model effort serviceTier termId autoExclude reviewStatus reviewPaused \
                 leaderTurnId lastSessionId retryCount mergeCommit mergeTip mergeTermId worktreePath";
     for (k,v) in pick(old,keys).as_object()? { task[k] = v.clone(); }
     if old["lastRun"].is_object() {
-        task["lastRun"] = pick(&old["lastRun"],"termId apiChatId apiAttemptId fileRunId agent source startedAt endedAt apiState autoModel model effort reason selectionStale");
+        task["lastRun"] = pick(&old["lastRun"],"termId apiChatId apiAttemptId fileRunId agent source startedAt endedAt apiState autoModel model effort serviceTier reason selectionStale");
     }
     if old["launchBlock"].is_object(){task["launchBlock"]=pick(&old["launchBlock"],"agent source message at");}
     if old["nativeLaunch"].is_object(){task["dispatchWait"]=json!(true)}

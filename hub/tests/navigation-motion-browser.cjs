@@ -29,12 +29,14 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
           hubVfx.setLevel('vivid');
         }, style);
         for (const kind of ['appearance','gpu','calendar','schedules','apps','home']) {
-          const distance = await p.evaluate(async kind => {
+          const entry = await p.evaluate(async kind => {
             await select({kind});
-            const a = document.getAnimations().find(a => a.id === 'hub-view-enter');
-            return Math.abs(parseFloat(a?.effect.getKeyframes()[0].translate));
+            return document.getAnimations().filter(a => a.id === 'hub-view-enter')
+              .map(a => parseFloat(a.effect.getKeyframes()[0].translate));
           }, kind);
-          assert.equal(distance,16,kind);
+          const settings = kind === 'appearance' || kind === 'gpu';
+          assert.equal(await p.locator('#view .hub-system-top').isVisible(), settings, kind);
+          assert.deepEqual(entry, settings ? [] : [kind === 'home' ? -16 : 16], kind);
           await shape('#side .snav-item.sel');
           if (kind === 'appearance') {
             await p.click('.settings-index button:nth-child(2)');

@@ -1,17 +1,15 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
-(async()=>{
- const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},null,{language:'en'});
- const browser=await chromium.launch({args:['--disable-gpu']});
- try{
+process.env.ACH_LANG='en';
+require('./phase-fixture.cjs')(()=>{},async({open})=>{
   for(const width of [360,1280]){
-   const p=await browser.newPage({viewport:{width,height:720}});
-   p.setDefaultTimeout(6000);
-   await p.route('**/api/hud-control',r=>r.fulfill({json:{controls:[]}}));
-   await p.route('**/app-signal-hud/fixture/sim',r=>r.fulfill({contentType:'text/html',
-    body:'<form id="write"><input id="draft"><button id="send">Send</button></form>'}));
-   await p.goto(app.url+'/?t=fixture');
+   const p=await open(width,async page=>{
+    await page.setViewportSize({width,height:720});
+    await page.route('**/api/hud-control',r=>r.fulfill({json:{controls:[]}}));
+    await page.route('**/app-signal-hud/fixture/sim',r=>r.fulfill({contentType:'text/html',
+     body:'<form id="write"><input id="draft"><button id="send">Send</button></form>'}));
+   });
+   assert.equal(await p.locator('html').getAttribute('lang'),'en');
    const result=await p.evaluate(async()=>{
      const pc=document.createElement('iframe');
      pc.src='/app-signal-hud/fixture/sim';
@@ -78,5 +76,7 @@ const {chromium}=require(process.env.HUB_PLAYWRIGHT||'playwright');
    console.log('PASS HUD draft and delayed follow-up',width);
    await p.close();
   }
- }finally{await browser.close();await app.close()}
-})().catch(e=>{console.error(e);process.exitCode=1});
+}).catch(e=>{
+  console.error(e.message.split('?')[0],e.stack?.match(/hud-draft-browser\.cjs:\d+/)?.[0]);
+  process.exitCode=1;
+});

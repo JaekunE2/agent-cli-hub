@@ -13,6 +13,8 @@ require('./native-viewer-fixture.cjs')(async({cwd,api,until,open,wait})=>{
   const v=await open(term),p=await open(term,{preview:1});
   await until(()=>v.text().includes('ready')&&p.text().includes('ready'));
   assert.equal(v.frames[0].inputAck,true);
+  const cursor=v.frames.find(m=>m.type==='data').cursor;
+  assert(cursor&&!p.frames.some(f=>f.cursor));
   assert.equal(v.frames[0].relayHeartbeat,false);
   const lastInput=async()=> (await api('/info')).terms.find(r=>r.id===term.id).lastInputAt;
   const before=await lastInput();
@@ -29,6 +31,18 @@ require('./native-viewer-fixture.cjs')(async({cwd,api,until,open,wait})=>{
   assert(!v.text().includes('got-one'));
   v.send({type:'viewer',visible:true});
   await until(()=>v.text().includes('got-one'));
+  const catchup=await open(term,{cursor});
+  await until(()=>catchup.text().includes('got-one'));
+  assert(!catchup.text().includes('ready'));
+  const replay=catchup.frames.find(f=>f.type==='data');
+  assert.equal(replay.resumed,true);
+  const same=await open(term,{cursor:replay.cursor});
+  await until(()=>same.frames.some(f=>f.type==='data'));
+  assert.equal(same.text(),'');
+  assert.equal(same.frames.find(f=>f.type==='data').resumed,true);
+  const changed=await open(term,{cursor:'other-generation:'+replay.cursor});
+  await until(()=>changed.text().includes('ready'));
+  assert.equal(changed.frames.find(f=>f.type==='data').resumed,false);
   v.send({type:'input',data:'two',seq:2});
   await until(()=>ack(2));
   assert(ack(2).ok);

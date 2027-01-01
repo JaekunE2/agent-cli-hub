@@ -27,10 +27,13 @@ pub(super) fn run(h:&Hub,op:&str,q:&V,remote:bool,terms:&[V])->Result<V>{
     let v=check()?;
     let restore_file=if op=="checkpoint/restore"{
         match q.get("file"){
-            None|Some(V::Null)=>None,
+            None=>None,
             Some(val)=>{
                 let path=val.as_str().ok_or(INVALID)?;
-                Some(restore::validate_single_file(path)?)
+                let name=restore::validate_single_file(path)?;
+                let full=Path::new(d).join(name);
+                if !full.starts_with(&s.cwd)||!crate::code::snapshot_path(&full){return Err(DENIED)}
+                Some(name)
             }
         }
     }else{None};

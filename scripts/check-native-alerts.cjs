@@ -15,7 +15,7 @@ async function run(){
     save('schedules',schedule);
   }
   add('1','failed');
-  let server=await start(dir,key);
+  let server=await start(dir,key,null,null,true);
   const list=async()=>(await (await server.api('overview')).json()).attention;
   const mark=ids=>server.api('attention/seen',{method:'POST',headers:{'x-token':key,
     'content-type':'application/json'},body:JSON.stringify({ids})});
@@ -33,7 +33,7 @@ async function run(){
     await server.stop(true);
     server=null;
     add('2','failed');
-    server=await start(dir,key);
+    server=await start(dir,key,null,null,true);
     assert.deepEqual(await list(),[]);
     add('3','succeeded');
     add('4','failed');

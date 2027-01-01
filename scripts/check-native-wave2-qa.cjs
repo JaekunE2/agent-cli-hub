@@ -144,7 +144,7 @@ async function main() {
     const page = await ctx.newPage();
     const consoleErrors = [];
     const pageErrors = [];
-    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(new URL(m.location().url || page.url()).pathname.split('/').slice(0,4).join('/') + ':' + m.location().lineNumber); });
     page.on('pageerror', (e) => pageErrors.push(String(e)));
 
     const base = `http://127.0.0.1:${server.port}`;
@@ -252,6 +252,7 @@ async function main() {
 
     assert.equal(pageErrors.length, 0, 'Page errors: ' + JSON.stringify(pageErrors));
     results.pageErrors = pageErrors.length;
+    assert.deepEqual(consoleErrors, [], 'Console errors: ' + JSON.stringify(consoleErrors));
     results.consoleErrors = consoleErrors;
     console.log('WAVE2_QA_OK', JSON.stringify(results));
   } finally {

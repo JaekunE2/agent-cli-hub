@@ -31,6 +31,12 @@ pub(in crate::projects::plan::collab) fn ask(c:&mut Room,b:&V)->Result<V>{
     if msg["purpose"]=="delegate"{
         let owner=&c.b["claims"][text(&msg["taskId"])];
         if owner["sessionId"]!=from["sessionId"]{return Err(forbidden())}
+        if rows(&c.b["claimHistory"]).iter().rev().find(|e|e["taskId"]==msg["taskId"])
+            .is_some_and(|e|e["action"]=="transfer"&&e["id"]==owner["id"]){
+            return Err(error(StatusCode::CONFLICT,"RECURSIVE_DELEGATION","인수한 작업은 다시 위임할 수 없습니다. 담당을 먼저 반납하세요."))
+        }
+        board::handoff(c.task(text(&msg["taskId"]))?,&msg)?;
+        msg["projectRevision"]=c.p["revision"].clone();
         msg["claimId"]=owner.get("id").unwrap_or(&owner["claimedAt"]).clone();
     }
     if msg["purpose"]=="review"{msg["revision"]=c.p["revision"].clone()}

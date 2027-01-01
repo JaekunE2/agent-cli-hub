@@ -17,7 +17,19 @@ try{
   check('old');
   assert.throws(()=>swap(dir,[changes[0],{...changes[1],old:'changed'}],()=>{}),/Concurrent/);
   check('old');
-  swap(dir,changes,()=>check('new'));
+  fs.mkdirSync(p.join(dir,'hub/public'),{recursive:true});
+  const name='hub/public/mini.js',dest=p.join(dir,name);
+  const added={...changes[0],name,old:null};
+  for(const file of ['wiki-blocks.css','wiki-events.js']){
+    const wiki={...added,name:'hub/public/'+file};
+    assert.throws(()=>swap(dir,[wiki],()=>{throw Error('rollback')}),/rollback/);
+    assert.equal(fs.existsSync(p.join(dir,wiki.name)),false);
+  }
+  assert.throws(()=>swap(dir,[added,...changes],()=>{throw Error('rollback')}),/rollback/);
+  assert.equal(fs.existsSync(dest),false);
+  swap(dir,[added,...changes],()=>check('new'));
+  assert.equal(fs.readFileSync(dest,'utf8'),'new');
+  assert.throws(()=>swap(dir,[added],()=>{}),/EEXIST/);
   check('new');
   console.log('Rollback, concurrent edit, path and apply checks passed');
 }finally{

@@ -15,6 +15,16 @@ module.exports=async function check(file,route,send,state){
   assert.equal(current().runs[1].reason,'PAUSED');
   assert.equal((await send('POST',route+'/pause',{revision:3})).status,200);
   assert.equal(current().seq,3);
+  // Native delivery can become uncertain after a restart. Keep its confirmation reachable.
+  const legacy=fs.readFileSync(file);
+  const native=JSON.parse(legacy);
+  native.runs[0].nativeDelivery=true;
+  fs.writeFileSync(file,JSON.stringify(native));
+  const pending=await send('DELETE',route,{revision:3});
+  assert.equal(pending.status,409);
+  assert.equal((await pending.json()).code,'SCHEDULE_IN_FLIGHT');
+  assert.deepEqual(current(),native);
+  fs.writeFileSync(file,legacy);
   assert.equal((await send('DELETE',route,{revision:3})).status,200);
   assert.equal(current().schedules[0].state,'archived');
   assert.equal(current().runs[0].status,'running');

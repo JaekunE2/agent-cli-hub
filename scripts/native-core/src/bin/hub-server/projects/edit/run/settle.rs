@@ -28,6 +28,7 @@ pub(super) fn apply(h:&Hub,id:&str,restarted:bool)->Result<()>{
     t["lastRun"]["apiState"]=json!(if waiting{"waiting"}else if success{"done"}
         else if matches!(state,"failed"|"cancelled"|"stopped"){"failed"}else{"uncertain"});
     if !waiting{
+        t["lastRun"]["cancelled"]=json!(matches!(state,"cancelled"|"stopped"));
         t["lastRun"]["endedAt"]=json!(now());
         if text(&t["lastRun"]["pendingDelivery"]).starts_with("live-"){
             t["lastRun"]["pendingDelivery"]=V::Null;
@@ -38,9 +39,10 @@ pub(super) fn apply(h:&Hub,id:&str,restarted:bool)->Result<()>{
         t["stage"]=json!("review");
         t["lastOutput"]=json!(reply);
     }
-    if !reply.is_empty(){append(t,"received",false)}
+    if !reply.is_empty(){handoff::received(t);append(t,"received",false)}
     append(t,if waiting{"awaiting-input"}else if success{"review-queued"}else{"paused"},false);
     let p=data["projects"][i].clone();
+    record::api_attempt(&mut data,i,j)?;
     record::save(h,f,data,i)?;
     if !restarted&&(success||waiting){auto::trigger(h.clone(),&p)}
     Ok(())

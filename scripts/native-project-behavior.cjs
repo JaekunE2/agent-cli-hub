@@ -41,5 +41,6 @@ module.exports=async({h,get,cwd,key,relay})=>{
   fs.writeFileSync(file,"require('node:test').skip('skipped',()=>{})");
   a.equal((await run(input)).run.status,'unknown');
   await require('./native-behavior-scope.cjs')({h,cwd,key,root,input,relay});
+  await require('./native-project-dirty-evidence.cjs')({root,post,get});
   console.log('PASS opt-in test, trust, traversal, attempt, evidence, repeat, changed file, failure and skip');
 };

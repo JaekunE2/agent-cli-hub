@@ -112,6 +112,7 @@ test('Markdown links open read-only content and session snapshots open the origi
       HUB_CODE: { activeWorkspaceCwd: () => 'D:\\project' },
     },
     state: { sel: { kind: 'recent', id: 's1' } }, viewGen: 1, AbortSignal,
+    recentSession: id => id === 's1' && { cwd: 'D:\\project' },
     URLSearchParams, hubAuthUrl: url => url,
     $: (selector) => controls[selector],
     md: content => '<p>' + content + '</p>',
@@ -121,7 +122,10 @@ test('Markdown links open read-only content and session snapshots open the origi
       const [endpoint, search] = url.split('?');
       const params = new URLSearchParams(search);
       calls.push(endpoint);
-      if (endpoint === '/api/code/file' && params.get('path') === inside) return { content: 'Workspace note' };
+      if (endpoint === '/api/code/file' && params.get('path') === inside) {
+        assert.equal(params.get('cwd'), 'D:\\project');
+        return { content: 'Workspace note' };
+      }
       if (endpoint === '/api/code/file') throw new Error('Workspace access required');
       if (endpoint === '/api/artifacts') return { items: [{ path: outside, size: 100 }] };
       if (endpoint === '/api/session/reference' && params.get('name') === ref) {
@@ -129,7 +133,12 @@ test('Markdown links open read-only content and session snapshots open the origi
       }
       throw new Error('Unexpected request');
     },
-    actionFetch: async () => ({ ok: true, text: async () => 'External note' }),
+    actionFetch: async url => {
+      const [endpoint, search] = url.split('?');
+      const params = new URLSearchParams(search);
+      calls.push([endpoint, params.get('session'), params.get('path')]);
+      return { ok: true, text: async () => 'External note' };
+    },
   });
   vm.runInContext(source, ctx);
   ctx.attachFileInput = () => {};
@@ -147,5 +156,7 @@ test('Markdown links open read-only content and session snapshots open the origi
   assert.equal(controls['.drw-head h2'].textContent, 'Source title');
   assert.equal(controls['[data-markdown-body]'].innerHTML, '<p>Saved messages</p>');
   controls['[data-open-source]'].onclick();
-  assert.deepEqual(calls, ['/api/code/file', '/api/code/file', '/api/artifacts', '/api/session/reference', ['open', 'source-session', 'chat']]);
+  await follow('D:\\shared\\unlisted.md');
+  assert.deepEqual(calls, ['/api/code/file', '/api/artifacts', ['/api/artifact-file', 's1', outside],
+    '/api/session/reference', ['open', 'source-session', 'chat'], '/api/artifacts']);
 });

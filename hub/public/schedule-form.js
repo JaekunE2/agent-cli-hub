@@ -1,10 +1,28 @@
-function openScheduleForm({ item, projects, capabilities, defaults, apps = [], schedules, activateOnSave = false, onSaved = () => {}, onClose }) {
+function scheduleReviewFields(item) {
+  if (!item?.settingsReviewRequired) return '';
+  const options = [
+    {queue:'동시 실행 · 한 건 대기',replace:'동시 실행 · 기존 실행 교체'}[item.overlap],
+    item.target?.fallbackAccountId && '대체 계정 · '+item.target.fallbackAccountId,
+    item.verification && '자동 검증 · '+item.verification.path+' · '+item.verification.behavior,
+    item.trigger?.event==='error' && '발생 조건 · Hub 서버 오류',
+  ].filter(Boolean);
+  return `<fieldset class="sch-review" data-sch-review><legend>이전 설정 확인</legend>
+    <p>이 허브에서 지원하지 않는 설정입니다. 저장 전까지 원래 값이 유지됩니다.</p>
+    <ul>${options.map(v=>`<li>${esc(v)}</li>`).join('')}</ul>
+    <label><input type="checkbox" name="replaceUnsupported" required>
+      위 설정을 제거하고 선택한 옵션으로 저장합니다.</label>
+  </fieldset>`;
+}
+
+function openScheduleForm({ item, projects, capabilities, support = {}, defaults, apps = [], schedules, activateOnSave = false, onSaved = () => {}, onClose }) {
+  const canVerify = support.automaticVerification !== false;
+  const liveOnly = support.sessionTargets === 'live';
   const linked = !item && ['succeeded','failed'].includes(defaults?.trigger?.event);
   const scheduleFormId='schedule-'+Date.now();
   const blueprints = !item && !linked && Array.isArray(SCHEDULE_BLUEPRINTS) ? SCHEDULE_BLUEPRINTS : [];
   const activeEditHint = item && item.state === 'active'
     ? `<div class="schedule-notice sch-edit-active-hint" role="note" data-sch-active-hint>
-        <span>⚠ 활성 스케줄을 편집 중입니다. 변경 중 자동 실행을 막으려면 먼저 일시정지하세요.</span>
+        <span>${item.activationRequired ? '이전 예약입니다. 일시정지하고 설정을 저장한 뒤 재개하면 자동 실행됩니다.' : '편집한 내용을 저장하려면 먼저 일시정지하세요.'}</span>
         <button type="button" class="btn-sm" data-sch-pause-now>지금 일시정지</button>
       </div>` : '';
   const blueprintStrip = blueprints.length
@@ -19,18 +37,19 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
     onClose,
     bodyHTML: `<form class="schedule-form" id="${scheduleFormId}" novalidate>
       ${activeEditHint}
+      ${scheduleReviewFields(item)}
       ${linked ? '<strong data-sch-follow></strong>' : ''}
       ${blueprintStrip}
       <label>이름 <input name="name" required maxlength="120" placeholder="예: 일일 서버 점검" value="${esc(item?.name || defaults?.name || '')}"></label>
       ${scheduleTargetFields()}
       <label>작업 지시 <textarea name="prompt" required maxlength="16000" rows="3" placeholder="주기적으로 실행할 작업 지시를 입력하세요">${esc(item?.prompt ?? defaults?.prompt ?? '')}</textarea></label>
       ${linked ? `<details data-sch-link><summary>선행 조건 변경</summary>${scheduleTriggerFields()}</details>` : scheduleTriggerFields()}
-      <details class="sch-advanced">
+      <details class="sch-advanced" ${item?.settingsReviewRequired ? 'open' : ''}>
         <summary>고급 옵션</summary>
         <div class="sch-adv-body">
           <label>참조 폴더 (한 줄에 하나) <textarea name="referenceDirs" rows="2"></textarea></label>
           <div class="sch-grid-3">
-            <label>동시 실행 <select name="overlap">
+            <label>동시 실행 <select name="overlap" aria-describedby="${scheduleFormId}-policy">
               <option value="skip">겹친 실행 건너뛰기</option><option value="queue">한 건 대기</option><option value="replace">기존 실행 교체</option>
             </select></label>
             <label>놓친 실행 <select name="misfire">
@@ -38,12 +57,13 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
             </select></label>
             <label>제한 시간 (초) <input name="timeoutSec" type="number" required min="30" max="3600" value="${item?.timeoutSec ?? 900}"></label>
           </div>
-          <p class="sch-help" data-sch-policy></p>
-          <fieldset>
-            <legend>실행 후 자동 검증 (선택)</legend>
-            <p class="sch-help">실행이 성공하면 선택한 세션이나 앱의 작업 폴더에서 테스트를 실행합니다.</p>
+          <p class="sch-help" data-sch-policy id="${scheduleFormId}-policy"></p>
+          <fieldset ${canVerify ? '' : 'disabled'}>
+            <legend>실행 후 자동 검증 ${canVerify ? '(선택)' : '· 지원 안 함'}</legend>
+            <p class="sch-help">${canVerify ? '실행이 성공하면 선택한 세션이나 앱의 작업 폴더에서 테스트를 실행합니다.' : '이 허브에서는 예약 실행 후 테스트를 자동으로 시작할 수 없습니다.'}</p>
+            <div ${canVerify || item?.verification ? '' : 'hidden'}>
             <label>테스트 파일 <input name="verifyPath" maxlength="260" placeholder="tests/save.test.js" value="${esc(item?.verification?.path || '')}"></label>
-            <label>기대 동작 <input name="verifyBehavior" maxlength="500" value="${esc(item?.verification?.behavior || '')}"></label>
+            <label>기대 동작 <input name="verifyBehavior" maxlength="500" value="${esc(item?.verification?.behavior || '')}"></label></div>
           </fieldset>
         </div>
       </details>
@@ -55,15 +75,25 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
   drawer.classList.add('sch-editor');
   const form = $('form', drawer);
   const fields = form.elements;
+  for (const option of fields.overlap.options) {
+    if (Array.isArray(support.overlapModes) && !support.overlapModes.includes(option.value)) {
+      option.disabled = true;
+      option.text += ' (지원 안 함)';
+    }
+  }
   fields.overlap.value = item?.overlap || 'skip';
   fields.misfire.value = item?.misfire || 'skip';
-  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger, schedules, item?.id);
-  const target = bindScheduleTarget(fields, projects, capabilities, item?.target ?? defaults?.target, apps);
+  const trigger = bindScheduleTrigger(form, item?.trigger ?? defaults?.trigger, schedules, item?.id, liveOnly);
+  const target = bindScheduleTarget(fields, projects, capabilities, item?.target ?? defaults?.target, apps, liveOnly);
   const save = $('[data-schedule-save]', drawer);
   const error = $('[data-form-error]', drawer);
   save.onclick = () => form.requestSubmit();
-  let lastBlueprintName = '', lastBlueprintPrompt = '';
+  const initial = blueprints.find(bp => bp.name === defaults?.name && bp.expression === defaults.trigger?.expression);
+  let lastBlueprintName = initial?.name, lastBlueprintPrompt = initial?.prompt;
   form.querySelectorAll('[data-sch-blueprint]').forEach(btn => {
+    const selected = initial?.id === btn.dataset.schBlueprint;
+    btn.setAttribute('aria-pressed', String(selected));
+    btn.classList.toggle('on', selected);
     btn.onclick = () => {
       const bp = blueprints.find(x => x.id === btn.dataset.schBlueprint);
       if (!bp) return;
@@ -87,6 +117,7 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
   });
   const pauseNowBtn = $('[data-sch-pause-now]', form);
   if (pauseNowBtn && item) {
+    save.disabled = true;
     pauseNowBtn.onclick = async () => {
       if (pauseNowBtn.disabled) return;
       pauseNowBtn.disabled = true;
@@ -101,6 +132,7 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
           const fresh = refreshed?.items?.find(x => x.id === item.id);
           if (fresh) item.revision = fresh.revision;
         }
+        save.disabled = false;
         const hint = $('[data-sch-active-hint]', form);
         if (hint) {
           hint.classList.add('is-paused');
@@ -121,15 +153,23 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
   bindScheduleSummary(form,trigger,target,item);
   function report(field,message) {
     error.textContent=message;
+    field?.setAttribute('aria-invalid','true');
     for (let p=field?.parentElement;p && p!==form;p=p.parentElement) if(p.tagName==='DETAILS') p.open=true;
     field?.focus({preventScroll:true});
     field?.scrollIntoView({block:'center'});
   }
-  form.oninput=()=>{error.textContent='';};
+  form.oninput=event=>{
+    error.textContent='';
+    event.target.removeAttribute('aria-invalid');
+  };
   form.onsubmit = async event => {
     event.preventDefault();
     if (save.disabled) return;
+    if (fields.replaceUnsupported && !fields.replaceUnsupported.checked)
+      return report(fields.replaceUnsupported,'변경할 이전 설정을 확인하세요.');
     for (const el of form.elements) {
+      if (!el.disabled && el.selectedOptions?.[0]?.disabled)
+        return report(el,'현재 사용할 수 없는 항목입니다. 다른 옵션을 선택하세요.');
       if (!el.willValidate) continue;
       const blank = el.required && !el.value.trim();
       if (blank || !el.validity.valid) return report(el,blank ? '필수 항목을 입력하거나 선택하세요.' : el.validationMessage);
@@ -140,11 +180,17 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
       misfire: fields.misfire.value, timeoutSec: fields.timeoutSec.valueAsNumber,
     };
     if (body.target.appId) delete body.prompt;
+    if (body.trigger.event==='agent' && body.trigger.target===body.target.sessionId)
+      return report(fields.eventSource,'실행 대상과 다른 세션을 선택하세요.');
     const path = fields.verifyPath.value.trim(), behavior = fields.verifyBehavior.value.trim();
-    if (path || behavior) {
+    if (fields.replaceUnsupported?.checked) {
+      body.replaceUnsupported = true;
+      body.verification = null;
+      delete body.target.fallbackAccountId;
+    } else if (canVerify && (path || behavior)) {
       if (!path || !behavior) return report(path ? fields.verifyBehavior : fields.verifyPath,'자동 검증에는 테스트 파일과 기대 동작을 모두 입력하세요.');
       body.verification = { path, behavior };
-    } else if (item?.verification) body.verification = null;
+    } else if (canVerify && item?.verification) body.verification = null;
     if (fields.activate?.checked) body.activate = true;
     if (item) {
       body.revision = item.revision;
@@ -155,7 +201,8 @@ function openScheduleForm({ item, projects, capabilities, defaults, apps = [], s
     try {
       await scheduleRequest(item ? schedulePath(item.id) : '', { method: item ? 'PATCH' : 'POST', body });
       drawer.close();
-      if (!item) toast(body.activate ? '활성 스케줄을 저장했습니다.' : '스케줄을 일시정지 상태로 저장했습니다.');
+      if (item) toast('설정을 저장했습니다. 자동 실행하려면 예약을 재개하세요.');
+      else toast(body.activate ? '활성 스케줄을 저장했습니다.' : '스케줄을 일시정지 상태로 저장했습니다.');
       onSaved();
     } catch (cause) {
       if(cause.folder) {
@@ -198,13 +245,15 @@ function bindScheduleSummary(form, trigger, target, item) {
     if(follows) follows.textContent=t.kind==='event'?`${when} → ${what}`:what;
     const missing=!f.name.value.trim() ? '이름 입력' : !app && !f.prompt.value.trim() ? '작업 지시 입력'
       : [...form.elements].some(el=>el.willValidate && !el.validity.valid) ? '입력 항목 확인' : '';
-    const active=item ? item.state==='active' : f.activate?.checked;
+    const active=item ? scheduleIsActive(item) : f.activate?.checked;
     commit.textContent=item ? '변경 저장' : active ? '저장하고 켜기' : '정지 상태로 저장';
     const first=f.preview.dataset.first;
     info.textContent=[missing,`${when} → ${what}`,t.kind==='event' ? '' : `${active?'다음 실행 예상':'재개 시 예상'} · ${first}`].filter(Boolean).join('\n');
     info.title=info.textContent;
     $('[data-sch-policy]',form).textContent=[
-      {skip:'실행 중이면 새 요청을 건너뜁니다.',queue:'실행 중이면 한 건만 대기합니다.',replace:'진행 중인 작업을 중단 요청하고 종료 확인 후 교체합니다.'}[f.overlap.value],
+      f.overlap.selectedOptions[0]?.disabled ? '이전 동시 실행 방식은 지원되지 않습니다. 겹친 실행 건너뛰기를 선택하세요.'
+      : f.overlap.querySelector('option:disabled') ? '이 허브에서는 실행이 겹치면 새 요청을 건너뜁니다.'
+      : {skip:'실행 중이면 새 요청을 건너뜁니다.',queue:'실행 중이면 한 건만 대기합니다.',replace:'진행 중인 작업을 중단 요청하고 종료 확인 후 교체합니다.'}[f.overlap.value],
       f.misfire.value==='skip'?'놓친 실행은 건너뜁니다.':'최근 놓친 실행을 한 번 처리합니다.',
     ].join(' ');
   }

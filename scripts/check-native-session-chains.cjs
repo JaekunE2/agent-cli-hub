@@ -19,7 +19,7 @@ async function run({dir,work,sub,post,h,key}){
   const records=async()=> (await request()).chains;
   const current=async()=> (await records()).find(row=>row.id===chain.id);
   a.equal((await current()).state,'waiting');
-  await require('./native-session-chain-answer.cjs')({s,t,dir,work,sub,current,request,key,base});
+  await require('./native-session-chain-answer.cjs')({s,t,h,dir,work,sub,current,request,key,base});
   const rows=await records();
   a.equal(rows.find(v=>v.id===old.id).state,'waiting');
   a.equal(rows.find(v=>v.id===c.id).state,'cancelled');

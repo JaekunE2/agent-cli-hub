@@ -3,6 +3,7 @@ node.exe
 hub/node_modules/
 /hub/vendor/
 hub/.token
+hub/.import-lock
 hub/url.txt
 hub/config.json
 hub/data/

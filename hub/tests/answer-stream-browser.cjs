@@ -1,51 +1,50 @@
 'use strict';
-const assert=require('node:assert/strict');
-const {chromium}=require('playwright');
-const {Terminal}=require('@xterm/headless');
-const {subscribe}=require('../terminal-answer');
-(async()=>{
-  const term={id:'2',agent:'codex',exited:null,startedAt:1,sessionId:'aaaaaaaa-bbbb-cccc-dddd-000000000002'};
-  let messages,busy,vt,opens=0,closes=0;
-  const app=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},(u,req,res)=>{
-    const json=v=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(v));return true};
-    if(u.pathname==='/api/overview')return json({terms:[term],consoles:[],live:[]});
-    if(u.pathname==='/api/transcript')return json({messages,total:messages.length,rev:messages.length});
-    if(u.pathname==='/api/term/read')return json({ok:true,startedAt:1,answerStream:true,turnActive:busy,status:busy?'busy':'idle',lines:['Working']});
-  });
-  app.ws.on('connection',(ws,req)=>{
-    const u=new URL(req.url,app.url);
-    if(!u.searchParams.has('answer'))return;
-    opens++;
-    ws.once('close',()=>closes++);
-    const t={...term,vt};subscribe({agentOf:()=>term.agent,terms:new Map([['2',t]]),readTerm:()=>{
-      const b=vt.buffer.active;
-      return Array.from({length:b.length},(_,i)=>b.getLine(i).translateToString(true));
-    }},t,ws,u);
-  });
-  const browser=await chromium.launch({args:['--disable-gpu']});
-  try{
-    for(const width of [390,1200]){
-      const page=await browser.newPage({viewport:{width,height:720}});
-      page.setDefaultTimeout(6000);
-      vt=new Terminal({allowProposedApi:true});busy=true;
-      messages=[{role:'user',text:'질문'}];
-      await page.goto(app.url+'/?t=fixture&open=t:2&tab=chat');
-      await page.locator('.chat-live-pre').waitFor();
-      vt.write('› 질문\r\n• 첫 문장');
-      const answer=page.locator('[data-answer-stream]');
-      await answer.waitFor();
-      assert.equal(await answer.innerText(),'첫 문장');
-      await answer.evaluate(e=>e.dataset.check='stable');
-      vt.write(' 다음 문장');
-      await answer.filter({hasText:'다음 문장'}).waitFor();
-      assert.equal(await answer.getAttribute('data-check'),'stable');
-      busy=false;messages.push({role:'assistant',text:'첫 문장 다음 문장',ts:new Date().toISOString(),codexTurnId:'end'});
-      await page.locator('.chat-scroll').evaluate(el=>el._triggerPoll());
-      await answer.waitFor({state:'detached'});
-      assert.equal(await page.getByText('첫 문장 다음 문장',{exact:true}).count(),1);
-      await page.close();vt.dispose();
-    }
-    assert.equal(opens,2);assert.equal(closes,opens);
-    console.log('PASS streamed answer before completion, stable node, no duplicate, disconnected');
-  }finally{await browser.close();await app.close()}
-})().catch(e=>{console.error(e);process.exitCode=1});
+const assert=require('node:assert/strict'),fs=require('node:fs');
+require('./terminal-phase-fixture.cjs')('codex',async({open,show,write,cli,overview,until,read})=>{
+  const widths=[390,1200,1280],pages=[];
+  let opens=0,closes=0;
+  write('› 작업 요청\r\n◦ Working (1s • esc to interrupt)\r\n');
+  await until(async()=>(await overview()).status==='busy');
+  for(const width of widths){
+    const p=await open(width,page=>page.on('websocket',ws=>{
+      const url=new URL(ws.url());
+      if(url.pathname!=='/ws/term'||!url.searchParams.has('answer'))return;
+      opens++;
+      ws.on('close',()=>closes++);
+    }));
+    await show(p,'chat');
+    await p.locator('.chat-live-pre').waitFor();
+    pages.push(p);
+  }
+  await until(()=>opens===widths.length);
+  const answers=pages.map(p=>p.locator('[data-answer-stream]'));
+  write('• 첫 문장');
+  for(const answer of answers){
+    await answer.waitFor();
+    assert.equal(await answer.innerText(),'첫 문장');
+    await answer.evaluate(e=>{e.dataset.check='stable';window.originalAnswer=e});
+  }
+  write(' 다음 문장');
+  for(const answer of answers){
+    await answer.filter({hasText:'다음 문장'}).waitFor();
+    assert.equal(await answer.getAttribute('data-check'),'stable');
+    assert.ok(await answer.evaluate(e=>e===window.originalAnswer));
+  }
+  const text='첫 문장 다음 문장';
+  write('\x1b[2J\x1b[H─ Worked for 2s ─\r\n• '+text+'\r\n›\r\n? for shortcuts');
+  fs.appendFileSync(cli,JSON.stringify({type:'response_item',timestamp:new Date().toISOString(),
+    payload:{type:'message',role:'assistant',phase:'final_answer',content:[{type:'output_text',text}]}})+'\n');
+  await until(async()=>(await overview()).status==='idle');
+  for(const p of pages){
+    await p.locator('.chat-scroll').evaluate(el=>el._triggerPoll());
+    await p.locator('[data-answer-stream]').waitFor({state:'detached'});
+    await p.getByText(text,{exact:true}).waitFor();
+    assert.equal(await p.getByText(text,{exact:true}).count(),1);
+    await p.close();
+  }
+  await until(()=>closes===opens);
+  assert.equal(opens,widths.length);
+  assert.equal(closes,opens);
+  assert.equal(read('keys'),'');
+  console.log('PASS Rust answer stream, stable node, one final answer, no open sockets',widths);
+}).catch(e=>{console.error(e);process.exitCode=1});

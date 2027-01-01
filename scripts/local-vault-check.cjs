@@ -61,9 +61,9 @@ module.exports=async page=>{
     await page.evaluate(()=>select({kind:'vault',tab:'skills'}));
     await page.locator('[data-v-skill]').first().waitFor({state:'attached'});
     const runner=page.locator('#vCheckRunner');
-    await page.waitForFunction(()=>document.querySelector('#vCheckRunner')?.value==='local');
-    assert.deepEqual(await runner.locator('option').evaluateAll(o=>o.map(i=>i.value)),['auto','local','creator','skillevaluator']);
-    assert.equal(await runner.locator('[value=creator]').isDisabled(),false);
+    await page.waitForFunction(()=>document.querySelector('#vCheckEnvBar .badge')?.textContent.includes('환경 확인 중')===false);
+    assert.deepEqual(await runner.locator('option').evaluateAll(o=>o.map(i=>i.value)),['merged','auto','local','cli','api','creator','skillevaluator']);
+    assert.equal(await runner.locator('[value=creator]').isDisabled(),await page.locator('#vCheckEnvBar').getByText(/Claude · 공식/).isVisible());
     console.log('NVIDIA ready',await runner.locator('[value=skillevaluator]').isEnabled());
     const cards=page.locator('.v-cli-mini-cnt');
     assert.equal(await cards.count(),3);

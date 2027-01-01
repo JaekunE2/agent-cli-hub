@@ -5,6 +5,19 @@ module.exports=async({h,cwd,key})=>{
   const headers={'x-token':key,'content-type':'application/json'};
   const list=(folder,extra={})=>h.api('fs/dirs?path='+encodeURIComponent(folder),{headers:{...headers,...extra}});
   const create=(name,parent=root,extra={})=>h.api('fs/mkdir',{method:'POST',headers:{...headers,...extra},body:JSON.stringify({parent,name})});
+  if(process.argv.includes('--folders-only')){
+    const base=path.dirname(cwd),internal=path.join(base,'projects');
+    const preview=await list(path.join(internal,'첫 프로젝트'));
+    assert.equal(preview.status,200);
+    const {current,targetInfo}=await preview.json();
+    assert.equal(current,base);
+    assert.equal(targetInfo.exists,false);
+    assert.equal(targetInfo.isInternal,true);
+    assert.equal(fs.existsSync(internal),false);
+    for(const dir of [path.join(base,'other'),path.join(internal,'nested')]){
+      assert.equal((await list(path.join(dir,'missing'))).status,400);
+    }
+  }
   const folder=path.join(root,'한글');
   assert.equal((await create('한글')).status,200);
   assert(fs.statSync(folder).isDirectory());

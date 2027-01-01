@@ -1,5 +1,6 @@
 'use strict';
 function openMemoryWiki(request,attach,shared){
+  loadWikiStyle();
   const d=openDrawer({title:shared?'공용 LLM 위키':'LLM 위키 · 프로젝트 기억',width:980,focus:true,bodyHTML:`
     <div class="mw-grid">
       <nav class="mw-tabs" aria-label="공용 위키" hidden>
@@ -34,7 +35,7 @@ function openMemoryWiki(request,attach,shared){
     const key=JSON.stringify([word,filter.value,scope]);
     if(previousPages===pages&&previousKey===key){
       activeButton?.setAttribute('aria-current','false');
-      activeButton=Array.from(results.children).find(b=>b.title===current?.id);
+      activeButton=Array.from(results.children).find(b=>b.value===current?.id);
       activeButton?.setAttribute('aria-current','page');
       return;
     }
@@ -45,14 +46,15 @@ function openMemoryWiki(request,attach,shared){
       if(filter.value&&!hit(p,filter.value))continue;
       if(scope&&!p.id.startsWith(scope+'/'))continue;
       if(word){
-        if(!searchText.has(p))searchText.set(p,[p.title,p.id,p.text,...p.meta?.tags||[],...p.meta?.aliases||[],...p.meta?.confidence||[]]
+        if(!searchText.has(p))searchText.set(p,[p.title,p.id,p.text,...p.meta?.tags||[],...p.meta?.aliases||[],...p.meta?.confidence||[],
+          ...p.meta?.source||[],...p.meta?.sources||[]]
           .join('\n').normalize('NFC').toLowerCase());
         if(!searchText.get(p).includes(word))continue;
       }
       const b=button(fragment,p.title,()=>show(p));
-      if(p===current)activeButton=b;
-      b.title=p.id;
-      b.setAttribute('aria-current',p===current?'page':'false');
+      if(p.id===current?.id)activeButton=b;
+      b.value=b.title=p.id;
+      b.setAttribute('aria-current',b===activeButton?'page':'false');
       const sub=document.createElement('small');
       sub.textContent=p.id;b.append(sub);
     }
@@ -62,10 +64,20 @@ function openMemoryWiki(request,attach,shared){
   function show(p){
     const jump=document.activeElement?.closest('[data-results], [data-doc]');
     current=p;doc.replaceChildren();list();
-    if(!p)return;
     const put=(tag,text)=>{
       const el=document.createElement(tag);el.textContent=text;doc.append(el);return el;
     };
+    if(!p){
+      if(!pages.length)return;
+      put('p','검색 조건에 맞는 문서가 없습니다.');
+      button(doc,'검색 초기화',()=>{
+        search.value=filter.value=scopeFilter.value='';
+        search.focus();
+        applyFilters();
+      });
+      doc.scrollTop=0;
+      return;
+    }
     const heading=put('h2',p.title);
     heading.tabIndex=-1;
     const subParts=[p.id];
@@ -87,10 +99,16 @@ function openMemoryWiki(request,attach,shared){
     }
     if(p.changedSources)addPill('원문 변경 · 자동 참조 제외','warn');
     if(p.needsLearning)addPill('재학습 필요','warn');
-    const issues=Object.keys(checks).filter(k=>hit(p,k));
+    const issues=Object.keys(checks).filter(k=>hit(p,k)&&k!=='changedSources'&&k!=='needsLearning');
     for(const k of issues)addPill(checks[k]+(Array.isArray(p[k])?' ('+p[k].length+')':''),'warn');
     if(pills.childElementCount)doc.append(pills);
-    if(typeof sharedReader==='function')sharedReader(doc,p,byId,show);
+    if(typeof sharedReader==='function')sharedReader(doc,p,byId,show,
+      shared&&!shared.external&&p.revision&&!p.id.startsWith('raw/')?async text=>{
+        if(current!==p)return false;
+        const result=await shared.call('save',{id:p.id,title:p.id.slice(0,-3),category:p.id.split('/')[0],revision:p.revision,text});
+        if(result.warning)toast(result.warning);
+        if(current===p)await load();
+      }:null,()=>d.close());
     else put('pre',p.text);
     if(!shared){
       const use=button(doc,'근거 추가 · 전달 전 검토',async()=>{
@@ -102,7 +120,7 @@ function openMemoryWiki(request,attach,shared){
       use.className='primary';
     }
     const neighborIds=[...new Set([...p.out,...p.back])];
-    if(neighborIds.length||issues.length||p.changedSources){
+    if(neighborIds.length||issues.length||p.changedSources||p.needsLearning){
       const navBox=document.createElement('details');
       const navSummary=document.createElement('summary');
       navSummary.textContent='연결 문서 · 점검 정보'+(neighborIds.length?' ('+neighborIds.length+')':'');
@@ -180,17 +198,19 @@ function openMemoryWiki(request,attach,shared){
     if(returning&&((!shared.watch&&returning!=='jobs')||refresh.disabled||
       Array.from(document.querySelectorAll('.drw-backdrop')).pop()!==d||
       [...doc.querySelectorAll('input:not([type=checkbox]),textarea')].some(el=>el.value)))return;
-    const previous=shared?.binding;
+    const previous=shared?.binding,filters=previousKey;
     refresh.disabled=true;
     if(!returning)info.textContent='문서를 확인하고 있습니다…';
     try{
       const data=await request('wiki');
+      if(!d.isConnected)return;
       if(returning===true&&(!data.version||data.unchanged)&&previous===data.binding&&data.available&&pages.length===data.pages.length&&
           data.pages.every(p=>byId.get(p.id)?.mtime===p.mtime&&byId.get(p.id)?.text===p.text))return;
-      const keep=returning&&previous===data.binding;
+      const keep=previous===data.binding&&(returning||(!selected&&filters!==previousKey));
       const reading=!selected&&previous===data.binding&&current?.id;
       const readingTop=doc.scrollTop;
       const check=filter.value,category=scopeFilter.value;
+      previousPages=null;
       pages=data.pages.sort((a,b)=>b.mtime-a.mtime);
       notice=(data.skipped?(data.limits?' · 일부 제외됨 (최대 2,000개, 파일당 64KiB, 합계 16MiB)':' · 일부 제외됨 (최대 500개, 파일당 64KB, 합계 4MB)'):'')+(data.indexed||!pages.length?'':' · 색인 비교 불가')+
         (data.indexMissing?' · 색인에만 있는 문서 '+data.indexMissing+'개':'');
@@ -206,7 +226,7 @@ function openMemoryWiki(request,attach,shared){
       const scope=scopeFilter;
       scope.hidden=!data.external;
       scope.replaceChildren(new Option('전체 분류',''));
-      search.placeholder=data.external?'제목 · 태그 · 신뢰도 · 본문':'제목 · 경로 · 본문 검색';
+      search.placeholder=data.external?'제목 · 태그 · 신뢰도 · 출처 · 본문':'제목 · 경로 · 본문 검색';
       if(data.external){
         for(const [dir,title] of Object.entries({concepts:'주제',entities:'인물 · 도구',comparisons:'비교',queries:'질문 · 답변'})){
           scope.add(new Option(title+' · '+pages.filter(p=>p.id.startsWith(dir+'/')).length,dir));
@@ -229,15 +249,17 @@ function openMemoryWiki(request,attach,shared){
           search.hidden=filter.hidden=shared.settings||!pages.length;
           scope.hidden=search.hidden||!data.external;
           doc.hidden=shared.settings||!pages.length;
-          results.hidden=shared.settings;
+          results.hidden=info.hidden=shared.settings;
           pane.scrollTop=scrollPositions[Number(shared.settings)];
         };
         reader.onclick=()=>configure(false);
         switcher.onclick=()=>configure(true);
         configure(shared.settings||(!returning&&data.custom&&data.available===false));
         sharedSettings(tools,data,shared,load);
-        if(pages.length&&typeof wikiMap==='function')
-          button(tools,'전체 연결 지도',()=>wikiMap(pages,show));
+        if(pages.length&&typeof wikiMap==='function'){
+          const map=button(tools,'연결 지도',()=>wikiMap(pages,show));
+          map.setAttribute('aria-label',map.title='전체 연결 지도');
+        }
         if(data.missing?.length){
           const missing=document.createElement('details');
           const title=document.createElement('summary');
@@ -249,18 +271,24 @@ function openMemoryWiki(request,attach,shared){
           tools.append(missing);
         }
       }
-      show(byId.get(selected)||byId.get(current?.id)||pages[0]);
+      if(keep)applyFilters(true);
+      else show(byId.get(selected)||byId.get(current?.id)||pages[0]);
       if(reading&&current?.id===reading)doc.scrollTop=readingTop;
       if(shared&&selected&&current&&shared.settings)q('[data-wiki-pages]').click();
-    }catch(e){info.textContent=e.message}
+    }catch(e){info.hidden=false;info.textContent=e.message}
     finally{q('[data-refresh]').disabled=false}
   }
-  scopeFilter.onchange=search.oninput=filter.onchange=()=>{list();results.firstChild?.click();if(!results.firstChild)doc.replaceChildren()};
+  function applyFilters(restore=false){
+    list();
+    const selected=restore&&activeButton||results.firstChild;
+    show(byId?.get(selected?.value));
+  }
+  scopeFilter.onchange=search.oninput=filter.onchange=()=>applyFilters();
   q('[data-refresh]').onclick=()=>load();
   if(shared){
     const onReturn=()=>load(undefined,true);
     window.addEventListener('focus',onReturn);
     d.addEventListener('close',()=>window.removeEventListener('focus',onReturn),{once:true});
   }
-  load();
+  load(shared?.selected);
 }

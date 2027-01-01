@@ -1,0 +1,62 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({actor,monitor:p,verify,state,mobile,id,followup})=>{
+  const use=el=>mobile?el.tap():el.press('Enter');
+  const run=async retry=>{
+    const btn=actor.locator('[data-task=hold] [data-start-task]');
+    const pending=actor.waitForResponse(r=>new URL(r.url()).pathname==='/api/projects/start');
+    await use(btn);
+    const r=await pending;
+    a.equal(r.status(),200);
+    a.equal(!!r.request().postDataJSON().retry,retry);
+    const chat=(await r.json()).apiChatId;
+    a.match(chat,/^chat-/);
+    await actor.locator('[data-structured-stop]').waitFor();
+    await verify('started',chat);
+    await card.locator('[data-pj-api-state="'+chat+'"]').filter({hasText:'API 작업 중'}).waitFor();
+    await p.locator('[data-pj-running]').filter({hasText:'실행 중 1개'}).waitFor();
+    return chat;
+  };
+  const card=p.locator('[data-task=hold]'),drawer=p.locator('.drw-backdrop');
+  const old=await run(false);
+  await actor.getByText('처음🚀',{exact:false}).first().waitFor();
+  const exposed=[];
+  for(const header of ['x-hub-relay-role','cf-connecting-ip','x-real-ip']){
+    const remote=await p.evaluate(async name=>{
+      const headers={[name]:name==='x-hub-relay-role'?'full':'192.0.2.1'};
+      const v=await api('/api/overview',{headers});
+      return Array.isArray(v.terms)&&!('projectRevisions' in v)&&!('structuredStates' in v)&&!v.services?.hub?.pid;
+    },header);
+    if(!remote)exposed.push(header);
+  }
+  await followup.cancel(p,use);
+  await use(card.locator('[data-edit]'));
+  await drawer.locator('[data-pj-api-state]').filter({hasText:'API 작업 중'}).waitFor();
+  await use(drawer.locator('[data-task-timing] summary'));
+  const draft=drawer.locator('#subChatIn');
+  await draft.fill('Keep here');
+  await use(actor.locator('[data-structured-stop]'));
+  const failed=await verify('failed',old);
+  a.equal(failed.reviewPaused,true);
+  await drawer.locator('[data-task-timing] li').filter({hasText:'확인 필요'}).waitFor();
+  a.equal(await draft.inputValue(),'Keep here');
+  a.equal(await p.locator('[data-pj-api-state]:visible').count(),0);
+  await p.keyboard.press('Escape');
+  await drawer.waitFor({state:'hidden'});
+  await p.evaluate(()=>refreshOverview());
+  await card.getByText('수정 대기',{exact:true}).waitFor();
+  state.release=null;
+  await actor.evaluate(id=>openProject(id,'board'),id);
+  const next=await run(true);
+  a.notEqual(next,old);
+  await actor.getByText('처음🚀',{exact:false}).first().waitFor();
+  state.release();
+  state.release=null;
+  a.equal((await verify('done',next)).stage,'review');
+  await card.locator('.badge').filter({hasText:'검토 대기'}).waitFor();
+  await p.reload();
+  await card.locator('.badge').filter({hasText:'검토 대기'}).waitFor();
+  a.equal(await p.locator('[data-pj-api-state]:visible').count(),0);
+  a.ok(await p.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  a.deepEqual(exposed,[]);
+};

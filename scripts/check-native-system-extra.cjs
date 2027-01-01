@@ -139,6 +139,9 @@ async function run() {
     assert.equal(storage.caches['uploads'].bytes, 11);
     assert.equal(storage.caches['uploads'].files, 1);
 
+    const preview = await post('system/storage/cleanup', { days: 0 });
+    assert.equal((await preview.json()).dryRun,true);
+    assert.ok(fs.existsSync(path.join(officeCache, 'doc.pdf')));
     const dryClean = await post('system/storage/cleanup', { days: 0, dryRun: true });
     assert.equal(dryClean.status, 200);
     const dryCleanBody = await dryClean.json();

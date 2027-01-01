@@ -1,4 +1,5 @@
 use super::*;
+use crate::projects::details::verification::contract::WebVisualQaReport;
 impl Player{
     async fn expect(&mut self,name:&str)->Result<()>{
         let b=&mut self.browser;
@@ -36,7 +37,10 @@ impl Player{
             }
             let mut result=self.frame().await?;
             result["device"]=name.into();
-            result["passed"]=json!(error.is_empty()&&self.browser.incidents.is_empty()&&result["overflow"]==false);
+            let qa=WebVisualQaReport::evaluate(format!("{w}x{h}"),result["overflow"].as_bool().ok_or(IO)?,
+                self.browser.console_errors,self.browser.page_errors);
+            result["passed"]=json!(error.is_empty()&&self.browser.incidents.is_empty()&&qa.is_pass());
+            result["visualQa"]=json!(qa);
             result["error"]=error.into();
             result["elapsedMs"]=json!(start.elapsed().as_millis());
             results.push(result)

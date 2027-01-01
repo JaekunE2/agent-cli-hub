@@ -1,5 +1,14 @@
 import {avatar} from './integrated-avatar.js'
 export const $=id=>document.getElementById(id)
+export async function teamRequest(access,action,value,ms=12000){
+  const signal=AbortSignal.timeout(ms)
+  if(typeof access==='function')return access(action,value,signal)
+  const res=await fetch('./api',{method:'POST',headers:{'x-token':access,'x-ai-relay':'1','x-ai-workflow':'1','content-type':'application/json'},
+    body:JSON.stringify({action,value}),signal})
+  const data=await res.json()
+  if(!res.ok)throw Error(data.error||'AI Relay 연결을 확인하세요.')
+  return data
+}
 export const names={codex:'Codex',claude:'Claude',agy:'AGY',Dots:'Dots',Muse:'Muse',Pickle:'피클',duet:'Claude Duet',grok:'Grok Bot',bird:'네이버 버드'}
 export function choices(value){
   const select=document.createElement('select')

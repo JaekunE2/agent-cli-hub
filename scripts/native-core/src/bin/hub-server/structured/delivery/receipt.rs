@@ -21,14 +21,44 @@ pub fn seen(doc: &V,b: &V) -> Result<bool> {
         }
         return Ok(true)
     }
-    if b["action"] == "receipt" {return Err((Code::CONFLICT,"전송 기록을 확인할 수 없습니다."))}
+    if b["action"] == "receipt" && b["probe"]!=true {return Err((Code::CONFLICT,"전송 기록을 확인할 수 없습니다."))}
     Ok(false)
 }
 
-pub fn remember(doc: &mut V,b: &V) {
+pub fn remember(doc: &mut V,b: &V,item:&V) {
     if b.get("deliveryId").is_none() {return}
     let at = now();
-    let mut receipts = vec![json!({"id":b["deliveryId"],"hash":hash(b),"at":at})];
+    let mut receipts = vec![json!({"id":b["deliveryId"],"hash":hash(b),"at":at,"jobId":item["id"]})];
     receipts.extend(rows(&doc["receipts"]).iter().filter(|r|at.saturating_sub(num(&r["at"]))<604800000).cloned());
     doc["receipts"] = json!(receipts);
+}
+
+pub fn settle(doc:&mut V,id:&V,state:&str){
+    if !id.is_string(){return}
+    if let Some(row)=doc["receipts"].as_array_mut().and_then(|list|list.iter_mut().find(|r|r["jobId"]==*id)){
+        row["state"]=state.into();
+    }
+}
+
+// A late read must describe this delivery, even after a queued turn has taken over.
+pub fn lookup(doc:&V,b:&V)->Result<V>{
+    let id=&b["deliveryId"];
+    let mut out=json!({"deliveryId":id,"state":"unconfirmed"});
+    if !seen(doc,b)?{return Ok(out)}
+    let saved=rows(&doc["receipts"]).iter().find(|r|r["id"]==*id).ok_or(IO)?;
+    let job=&saved["jobId"];
+    if job.is_null(){
+        out["state"]="accepted".into(); // Legacy receipts predate stable message IDs.
+        return Ok(out)
+    }
+    if !crate::schedule::input::uuid(text(job)){return Err(IO)}
+    out["jobId"]=job.clone();
+    let state=match text(&saved["state"]){
+        s@("done"|"failed"|"stopped"|"cancelled")=>s,
+        _ if rows(&doc["queue"]).iter().any(|q|q["id"]==*job)=>"queued",
+        _ if rows(&doc["messages"]).iter().any(|m|m["role"]=="user"&&m["id"]==*job)=>"accepted",
+        _=>"unconfirmed"
+    };
+    out["state"]=state.into();
+    Ok(out)
 }

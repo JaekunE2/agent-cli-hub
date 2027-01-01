@@ -22,4 +22,14 @@ h2{margin:0;font-size:18px}#close{flex:none}
 .context img{display:block;width:100%;max-width:100%}
 mark{position:absolute;background:transparent;outline:3px solid #f62948;outline-offset:2px}
 .jump{margin:5px 4px 5px 0}
+#results.pair{grid-template-columns:minmax(0,3fr) minmax(240px,1fr);gap:20px}
+.pair-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:6px}
+.pair-title b{font-size:15px;font-variant-numeric:tabular-nums}
+.pair .expand{display:block;width:100%;padding:0;overflow:hidden;cursor:zoom-in}
+.expand img{display:block;width:100%;height:auto}
+.full-shot{margin-top:12px;overflow:auto;max-height:62dvh}
+.full-shot img{display:block;margin:auto;max-width:100%}
+.full-shot.actual img{max-width:none}
+dialog:has(.full-shot){width:min(96vw,1324px)}
+@media(max-width:800px){#results.pair{grid-template-columns:100%}.pair section+section{max-width:390px;margin-inline:auto;width:100%}}
 .tile .tag{display:inline-block;color:#fff;background:#222;padding:2px 7px;font:12px monospace;border-radius:4px}

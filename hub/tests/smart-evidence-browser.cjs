@@ -4,7 +4,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   const f=await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()});
   const b=await chromium.launch({args:['--disable-gpu']});
   try {
-    for(const width of [320,1280]) {
+    for(const width of [320,390,1280]) {
       const p=await b.newPage({viewport:{width,height:820}});
       p.setDefaultTimeout(20000);
       const errors=[];
@@ -25,6 +25,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
           {failed:false,command:'node --test',passedNames:['<script>'],durationMs:1500}]}}
         ];
         HubEvidence.capture(v.querySelector('#chatMsgsHost'),messages,'sid',new Map(),0,'',[]);
+        log.smartRecent=[{requestId:'old',usage:{tokens:20,usd:null},previousAttempts:[{}]}];
         HubEvidence.attach(log,{requestId:'new',history:[],usage:{tokens:50,usd:.1},previousAttempts:[{usage:{tokens:30,usd:.05}}]});
       });
       const buttons=p.locator('[data-evidence] button');
@@ -37,7 +38,10 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
       assert.match(await report.innerText(),/다시 통과 · <script>/);
       assert.match(await report.innerText(),/직전 실행 대비 .* 증가/);
       assert.equal(await report.getByText(/직전 실행 대비/).count(),1);
-      assert.match(await report.locator('[data-smart-usage]').textContent(),/집계 2\/2회 · 80 토큰 · \$0\.1500/);
+      const usage=await report.locator('[data-smart-usage]').textContent();
+      assert.match(usage,/집계 2\/2회 · 80 토큰 · 추정 \$0\.1500/);
+      assert.match(usage,/집계 1\/2회 · 20 토큰 · 비용 미확인/);
+      assert.match(usage,/이전 시도 1 · 실패 · 사용량 미수신/);
       assert.equal(await report.locator('script,[data-diff]').count(),0);
       assert.equal(await report.evaluate(e=>e.scrollWidth>e.clientWidth+1),false);
       assert.deepEqual(errors,[]);

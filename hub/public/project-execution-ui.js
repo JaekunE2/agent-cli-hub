@@ -9,7 +9,7 @@ function bindProjectExecution(dialog, project) {
     ['card', '새 카드', '프로젝트 기본 CLI'],
     ['merge', '충돌 해결', '병합 역할 또는 프로젝트 기본 CLI'],
   ];
-  const rows = slots.map(([key, label, fallback]) => {
+  const agents = slots.map(([key, label, fallback]) => {
     const row = document.createElement('div');
     row.className = 'pj-review-target-fields';
     row.dataset.target = key;
@@ -21,20 +21,22 @@ function bindProjectExecution(dialog, project) {
     agent.prepend(new Option(fallback, ''));
     const selected = defaults[key];
     agent.value = selected?.agent || '';
+    // Preserve unavailable presets until their own row is edited.
+    row._preset = selected;
+    for (const event of ['input', 'change']) row.addEventListener(event, () => { row._preset = null; }, true);
     const sync = () => { row.querySelector('[data-options]').hidden = !agent.value; };
     agent.addEventListener('change', sync);
     sync();
     bindProjectAccounts(row, selected?.account || '', { agent: 'custom' }, selected?.model, selected?.effort,
       { ignoreAgent: id => !id || projectApiMode(id), initServiceTier: selected?.serviceTier || '' });
-    bindProjectApiFields(row, agent, row.querySelector('[data-review-cli]'), selected);
-    return row;
+    bindProjectApiFields(row, agent, row.querySelector('[data-review-cli]'), selected, () => !!row._preset);
+    return agent;
   });
   host.addEventListener('invalid', () => { host.open = true; }, true);
-  const leader = host.querySelector('[name=leaderCards]');
-  leader.checked = !!defaults.leaderCards;
+  host.querySelector('[name=leaderCards]').checked = !!defaults.leaderCards;
   const summary = host.querySelector('summary');
   const update = () => {
-    const values = rows.map(row => row.querySelector('[name=agent]').value);
+    const values = agents.map(agent => agent.value);
     summary.textContent = values.some(Boolean)
       ? slots.map(([, label], i) => label + ' ' + (values[i] ? projectApiName(values[i]) : '기본')).join(' · ')
       : '설계·새 카드·충돌 해결 실행기 지정';
@@ -46,19 +48,14 @@ function bindProjectExecution(dialog, project) {
 function readProjectExecution(dialog) {
   const execution = {};
   for (const row of dialog.querySelectorAll('[data-project-execution] [data-target]')) {
-    const value = name => row.querySelector('[name=' + name + ']').value;
-    const agent = value('agent');
-    if (agent) {
-      if (projectApiMode(agent)) {
-        execution[row.dataset.target] = projectApiFormValue({ get: value }, agent);
-      } else {
-        const fastChk = row.querySelector('[name=fastMode]');
-        const model = (row.querySelector('[name=modelPick]')?.value || value('model') || '').trim();
-        const entry = { agent, account: value('account'), model, effort: value('effort') };
-        if (agent === 'codex' && fastChk && !fastChk.disabled && fastChk.checked) entry.serviceTier = 'fast';
-        execution[row.dataset.target] = entry;
-      }
-    }
+    const get = name => row.querySelector('[name=' + name + ']')?.value || '';
+    const agent = get('agent'), key = row.dataset.target;
+    if (row._preset) execution[key] = row._preset;
+    else if (projectApiMode(agent)) execution[key] = projectApiFormValue({ get }, agent);
+    else if (agent) execution[key] = {
+      agent, account: get('account'), model: (get('modelPick') || get('model')).trim(),
+      effort: get('effort'), serviceTier: projectServiceTier(row, agent),
+    };
   }
   if (dialog.querySelector('[name=leaderCards]')?.checked) execution.leaderCards = true;
   return execution;

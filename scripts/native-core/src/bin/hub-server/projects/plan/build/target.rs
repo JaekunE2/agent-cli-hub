@@ -30,6 +30,8 @@ pub(super) fn select(p:&V,t:&V,b:&V,remote:bool)->Result<V>{
     if p["autoModel"]==true&&inherit(p,t)&&agent==p["agent"]&&account(&target)==account(p)&&
         (t.is_null()||text(&input["model"]).is_empty()&&text(&input["effort"]).is_empty()){
         target["model"]=json!("");target["effort"]=json!("");
+    }else{
+        settings::tier::inherit(&mut target,&[input,t,p]);
     }
     if agent=="cursor"&&(!account(&target).is_empty()||target["effort"]!=""){return Err(bad())}
     let mut clean=json!({"agent":agent});

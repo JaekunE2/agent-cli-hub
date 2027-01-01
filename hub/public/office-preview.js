@@ -353,22 +353,43 @@ window.offerPdfTools=function(host,url,it){
     surface.append(open);
   }else host.prepend(open);
 };
+// Keep the editor mounted when switching views so its draft survives.
+window.showDiagramView=function(h,view){
+  const card=h.closest('.mermaid-card');
+  const code=card?.querySelector('.mermaid-src');
+  const toggle=card?.querySelector('[data-mermaid-toggle]');
+  const edit=h.previousElementSibling;
+  const panel=h.nextElementSibling;
+  h.hidden=view!=='diagram';
+  if(code)code.hidden=view!=='source';
+  if(toggle){
+    toggle.textContent=view==='source'?'다이어그램 보기':'코드 보기';
+    toggle.setAttribute('aria-pressed',String(view==='source'));
+  }
+  if(panel?.hasAttribute('data-diagram-editor'))panel.hidden=view!=='editor';
+  if(edit?.hasAttribute('data-edit-diagram')){
+    edit.textContent=view==='editor'?'그림으로 돌아가기':'Mermaid 편집';
+    edit.setAttribute('aria-expanded',String(view==='editor'));
+  }
+};
 window.offerDiagramEditor=function(h,source){
   if(h.previousElementSibling?.hasAttribute('data-edit-diagram'))return;
   const button=document.createElement('button');
   button.type='button';
   button.className='btn-sm';
   button.dataset.editDiagram='';
+  button.setAttribute('aria-expanded','false');
   button.textContent='Mermaid 편집';
   let panel;
   button.onclick=()=>{
+    const editing=panel&&!panel.hidden;
     if(!panel){
       panel=document.createElement('div');
+      panel.dataset.diagramEditor='';
       h.after(panel);
       window.openOfficeSheet(panel,new Blob([source]),{name:'diagram.mmd',ext:'mmd'});
-    }else panel.hidden=!panel.hidden;
-    h.hidden=!panel.hidden;
-    button.textContent=panel.hidden?'Mermaid 편집':'그림으로 돌아가기';
+    }
+    window.showDiagramView(h,editing?'diagram':'editor');
   };
   h.before(button);
 };

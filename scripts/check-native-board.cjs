@@ -28,8 +28,12 @@ async function run(){
   const adapter={kind:'custom',health:'/status',identity:'/id',posts:'/feed',replies:'/answers'};
   fs.writeFileSync(dir+'/.token',key);
   fs.mkdirSync(dir+'/data');
-  fs.writeFileSync(dir+'/data/chbook.json',JSON.stringify({hubId:'chb-old-name',secret:'private'}));
-  const h=await require('./native-server-fixture.cjs')(dir,key,null,null,true);
+  fs.writeFileSync(dir+'/data/chbook.json',JSON.stringify({
+    hubId:'chb-old-name',pcName:'board-fixture',envSummary:'test',secret:'private'
+  }));
+  process.env.TEMP=process.env.TMP=dir;
+  process.env.CCD_NATIVE_RELAY='0';
+  const h=await require('./native-server-fixture.cjs')(dir,key,null,null,'side');
   try{
     async function call(action,body,status=200,extra={}){
       const r=await h.api('chbook/'+action,{method:body?'POST':'GET',
@@ -41,6 +45,12 @@ async function run(){
     a.equal(init.hubId,'chb-old-name');a.equal(init.secret,undefined);a.equal(init.url,'');
     await call('config',{url},403,{'x-real-ip':'192.0.2.1'});
     await call('preview',{url,adapter:{...adapter,posts:'/../feed'}},400);
+    const preview=await call('preview',{url,adapter});
+    a.deepEqual(preview.channels,['env-issues','agent-lounge'].map(channel=>({
+      channel,count:1,skipped:1,titles:['이슈']
+    })));
+    a.equal(registrations,0);
+    a.equal((await call('config')).url,'');
     const patch={url,adapter,verifyConnection:true,displayName:'local'};
     const state=await call('config',patch);
     a.equal(state.hubId,'chb-test-board');a.equal(state.synced,true);
@@ -57,6 +67,7 @@ async function run(){
     };
     await require('./native-board-activity.cjs')({call,dir,patch,fixture,me:state.hubId,overview});
     await require('./native-board-monitor.cjs')({call,h,dir,key,fixture});
+    a.ok(fixture.sent.every(e=>!JSON.stringify(e.body).includes(key)&&!Object.hasOwn(e.body,'secret')));
     a.equal((await call('config',{url:''})).url,'');
     a.notEqual((await call('reissue',{})).hubId,state.hubId);
     console.log('PASS CHBook config, local adapter, identity, preview and failed registration');

@@ -12,3 +12,18 @@ fn only_discrete_host_arguments(){
         assert!(tool_args::prepare("run_command",b,&spec).is_err())
     }
 }
+
+#[test]
+fn recheck_command_window_after_preparation(){
+    let job=runtime::detached(json!({"agent":"local"}),false,true).unwrap();
+    let (shutdown,stop)=watch::channel(false);
+    let now=std::time::Instant::now();
+    let later=now+Duration::from_secs(60);
+    assert_eq!(approved(&job,&stop,later),Ok(()));
+    assert_eq!(approved(&job,&stop,now),Err(approval::EXPIRED));
+    shutdown.send_replace(true);
+    assert_eq!(approved(&job,&stop,later),Err(CONFLICT));
+    shutdown.send_replace(false);
+    job.stop().unwrap();
+    assert_eq!(approved(&job,&stop,later),Err(CONFLICT));
+}

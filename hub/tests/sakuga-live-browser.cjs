@@ -37,6 +37,7 @@ try{
  await p.click('[data-del-mode=auto]')
  assert.equal(await selected.getAttribute('data-del-mode'),'auto')
  assert.deepEqual(await widths(),before)
+ await selected.evaluate(b=>Promise.all(b.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished)))
  assert.equal(await selected.evaluate(b=>{
    const css=getComputedStyle(b)
    return css.color==='rgb(255, 255, 255)' && css.backgroundColor==='rgb(0, 0, 0)' &&
@@ -53,9 +54,11 @@ try{
  assert.equal(await checkbox.locator('input').isChecked(),true)
  await p.evaluate(()=>applyVfx('vivid'))
  await p.click('.settings-index [aria-controls=settings-sgTheme]')
- for (const [text,count] of [['실제 컴포넌트',13],['허브 기본 UI',18]]) {
-   await p.evaluate(text=>{const el=document.querySelector('#skSearch');el.value=text;el.dispatchEvent(new Event('input'))},text)
-   await p.waitForFunction(n=>document.querySelector('.sk-samples select').length===n,count)
+ const {live,standard}=require('./sakuga-preview-cases.cjs')
+ for (const [names,count] of [[live,13],[standard,18]]) {
+   const ready=await p.evaluate(list=>list.filter(name=>
+     customElements.get('sakuga-'+(name==='secondary'?'button':name))),names)
+   assert.equal(ready.length,count)
  }
  const gpuData={gpus:[{index:0,name:'Test',key:'local:0',host:'local',util:73,usedMB:5120,totalMB:12000}],servers:[],waiting:[],running:[]}
  await p.route('**/api/gpu*',route=>route.fulfill({json:gpuData}))

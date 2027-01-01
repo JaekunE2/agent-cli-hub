@@ -2,6 +2,7 @@ use super::*;
 use std::{env, path::PathBuf, sync::Mutex};
 
 mod driver;
+mod mini;
 mod dashboard;
 pub struct Picker(pub Mutex<Option<PathBuf>>);
 

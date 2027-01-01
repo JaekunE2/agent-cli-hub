@@ -13,7 +13,7 @@ try{
   save('data/schedules.json',{schemaVersion:1,seq:1,manualRequests:{},runs:[],schedules:[
     {id:'timer',state:'active',revision:1,trigger:{kind:'event'},nextRunAt:null,target:{}}]});
   const opts={env:{...process.env,TEMP:temp,TMP:temp},windowsHide:true,stdio:'ignore'};
-  const run=()=>cp.spawnSync(setup,['/S','/LOCALFROM="'+source+'"','/D='+dest],
+  const run=(migrate=true)=>cp.spawnSync(setup,['/S',...(migrate?['/LOCALFROM="'+source+'"']:[]),'/D='+dest],
     {...opts,windowsVerbatimArguments:true}).status;
   assert.equal(run(),0,'Silent installation with migration');
   const read=file=>JSON.parse(fs.readFileSync(path.join(dest,'hub',file)));
@@ -24,5 +24,22 @@ try{
   assert.equal(cp.spawnSync(path.join(dest,'agent-cli-hub.exe'),['--verify-package'],opts).status,0);
   assert.equal(run(),10,'No overwrite on a repeated migration');
   assert.equal(read('session-groups.json').groups[0].note,'Installer note');
-  console.log('PASS NSIS local migration, integrity and repeat-install protection');
+  // Keep stale files in different folders to detect a partial update.
+  const stamp=path.join(dest,'integrity.json'),page=path.join(dest,'hub/public/index.html');
+  const expected=[sha(stamp),sha(page)];
+  fs.writeFileSync(stamp,'old manifest');
+  fs.writeFileSync(page,'old UI');
+  for(const file of [path.join(dest,'runtime/ccd.exe'),page]){
+    const held=fs.openSync(file,'r');
+    try{
+      if(file!==page)assert.equal(run(),10,'Repeated migration takes precedence over a busy CLI');
+      assert.equal(run(false),13,'Busy CLI or UI must block before extraction');
+      assert.equal(fs.readFileSync(stamp,'utf8'),'old manifest');
+      assert.equal(fs.readFileSync(page,'utf8'),'old UI');
+    }finally{fs.closeSync(held)}
+  }
+  assert.equal(run(false),0,'Update after unlocking');
+  assert.deepEqual([sha(stamp),sha(page)],expected);
+  assert.equal(read('session-groups.json').groups[0].note,'Installer note');
+  console.log('PASS NSIS migration, integrity, repeat-install and busy CLI/UI protection');
 }finally{fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:300})}

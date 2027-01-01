@@ -22,6 +22,10 @@ pub(super) fn save(t:&Task)->Result<(),Fail>{
         row["stderr"]=json!("");
     }else{
         let log=runs::logs::Mask::new(&t.app,&t.hub.auth.token).public(&t.row);
+        // Preserve only a fixed cause code after the scheduled failure logs are discarded.
+        if let Some((kind,_,_))=crate::schedule::view::hint::CAUSES.iter().find(|(_,msg,_)|*msg==log["errorSummary"]){
+            row["failureKind"]=json!(kind);
+        }
         for k in ["stdout","stderr"]{row[k]=json!(text(&log[k]))}
     }
     disk::write(FILE,|db|{
