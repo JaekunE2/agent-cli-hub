@@ -599,6 +599,74 @@ function createCliModelEffortController({
   };
 }
 
+function accountDisplayLabel(row,agent='',index=0) {
+  const data = typeof row === 'string' ? {label:row} : row || {};
+  const clean = value => {
+    if (typeof value !== 'string') return '';
+    const text = value.trim().replace(/^agyswap:/i,'').replace(/\s*[(<][^()<>]*@[^()<>]*[)>]/g,'').replace(/^([^@\s]+)@[^@\s]+$/,'$1').trim();
+    if (!text || text.length>96 || /[@\\/\x00-\x1f]|(?:^|\s)(?:sk-|AIza|ya29\.|eyJ|Bearer\s|__cli__|acct-|oauth[:_]|api[_-]?key[:_])|^(?:auto|default|agy-cli|local)$/i.test(text)) return '';
+    if (/^(?:(?:codex|claude|chatgpt|gemini|agy|account|acc)[._:-])?(?:[a-f\d-]{8,}|[a-z\d_+.-]{24,})$/i.test(text)) return '';
+    return text;
+  };
+  const kind = agent || data.agent || '';
+  const product = ({codex:'Codex',claude:'Claude',agy:'Gemini',gemini:'Gemini'})[kind] || '';
+  const fallback = (product+' '+(document.documentElement.lang==='en'?'Account':'계정')+' '+(index+1)).trim();
+  const label = [data.displayName,data.name,data.label,data.email,data.account].map(clean).find(Boolean) || fallback;
+  const plan = clean(data.plan);
+  return plan && !label.toLowerCase().includes(plan.toLowerCase()) ? label+' · '+plan : label;
+}
+
+function addLaunchAccounts(select,rows,agent) {
+  for (const [index,row] of (rows || []).entries()) {
+    if (!row.id) continue;
+    const label=accountDisplayLabel(row,agent,index);
+    if (row.sameAsDefault) {
+      select.options[0].textContent=label;
+      continue;
+    }
+    const option=new Option(label,row.id);
+    if (row.googleLogin) option.dataset.googleLogin='1';
+    option.disabled=row.selectable===false;
+    select.add(option);
+  }
+}
+
+function structuredChoices(rows,agent,preferred) {
+  const alias=rows.find(row=>row.sameAsDefault && row.id===preferred) || rows.find(row=>row.sameAsDefault);
+  const visible=rows.filter(row=>!row.sameAsDefault);
+  if (alias) {
+    const i=visible.findIndex(row=>row.id==='default');
+    if (i>=0) visible[i]={...alias,id:preferred===alias.id?alias.id:'default'};
+    else visible.push(alias);
+  }
+  return visible.map((row,i)=>accountChoiceOption(row,agent,i));
+}
+
+function accountChoiceLabel(row, agent, index) {
+  const parts = [accountDisplayLabel(row, agent, index)];
+  if (row.googleLogin) parts.push(isEnUI() ? 'Google sign-in' : 'Google 로그인');
+  if (row.standby) parts.push(isEnUI() ? 'Standby' : '대기');
+  else if (row.active) parts.push(isEnUI() ? 'Active' : '활성');
+  if (row.selectable === false && !row.standby) parts.push(isEnUI() ? 'Unavailable' : '선택 불가');
+  return parts.join(' · ');
+}
+
+function accountChoiceAllowed(row) {
+  return !!row.id && row.selectable !== false && !row.standby && row.usable !== false;
+}
+
+function accountChoiceOption(row, agent, index) {
+  const option = new Option(accountChoiceLabel(row, agent, index), row.id);
+  option.disabled = !accountChoiceAllowed(row);
+  return option;
+}
+
+function selectedAccountChoice(select) {
+  // A pending request locks the select without invalidating its chosen account.
+  const option = select.selectedOptions[0];
+  return option?.disabled ? null : option;
+}
+
 function bindProjectAccounts(dialog, selected, project, initModel = '', initEffort = '', { readDefaults = false, ignoreAgent, initServiceTier = '' } = {}) {
   const agent = dialog.querySelector('[name=agent]');
   const account = dialog.querySelector('[name=account]');
@@ -643,12 +711,13 @@ function bindProjectAccounts(dialog, selected, project, initModel = '', initEffo
     }
     activeCli = kind;
     const preferred = selectedByCli.get(kind) ?? fallback;
-    const options = inherited ? [['inherit', 'Project 기본 계정'], ['', '이 PC의 CLI 로그인']] : [['', '이 PC의 CLI 로그인']];
+    const options = [new Option('이 PC의 CLI 로그인', '')];
+    if (inherited) options.unshift(new Option('Project 기본 계정', 'inherit'));
     const paint = (value = preferred) => {
-      account.replaceChildren(...options.map(([id, label]) => new Option(label, id)));
-      if (options.some(([id]) => id === value)) account.value = value;
+      account.replaceChildren(...options);
+      const choice = options.find(o => !o.disabled && o.value === value) || options.find(o => !o.disabled);
+      account.selectedIndex = options.indexOf(choice);
     };
-    if (preferred && preferred !== 'inherit') options.push([preferred, '저장된 계정']);
     paint();
     meCtl.setCli(kind);
     status.textContent = '등록 계정 불러오는 중…';
@@ -657,11 +726,21 @@ function bindProjectAccounts(dialog, selected, project, initModel = '', initEffo
       if (load !== version || !dialog.isConnected) return;
       meCtl.repaintProject();
       if (!Array.isArray(r.accounts)) throw new Error('계정 목록을 불러올 수 없습니다.');
-      for (const { id, label } of r.accounts) {
-        const i = options.findIndex(([key]) => key === id);
-        if (i >= 0) options[i] = [id, label]; else options.push([id, label]);
+      for (const [index, row] of r.accounts.entries()) {
+        const option = accountChoiceOption(row, kind, index);
+        if (row.sameAsDefault) {
+          const base=options.find(o=>o.value==='');
+          if (base) {
+            base.textContent=option.textContent;
+            if (preferred===row.id) base.value=row.id;
+            continue;
+          }
+        }
+        if (inherited && row.id === project.account && option.disabled) options[0].disabled = true;
+        const i = options.findIndex(o => o.value === row.id);
+        if (i >= 0) options[i] = option; else options.push(option);
       }
-      paint(account.value);
+      paint(selectedByCli.get(kind) ?? preferred);
       status.textContent = r.accounts.length ? `등록 계정 ${r.accounts.length}개` : '등록된 추가 계정이 없어 이 PC의 CLI 로그인을 사용할 수 있습니다.';
     } catch (e) { if (load === version) status.textContent = e.message; }
   };

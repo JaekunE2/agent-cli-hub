@@ -32,6 +32,7 @@ fn refresh(force:bool)->Result<(bool,bool)>{
     })
 }
 pub(super) fn show(force:bool,relay:bool)->Result<V>{
+    let force=force&&!relay;
     let now=Instant::now();
     let bin=if relay{None}else{swap::start(force)};
     let mut data=policy::load(CACHE).ok_or(IO)?;
@@ -44,6 +45,13 @@ pub(super) fn show(force:bool,relay:bool)->Result<V>{
     if error{
         response[if force{"error"}else{"lastError"}]=json!("Antigravity 한도를 갱신하지 못했습니다. CLI 로그인과 연결 상태를 확인하세요.");
     }
-    swap::view(&mut response,bin,force);
+    if relay{swap::relay_view(&mut response,&data)}else{swap::view(&mut response,bin,force)}
     Ok(response)
+}
+
+pub(super) fn groups(item:&V)->V{display::quota(item,true)["groups"].take()}
+
+pub(super) fn matches(data:&V,item:&V)->bool{
+    item["active"]==true&&email(text(&data["account"])).is_some_and(|id|item["email"]==id)
+        &&!display::stale(data)&&rows(&data["groups"]).len()>rows(&item["groups"]).len()
 }

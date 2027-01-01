@@ -21,7 +21,9 @@ module.exports=()=>{
     await p.route(/\/api\/(usage|agy|codex|switch)(\/|\?|$)/,async route=>{
       const request=route.request(),url=new URL(request.url()),path=url.pathname;
       let json={ok:true,accounts:{},candidates:[]};
-      if(path==='/api/usage')json={available:true,accounts:[key],generatedAt:Date.now()};
+      if(mock.readOnly && (request.method()!=='GET'||url.searchParams.has('force')||
+        !['/api/usage','/api/agy/quota'].includes(path))) mock.unexpected.push(path);
+      if(path==='/api/usage')json={available:true,accounts:mock.usage||[key],generatedAt:Date.now()};
       if(path==='/api/usage/accounts')json={accounts:[key],detected:[]};
       if(path==='/api/agy/quota'||path==='/api/agy/usage'){
         const tag=request.method()+' '+path+(url.searchParams.has('force')?' force':'');

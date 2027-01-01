@@ -8,9 +8,9 @@ fn defaults(rows:&mut Vec<V>,agy:bool){
         rows.push(json!({"agent":agent,"id":id,"label":format!("{label} (기본 로그인)"),"default":true}))
     }
 }
-pub(super) fn apply(rows:&mut Vec<V>,source:&str,t:&V,active:bool,remote:bool,config:&crate::dashboard::Service)->bool{
+pub(super) fn apply(rows:&mut Vec<V>,source:&str,t:&V,active:bool,config:&crate::dashboard::Service)->bool{
     let agy=config.agy;
-    rows.retain(|v|v["id"]!="default"&&(agy||v["agent"]!="agy")&&(!remote||!s(&v["id"]).contains('@')));
+    rows.retain(|v|v["id"]!="default"&&(agy||v["agent"]!="agy"));
     defaults(rows,agy);
     let cur=t["accountId"].as_str().unwrap_or(s(&t["account"]["id"]));
     let snapshot=quota::snapshot();
@@ -24,6 +24,7 @@ pub(super) fn apply(rows:&mut Vec<V>,source:&str,t:&V,active:bool,remote:bool,co
         let current=active&&same&&(row["id"]==cur||matches!(cur,""|"default")&&row["default"]==true);
         let report=snapshot.lookup(agent,s(&row["id"]));
         let alias=!current&&same&&report.as_ref().zip(active_report.as_ref()).is_some_and(|(a,b)|a.same(b));
+        if let Some(r)=&report{r.describe(row)}
         let m=report.and_then(|r|r.meter("")).unwrap_or_default();
         let used=m.used();
         let score=100.-used.unwrap_or(50.);
@@ -36,7 +37,6 @@ pub(super) fn apply(rows:&mut Vec<V>,source:&str,t:&V,active:bool,remote:bool,co
             top[slot]=score;
             best[slot]=Some(i);
         }
-        if remote&&row["default"]!=true{row["label"]=row["id"].clone()}
         row["sameAccount"]=json!(alias);
         row["current"]=json!(current||alias);
         row["usable"]=json!(usable);

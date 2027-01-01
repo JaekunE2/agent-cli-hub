@@ -1,10 +1,8 @@
 // ---------- Chat Workspace, Transcript & Message Composer ----------
 window.HUB_DIRECT_CLI = (() => {
   const PREF_KEY = 'ach.directCliPrefs.v1';
-  let candCache = { at: 0, list: [] };
-  let inflightCand = null;
-  let optsCache = { at: 0, options: null };
-  let inflightOpts = null;
+  let candCache = { at: 0, list: [] }, inflightCand = null;
+  let optsCache = { at: 0, options: null }, inflightOpts = null;
 
   function loadPrefs() {
     try {
@@ -48,17 +46,14 @@ window.HUB_DIRECT_CLI = (() => {
   function buildAccountOptionsHTML(agent, candidates, selectedAcc) {
     const isFlow = agent === 'gflow';
     const list = (candidates || []).filter((c) => isFlow ? (c.agent === 'agy' && String(c.id || '').startsWith('agyswap:')) : c.agent === agent);
-    const opts = isFlow
-      ? [`<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>현재 세션 계정 (자동)</option>`]
-      : [
-          `<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>자동 추천 (여유 최대)</option>`,
-          `<option value="default"${selectedAcc === 'default' ? ' selected' : ''}>기본 로그인</option>`,
-        ];
-    for (const c of list) {
+    const opts = [`<option value="auto"${selectedAcc === 'auto' ? ' selected' : ''}>${isFlow ? '현재 세션 계정 (자동)' : '자동 추천 (여유 최대)'}</option>`];
+    if (!isFlow) opts.push(`<option value="default"${selectedAcc === 'default' ? ' selected' : ''}>기본 로그인</option>`);
+    for (const [index,c] of list.entries()) {
       if (!c.id || c.id === 'default') continue;
-      const pct = !isFlow && typeof c.fiveH === 'number' ? ` · 5h ${Math.max(0, 100 - Math.round(c.fiveH))}%` : '';
+      const pct = !isFlow && Number.isFinite(c.fiveH) ? ` · 5h ${Math.max(0, Math.min(100, 100 - Math.round(c.fiveH)))}%` : '';
       const tag = !isFlow && c.limited ? ' (제한)' : (c.current || (isFlow && c.active) ? ' · 현재' : '');
-      opts.push(`<option value="${esc(c.id)}"${selectedAcc === c.id ? ' selected' : ''}>${esc(c.label || c.id)}${esc(pct)}${esc(tag)}</option>`);
+      const attr = c.selectable === false ? ' disabled' : selectedAcc === c.id ? ' selected' : '';
+      opts.push(`<option value="${esc(c.id)}"${attr}>${esc(accountDisplayLabel(c,agent,index) + pct + tag)}</option>`);
     }
     return opts.join('');
   }
@@ -101,12 +96,8 @@ window.HUB_DIRECT_CLI = (() => {
     return normalized.map((e) => `<option value="${esc(e.id)}"${active === e.id ? ' selected' : ''}>${esc(e.label)}</option>`).join('');
   }
   function effortLabel(ef) {
-    if (ef === 'low') return '빠름';
-    if (ef === 'medium') return '균형';
-    if (ef === 'high') return '깊게';
-    if (ef === 'xhigh') return '최고 (xhigh)';
-    if (ef === 'max') return '최대 (max)';
-    return ef || '기본';
+    const labels = {low:'빠름',medium:'균형',high:'깊게',xhigh:'최고 (xhigh)',max:'최대 (max)'};
+    return Object.hasOwn(labels,ef) ? labels[ef] : ef || '기본';
   }
   async function streamSidechat(payload, options = {}) {
     const { signal } = options;
@@ -652,7 +643,7 @@ window.HUB_DIRECT_CLI = (() => {
     const isCompare = Boolean(entry.compareId);
     const time = sec && `<span data-direct-time="${esc(entry.id)}">${esc(sec)}</span>`;
     const metaParts = [entry.model && esc(entry.model), entry.effort && esc(effortLabel(entry.effort)), time].filter(Boolean).join(' · ');
-    const accTip = entry.accountLabel ? `계정: ${entry.accountLabel}` : '';
+    const accTip = entry.accountLabel ? '계정: ' + accountDisplayLabel({id:entry.account,label:entry.accountLabel},entry.agent) : '';
     const reviewState = entry.mainReview==='collecting' ? '검토 의견 모으는 중' : entry.mainReview==='queued' ? '주 AI 검토 요청 접수' : entry.mainReview==='blocked' ? '주 AI 전달 보류 · 원래 세션 확인' : '';
     const reviewAction = reviewState || entry.cooperation
       ? `<span class="ums">${reviewState || '협업 결과'}</span>`
@@ -1980,7 +1971,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const prior = earlierSettings;
     if (!prior || applyBtn.disabled) return hideSettings();
     accountWait = null;
-    accSel.value = prior.accountId;
+    const saved = [...accSel.options].find(o => o.value === prior.accountId && o.dataset.agent === prior.agent);
+    if (saved) saved.selected = true;
     userEditedSettings = prior.edited;
     void syncLocalChoice(prior);
     if (!localSelected()) showExecution(prior.agent, prior);
@@ -1998,10 +1990,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (!force && sig === lastSyncedTermSig) return;
     lastSyncedTermSig = sig;
     const agent = source?.agent || initAgent;
-    const options = lt && [...accSel.options].filter(o => o.dataset.agent === agent);
-    const account = options && (options.find(o => o.value === (lt.account?.id || baselineAccId)) || options[0]);
+    const options = [...accSel.options].filter(o => o.dataset.agent === agent);
+    const account = lt && (options.find(o => o.value === (activeAccount(lt) || baselineAccId)) || options.find(o => !o.disabled));
+    for (const option of options) option.label = option.textContent + (option === account ? ' · 현재' : '');
     if (source && !userEditedSettings) {
-      if (account) accSel.value = account.value;
+      if (account) account.selected = true;
       showExecution(agent, source);
     }
     if (settingsBar.hidden) return;
@@ -2010,7 +2003,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const accountId = account?.value ?? earlierSettings.accountId;
     if (source) earlierSettings = {agent,model,effort,serviceTier,accountId,edited:false};
     const label = lt ? '현재' : source ? '최근 실행' : '다음 전송 설정';
-    const name = [...accSel.options].find(o => o.value === accountId)?.textContent;
+    const name = options.find(o => o.value === accountId)?.textContent;
     $('[data-chat-saved]',settingsBar).textContent = [label, model || '기본 모델', effort, name].filter(Boolean).join(' · ');
   };
   settingsBtn.onclick = () => {
@@ -2024,9 +2017,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     accSel.focus({preventScroll:true});
   };
 
-  let baselineAccId = ltInit?.account?.id || `__cli__:${initAgent}`;
+  const activeAccount = t => t?.accountId || t?.account?.id || '';
+  let baselineAccId = activeAccount(ltInit) || `__cli__:${initAgent}`;
+  const accountChanged = (cfg,t) => cfg.agent !== (t.agent || baseAgent) || cfg.account !== (activeAccount(t) || baselineAccId);
   let meCtl = null, userEditedSettings = false, lastSyncedTermSig = '';
-  const termSigOf = t => t ? [t.id,t.startedAt,t.sessionId,t.agent,t.account?.id,t.model,t.effort,t.serviceTier].join('|') : '';
+  const termSigOf = t => t ? [t.id,t.startedAt,t.sessionId,t.agent,activeAccount(t),t.model,t.effort,t.serviceTier].join('|') : '';
   const getSelectedAgent = () => accSel?.selectedOptions?.[0]?.dataset?.agent || initAgent;
   const localSelected = () => getSelectedAgent() === 'local';
   const localReady = () => !!(localServer.value && localModel.value && localEffort.value);
@@ -2067,6 +2062,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (status && status.textContent !== origin) status.textContent = origin;
   };
   const checkLaunchChoice = () => {
+    const live = findLiveTerm();
+    if (accSel.value && accSel.selectedOptions[0]?.disabled && (!live || accountChanged(getConfig(),live))) return '계정 선택 필요';
     if (!needsAccount() && !(historyOnly() && localSelected() && !localReady())) return '';
     if (needsAccount() && candidateFailed) return '저장 계정을 확인하지 못했습니다. 연결 후 다시 시도하세요.';
     if (settingsBar.hidden) settingsBtn.click();
@@ -2092,11 +2089,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
     const lt = findLiveTerm();
     if (lt) {
-      const ltAgent = lt.agent || baseAgent;
-      const ltAcc = lt.account?.id || baselineAccId || `__cli__:${ltAgent}`;
-      const accChanged = cfg.account !== ltAcc && !(cfg.account === `__cli__:${ltAgent}` && !lt.account?.id);
       const fastDiff = cfg.agent === 'codex' && (cfg.serviceTier === 'fast') !== (lt.serviceTier === 'fast');
-      const dirty = accChanged || cfg.agent !== ltAgent || cfg.model !== (lt.model || '') || cfg.effort !== (lt.effort || '') || fastDiff;
+      const dirty = accountChanged(cfg,lt) || cfg.model !== (lt.model || '') || cfg.effort !== (lt.effort || '') || fastDiff;
       if (!dirty) userEditedSettings = false;
       paintApplyBtn(dirty, '선택한 계정 · CLI · 모델 · 추론 성능으로 대화를 이어서 다시 시작합니다');
     } else if (!activeConsolePid) {
@@ -2178,9 +2172,11 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const nextAg = getSelectedAgent();
     void syncLocalChoice();
     if (nextAg === 'local') return;
-    const accVal = accSel.value;
-    const accSaved = typeof readSavedAccountPref === 'function' ? readSavedAccountPref(accVal, nextAg) : null;
-    meCtl?.setCli(nextAg, accSaved?.model, accSaved?.effort, accSaved?.serviceTier);
+    const lt = findLiveTerm();
+    const saved = typeof readSavedAccountPref === 'function' ? readSavedAccountPref(accSel.value, nextAg) : null;
+    const pref = saved?.account && saved.account !== accSel.value ? null : saved;
+    if (lt && nextAg === (lt.agent || baseAgent) && !accountChanged(getConfig(),lt)) showExecution(nextAg,lt);
+    else meCtl?.setCli(nextAg, pref?.model || '', pref?.effort || '', pref?.serviceTier || '');
     syncApplyBtn();
     if (commandDraft[0]?.kind === 'CLI') {
       const draft = requestDraft();
@@ -2214,21 +2210,22 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const explicit = edited && accSel.value ? edited : null;
       const lt = findLiveTerm();
       const curTermAgent = lt?.agent || baseAgent;
-      const curAccFromResp = r.candidates.find((c) => c.current && (c.agent || 'claude') === curTermAgent);
-
-      const cliOrder = [curTermAgent, ...['claude', 'codex', 'agy'].filter((k) => k !== curTermAgent)];
+      const curAccFromResp = r.candidates.find(c => c.current && !c.sameAccount && (c.agent || 'claude') === curTermAgent);
+      const currentId = lt && (activeAccount(lt) || curAccFromResp?.id || `__cli__:${curTermAgent}`);
+      const cliOrder = new Set([curTermAgent, 'claude', 'codex', ...(state.features?.agy === false ? [] : ['agy'])]);
       const frag = document.createDocumentFragment();
       for (const cliKey of cliOrder) {
-        const list = r.candidates.filter((c) => (c.agent || 'claude') === cliKey);
+        const list = r.candidates.filter(c => c.id && (c.agent || 'claude') === cliKey);
+        if (cliKey === curTermAgent && currentId && !list.some(c => c.id === currentId))
+          list.unshift({label:'현재 계정',...lt.account,id:currentId,current:true,selectable:false});
         const og = document.createElement('optgroup');
         og.label = providerName(cliKey);
-        for (const c of list) {
-          const opt = new Option(`${c.label}${c.current ? ' · 현재' : ''}`, c.id);
-          opt.dataset.agent = c.agent || cliKey;
-          og.appendChild(opt);
-        }
-        if (!list.length || edited?.account === `__cli__:${cliKey}`) {
-          const opt = new Option(`${providerName(cliKey)} (기본 로그인)`, `__cli__:${cliKey}`);
+        const fallback = `__cli__:${cliKey}`;
+        if (!list.length || (edited?.account === fallback && !list.some(c => c.id === fallback)))
+          list.push({id:fallback,label:`${providerName(cliKey)} (기본 로그인)`});
+        for (const [index,c] of list.entries()) {
+          const opt = new Option(accountDisplayLabel(c,cliKey,index), c.id);
+          opt.disabled = c.selectable === false;
           opt.dataset.agent = cliKey;
           og.appendChild(opt);
         }
@@ -2242,16 +2239,16 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       accSel.replaceChildren(frag);
 
       const savedDefForInit = (!lt && typeof readSavedCliDefaults === 'function') ? readSavedCliDefaults(initAgent) : { account: '' };
-      const options = [...accSel.options];
+      const options = [...accSel.options].filter(o => !o.disabled);
+      const current = currentId && [...accSel.options].find(o => o.value === currentId && o.dataset.agent === curTermAgent);
       const accountOption = (cfg) => cfg && options.find(o => o.value === cfg.account && o.dataset.agent === cfg.agent);
       const savedAccOpt = savedDefForInit.account && accountOption({agent:initAgent,account:savedDefForInit.account});
       const saved = verifyAccount && !lt ? { agent:initAgent, account:expectedAccount } : savedPref?.agent === initAgent && savedPref;
-      const current = lt?.account?.id && { agent:curTermAgent, account:lt.account.id };
       const chosen = accountOption(explicit) || (explicit && options.find(o => o.dataset.agent === explicit.agent))
-        || accountOption(current) || (!lt && accountOption(saved))
-        || (curAccFromResp && accountOption({ account: curAccFromResp.id, agent: curAccFromResp.agent || 'claude' }))
+        || current || (!lt && accountOption(saved))
+        || (curAccFromResp && accountOption({ account: curAccFromResp.id, agent: curTermAgent }))
         || savedAccOpt || options.find(o => o.dataset.agent === initAgent) || options[0];
-      baselineAccId = curAccFromResp?.id || [...accSel.options].find((o) => o.dataset.agent === baseAgent)?.value || baselineAccId;
+      baselineAccId = currentId || options.find(o => o.dataset.agent === curTermAgent)?.value || baselineAccId;
       const wanted = explicit || saved;
       if (!lt && historyOnly() && wanted?.account && wanted.agent !== 'local'
         && !wanted.account.startsWith('__cli__:') && !accountOption(wanted)) {
@@ -2403,7 +2400,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     window.HUB_UX?.syncTopIconBadges?.({ term: lt, cwd: curCwd, sid });
     window.HUB_UX?.syncQuotaChip?.(connBarEl, {
       agent: lt?.agent || getSelectedAgent(),
-      accountId: lt?.account?.id || lt?.accountId || accSel?.value || '',
+      accountId: activeAccount(lt) || accSel?.value || '',
       term: lt,
       sid,
     });
@@ -2539,13 +2536,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
     directAccSel.onchange = null;
     // A fast Enter must not reuse the previous provider's selections.
-    directAccSel.replaceChildren(new Option(initAcc, initAcc));
+    directAccSel.replaceChildren(new Option('불러오는 중…', initAcc));
     directModelSel.replaceChildren(new Option(initModel || '자동 기본 모델', initModel));
     directEffSel.replaceChildren(new Option(initEff, initEff));
-    const [cands, cliOpts] = await Promise.all([
-      window.HUB_DIRECT_CLI.getCandidates(),
-      window.HUB_DIRECT_CLI.getCliOptions(),
-    ]);
+    const [cands, cliOpts] = await Promise.all([window.HUB_DIRECT_CLI.getCandidates(),window.HUB_DIRECT_CLI.getCliOptions()]);
     if (!current()) return;
     if (ag === 'gflow' && !cliOpts?.gflowEnabled && !state.agyBenefitsCli?.gflow) {
       directBar.hidden = true;
@@ -2986,7 +2980,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const recent = resume && recentSession(resume);
     const isIdeOnly = !!recent?.ideOnly;
     if (!lt && cfg.agent === 'agy') await ensureAgyWorkspace(recent).catch(e=>{ throw Object.assign(e,{delivery:'not-sent'}); });
-    const ltFastOnly = lt && cfg.agent === 'codex' && !pendingText && cfg.agent === (lt.agent || baseAgent) && (cfg.account === (lt.account?.id || baselineAccId || '__cli__:codex') || (cfg.account === '__cli__:codex' && !lt.account?.id)) && cfg.model === (lt.model || '') && cfg.effort === (lt.effort || '') && (cfg.serviceTier === 'fast') !== (lt.serviceTier === 'fast');
+    const keepAccount = !!lt && !accountChanged(cfg,lt);
+    const ltFastOnly = keepAccount && cfg.agent === 'codex' && !pendingText && cfg.model === (lt.model || '') && cfg.effort === (lt.effort || '') && (cfg.serviceTier === 'fast') !== (lt.serviceTier === 'fast');
     if (ltFastOnly && lt.exited === null && !lt.busy) {
       const r = await sendTerminalAction('/api/term/send', { id: lt.id, expectedStartedAt: lt.startedAt, expectedSessionId: lt.sessionId || undefined, text: cfg.serviceTier === 'fast' ? '/fast on' : '/fast off', submit: true, nativeSlash: true });
       if (r?.error) throw new Error(r.error); lt.serviceTier = cfg.serviceTier === 'fast' ? 'fast' : 'default';
@@ -2995,12 +2990,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     const needsSwitch = !!lt || cfg.agent !== baseAgent || isIdeOnly
       || (cfg.agent !== 'codex' && !!cfg.account && !cfg.account.startsWith('__cli__:'));
     if (needsSwitch) {
+      if (lt && (!lt.sessionId || !lt.startedAt)) throw Object.assign(new Error('첫 대화를 시작하고 세션 ID가 확인되면 실행 설정을 변경할 수 있습니다.'),{delivery:'not-sent'});
       const isCrossPlatform = cfg.agent !== (lt?.agent || baseAgent) || isIdeOnly;
-      const payload = { sessionId: resume || undefined, termId: lt?.id || undefined, account: cfg.account || `__cli__:${cfg.agent}`, requestedAgent: cfg.agent, model: cfg.model, effort: cfg.effort, ...(cfg.agent === 'codex' && cfg.serviceTier ? { serviceTier: cfg.serviceTier } : {}),
-        cont: false,
+      const payload = { sessionId: resume || undefined, termId: lt?.id || undefined, expectedStartedAt:lt?.startedAt, expectedSessionId:lt?.sessionId,
+        ...(keepAccount ? {keepAccount:true} : {}), account:cfg.account || `__cli__:${cfg.agent}`, requestedAgent:cfg.agent,
+        model:cfg.model, effort:cfg.effort, ...(cfg.agent === 'codex' && cfg.serviceTier ? {serviceTier:cfg.serviceTier} : {}),
         ...(isCrossPlatform && pendingText ? { followUp: pendingText, verifyFollowUp: true } : {}),
-        skip: true,
-        openMode: 'dashboard',
+        cont:false, skip:true, openMode:'dashboard',
       };
       const res = await runSwitchRequest(payload);
       if (res?.restored && res.term?.id) {
@@ -3521,11 +3517,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const launchChanged = existing => {
     const cfg = getConfig();
     const ltAgent = existing.agent || baseAgent;
-    const ltAcc = existing.account?.id || baselineAccId || `__cli__:${ltAgent}`;
     return cfg.agent !== ltAgent || userEditedSettings && (
       cfg.model !== (existing.model || '')
       || cfg.effort !== (existing.effort || '')
-      || (cfg.account !== ltAcc && !(cfg.account === `__cli__:${ltAgent}` && !existing.account?.id))
+      || accountChanged(cfg,existing)
     );
   };
   let resolvingArtifact = false;
@@ -3738,7 +3733,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const compareId = direct.compare ? `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 9)}` : '';
       // fitRep clears the visible controls with the submitted draft. Capture the actual selection first.
       const chosen = directAgentShown && targets.includes(directAgentShown) && !directBar.hidden
-        ? { agent:directAgentShown, account:directAccSel.value, model:directModelSel.value, effort:directEffSel.value } : null;
+        ? { agent:directAgentShown, account:directAccSel.value, label:directAccSel.selectedOptions[0]?.textContent, model:directModelSel.value, effort:directEffSel.value } : null;
       if (targets[0] === 'local' && !direct.pipeline && !direct.compare && (!chosen?.account || !chosen.model || directEffSel.disabled)) {
         return toast('로컬 LLM 서버와 모델을 확인한 후 다시 보내세요.');
       }
@@ -3771,14 +3766,13 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       }
       const runDirect = async (targetAg) => {
         const pref = window.HUB_DIRECT_CLI.getPref(targetAg);
-        const cfgAcc = window.__hubDelegationConfig?.accounts?.[targetAg] || '';
-        const cfgModel = window.__hubDelegationConfig?.models?.[targetAg] || '';
-        const cfgEff = window.__hubDelegationConfig?.efforts?.[targetAg] || '';
+        const {accounts,models,efforts} = window.__hubDelegationConfig || {};
         const current = chosen?.agent === targetAg ? chosen : null;
-        const chosenAcc = current?.account || cfgAcc || pref.account;
+        const chosenAcc = current?.account || accounts?.[targetAg] || pref.account;
+        const callLabel = label => accountDisplayLabel({id:chosenAcc,label},targetAg);
         const lastModel = targetAg==='agy' && pref.successAccount===chosenAcc ? pref.successModel : undefined;
-        const chosenModel = current?.model ?? (cfgModel || (lastModel ?? pref.model) || '');
-        const chosenEff = current?.effort ?? (cfgEff || pref.effort);
+        const chosenModel = current?.model ?? (models?.[targetAg] || (lastModel ?? pref.model) || '');
+        const chosenEff = current?.effort ?? (efforts?.[targetAg] || pref.effort);
         window.HUB_DIRECT_CLI.setPref(targetAg, { account: chosenAcc, model: chosenModel, effort: chosenEff });
         const callId = `dc-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
         if (beforeLock) beforeLock.callIds.push(callId);
@@ -3795,7 +3789,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           ts: startedAt,
           startedAt,
           agent: targetAg,
-          accountLabel: chosenAcc === 'auto' ? '자동 계정' : chosenAcc === 'default' ? '기본 로그인' : chosenAcc,
+          accountLabel: chosenAcc === 'auto' ? '자동 계정' : chosenAcc === 'default' ? '기본 로그인' : callLabel(current?.label),
           model: chosenModel,
           effort: chosenEff,
           question,
@@ -3851,9 +3845,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             signal: ac.signal,
             onMeta: (m) => {
               if (m.accountLabel) {
-                window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { accountLabel: m.accountLabel });
+                window.HUB_DIRECT_CLI.updateCall(sessionKey, callId, { accountLabel: callLabel(m.accountLabel) });
                 const header = ac.body?.closest('.msg-direct-a')?.querySelector('.direct-card-hd');
-                if (header) header.title = '계정: ' + m.accountLabel;
+                if (header) header.title = '계정: ' + callLabel(m.accountLabel);
               }
             },
             onDelta: (txt) => {
@@ -3874,7 +3868,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
             status: 'done',
             reply: finalReply,
             mainReview:r.mainReview,
-            accountLabel: r.accountLabel || undefined,
+            accountLabel: r.accountLabel ? callLabel(r.accountLabel) : undefined,
+            model: r.model || chosenModel, effort: r.effort ?? (r.model && r.model !== chosenModel ? '' : chosenEff),
             ms: r.ms || (Date.now() - startedAt),
           });
           syncConn();
@@ -4304,7 +4299,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       term, sid: resolveTermSessionId(term) || sid,
       cwd: term?.cwd || cwd,
       agent: userEditedSettings ? cfg.agent : term?.agent || cfg.agent,
-      accountId: userEditedSettings ? cfg.account : term?.account?.id || cfg.account,
+      accountId: userEditedSettings ? cfg.account : activeAccount(term) || cfg.account,
       openChatAction: (action, args) => action === 'android'
         ? openAndroidTestDevice(file => chatAttCtl.addFiles([file]))
         : openSlashChatAction(action, args, barHost, chatHost),

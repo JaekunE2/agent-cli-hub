@@ -9,6 +9,7 @@ pub struct Info{
     pub goal:super::goal::Goal,pub gemini:V,
     pub(super) title_rank:u8,pub(super) last_user_at:Option<u64>,
     pub(super) model:Option<super::model::Hint>,pub(super) declared_id:Option<String>,
+    pub(super) sample_len:u64,pub(super) extended:bool,
     pub cwd:String,pub title:String,pub first:String,pub auto:bool,
     pub ide_only:bool,pub observed_dirs:Vec<String>,
 }
@@ -22,8 +23,9 @@ pub fn row(agent:&str,line:&[u8],info:&mut Info,complete:bool)->Option<V>{
     let e:V=serde_json::from_slice(line).ok()?;
     event(agent,&e,info,complete,24000)
 }
-pub(super) fn indexed(agent:&str,line:super::work::Line,info:&mut Info)->Option<V>{
+pub(super) fn indexed(agent:&str,id:&str,line:super::work::Line,info:&mut Info)->Option<V>{
     let e:V=serde_json::from_slice(line.raw).ok()?;
+    if let Some(next)=super::model::event(agent,id,&e){info.model=next}
     let mut msg=event(agent,&e,info,true,24000);
     let log=info.work.as_mut()?;
     log.event(agent,&e,line,&mut msg,&mut info.goal);

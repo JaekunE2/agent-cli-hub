@@ -7,7 +7,7 @@ fn spec(t:&V,port:u16)->Result<V>{
     for k in ["title","model","effort"]{
         if t[k].is_string(){b[k]=t[k].clone()}
     }
-    if t["account"]["id"].is_string(){b["account"]=t["account"]["id"].clone()}
+    if let Some(id)=t["accountId"].as_str().or_else(||t["account"]["id"].as_str()){b["account"]=id.into()}
     prepare(t,&b,port)
 }
 pub(super) fn prepare(t:&V,b:&V,port:u16)->Result<V>{

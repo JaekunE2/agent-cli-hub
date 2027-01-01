@@ -1305,7 +1305,7 @@
         try {
           const { accounts } = await api('/api/projects/accounts?' + new URLSearchParams({ agent: cli.value }), { requireOk: true });
           if (generation !== request) return;
-          for (const row of accounts || []) account.add(new Option(row.label || row.id, row.id));
+          for (const [i,row] of (accounts || []).entries()) account.add(new Option(accountDisplayLabel(row,cli.value,i), row.id));
         } catch {
           if (generation !== request) return;
         }

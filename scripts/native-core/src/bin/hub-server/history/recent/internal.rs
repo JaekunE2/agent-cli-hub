@@ -2,11 +2,12 @@ use super::HashSet;
 use std::{sync::LazyLock,time::Duration};
 
 // An offline PTY must not prevent browsing the archive. Don't collect events on a list read.
-pub(in crate::history) async fn app_runs(hub:Option<&crate::Hub>)->HashSet<String>{
+pub(in crate::history) async fn app_runs(hub:Option<&crate::Hub>)->(HashSet<String>,Vec<super::V>){
     let mut hidden=HashSet::new();
-    let Some(h)=hub else{return hidden};
+    let Some(h)=hub else{return Default::default()};
     let read=h.host.display_snapshot(&h.auth.token,false);
-    let Ok(Ok((terms,_)))=tokio::time::timeout(Duration::from_millis(100),read).await else{return hidden};
+    let Ok(Ok((mut terms,_)))=tokio::time::timeout(Duration::from_millis(100),read).await else{return Default::default()};
+    h.host.observe_models(&h.auth.token,&mut terms);
     let mut visible=HashSet::new();
     for t in &terms{
         let Some(id)=t["sessionId"].as_str()else{continue};
@@ -15,7 +16,7 @@ pub(in crate::history) async fn app_runs(hub:Option<&crate::Hub>)->HashSet<Strin
         }else{visible.insert(id);}
     }
     hidden.retain(|id|!visible.contains(id.as_str()));
-    hidden
+    (hidden,terms)
 }
 
 pub(super) fn probe(agent:&str,cwd:&str,text:&str,named:bool)->bool{

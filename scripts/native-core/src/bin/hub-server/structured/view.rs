@@ -1,5 +1,6 @@
 use super::*;
 mod cursor;
+mod accounts;
 mod idle;
 pub use idle::notify;
 
@@ -13,7 +14,7 @@ pub async fn get(q: Params,remote: bool) -> Result<V> {
         return spawn_blocking(move|| {
             let mut v = disk::list(&q)?;
             if let Some(agent) = q.get("agent").filter(|s|!remote && cli::supports(s)) {
-                v["accounts"] = json!(cli::accounts(agent)?);
+                v["accounts"] = accounts::choices(agent)?;
             }
             Ok(v)
         }).await.map_err(|_| IO)?

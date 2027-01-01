@@ -1,5 +1,7 @@
 use super::*;
 mod live_cases;
+mod relay;
+mod window;
 const ID:&str="76543210-aaaa-4bbb-8ccc-111111111111";
 
 fn source(agent:&'static str,root:&std::path::Path)->Source{

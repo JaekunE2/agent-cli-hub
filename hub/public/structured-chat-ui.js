@@ -88,6 +88,14 @@ function openChatHandoff({ target, sessionId, termId }) {
   }).catch(error => { notice.textContent = error.message; });
 }
 
+function fillStructuredAccounts(select, rows, agent, preferred) {
+  const choices = structuredChoices(rows,agent,preferred);
+  select.replaceChildren(...choices);
+  const saved = choices.find(o => o.value === preferred);
+  if (preferred) select.selectedIndex = saved && !saved.disabled ? saved.index : -1;
+  return saved?.textContent;
+}
+
 async function openRunSettings(chat, button, composer, lockReason, apply) {
   const previous = $('[data-local-run-settings]', composer.parentElement);
   if (previous) { $('[data-run-close]', previous).click(); return; }
@@ -156,7 +164,7 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
     agent.disabled = applying || !!reason;
     account.disabled = agent.disabled || local || !ready;
     server.disabled = model.disabled = agent.disabled || !local || !ready;
-    submit.disabled = applying || !!reason || !configured;
+    submit.disabled = applying || !!reason || !configured || (!local && !selectedAccountChoice(account));
     effort.disabled = !local || submit.disabled;
     cli.disabled = fullFolderAccess.disabled = applying || !!reason;
     allowFileChanges.disabled = submit.disabled || reviewToggle.hidden;
@@ -213,10 +221,11 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
   server.onchange = loadModels;
   model.onchange = loadEfforts;
   effort.onchange = labelEffort;
+  account.onchange = updateControls;
   fullFolderAccess.onchange = updateControls;
   form.onsubmit = async event => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || (agent.value !== 'local' && !selectedAccountChoice(account))) return;
     applying = true;
     updateControls();
     try {
@@ -252,11 +261,12 @@ async function openRunSettings(chat, button, composer, lockReason, apply) {
         const { accounts } = await structuredGet({ agent: agent.value });
         if (seq !== sequence || !dialog.isConnected) return;
         const same = chat.agent === agent.value;
-        fill(account, accounts.map(a => [a.id, a.label]), same ? chat.account : '');
+        const selected = fillStructuredAccounts(account, accounts, agent.value, same ? chat.account : '');
         if (same) current.textContent = '현재 · ' + structuredLabels[chat.agent] + ' · ' +
-          (accounts.find(a => a.id === chat.account)?.label || '계정 확인 필요');
-        ready = configured = !!account.value;
-        notice.textContent = ready ? '' : '사용할 계정이 없습니다.';
+          (selected || '계정 확인 필요');
+        ready = accounts.length > 0;
+        configured = accounts.some(accountChoiceAllowed);
+        notice.textContent = configured ? '' : '사용할 계정이 없습니다.';
         $('[data-run-history]', dialog).textContent = same ? '이 대화의 다음 요청부터 적용됩니다.' :
           '다음 요청에 최근 대화 텍스트를 함께 보냅니다(최대 30개 메시지, 12,000자). 첨부 파일은 다시 선택하세요.';
         updateControls();
@@ -323,27 +333,32 @@ async function viewStructuredChat({ id, cwd = '', agent = '', group = '', prefer
     const label = structuredLabels[agent] || '에이전트';
     setBar(`<h2>${label} 채팅</h2>`);
     view.innerHTML = `<form class="chat-me-bar" data-structured-start>
-      <label class="chat-me-field">실행 계정 <select name="account">${selectOptions(accounts)}</select></label>
-      <button class="primary btn-sm" type="submit" ${accounts.length ? '' : 'disabled'}>새 대화</button>
+      <label class="chat-me-field">실행 계정 <select name="account" required></select></label>
+      <button class="primary btn-sm" type="submit" disabled>새 대화</button>
       <label class="chat-me-field">이전 대화 <select name="history"><option value="">대화 선택</option>
         ${selectOptions(chats.map(chat => ({ id: chat.id, label: chat.title || '새 대화' })))}</select></label>
       <span role="status"></span></form>`;
     const form = $('form', view), status = $('[role=status]', form);
-    if (preferredAccount && accounts.some(item=>item.id===preferredAccount)) form.elements.account.value = preferredAccount;
-    else if (preferredAccount) status.textContent = '이 채팅에서 사용할 계정을 다시 선택하세요.';
-    if (!accounts.length) status.textContent = '이 CLI에 등록되었거나 현재 활성인 계정을 확인하세요.';
+    const { account } = form.elements, button = $('button', form);
+    fillStructuredAccounts(account, accounts, agent, preferredAccount);
+    account.onchange = () => {
+      button.disabled = !selectedAccountChoice(account);
+      status.textContent = !accounts.some(accountChoiceAllowed) ? '이 CLI에 등록되었거나 현재 활성인 계정을 확인하세요.' :
+        button.disabled ? '이 채팅에서 사용할 계정을 다시 선택하세요.' : '';
+    };
+    account.onchange();
     form.elements.history.onchange = event => {
       if (event.target.value) select({ kind: 'structured', id: event.target.value });
     };
     form.onsubmit = async event => {
       event.preventDefault();
-      const button = $('button', form);
-      button.disabled = true;
+      if (button.disabled || !selectedAccountChoice(account)) return;
+      button.disabled = account.disabled = true;
       try {
         const chat = await structuredPost({ action: 'create', cwd, group, agent, account: form.elements.account.value });
         void refreshOverview();
         if (gen === viewGen) select({ kind: 'structured', id: chat.id });
-      } catch (error) { status.textContent = error.message; button.disabled = false; }
+      } catch (error) { status.textContent = error.message; button.disabled = account.disabled = false; }
     };
   } catch (error) { if (gen === viewGen) view.textContent = error.message; }
 }

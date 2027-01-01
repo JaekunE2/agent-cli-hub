@@ -2,6 +2,14 @@ use super::{reader::Reader,Source,parse::Info};
 use std::{path::PathBuf,time::SystemTime,sync::{Arc,Mutex},collections::VecDeque};
 type Shared=Arc<Mutex<Index>>;
 static RECENT:Mutex<VecDeque<(PathBuf,Shared)>>=Mutex::new(VecDeque::new());
+// Never build or wait on a transcript index to decorate a list.
+pub(super) fn model(src:&Source,size:u64)->Option<super::model::Hint>{
+    let shared=RECENT.try_lock().ok()?.iter().find(|(path,_)|path==&src.path)?.1.clone();
+    let index=shared.try_lock().ok()?;
+    if index.stamp!=Some(src.mtime)||index.size!=size||!index.complete()
+        ||index.info.declared_id.as_ref().is_some_and(|id|id!=&src.id){return None}
+    index.info.model.clone()
+}
 pub fn get(src:&Source)->Option<Shared>{
     let mut cache=RECENT.lock().ok()?;
     let item=cache.iter().position(|(path,_)|path==&src.path)

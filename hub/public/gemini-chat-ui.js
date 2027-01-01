@@ -56,6 +56,7 @@ async function viewGeminiChat({ id, cwd = '', group = '' }) {
 }
 
 function mountGeminiChat(view, chat, gen, accounts = []) {
+  const keyId = id => typeof id === 'string' && id && !/^(?:agyswap:|__cli__:|(?:agy-cli|default|local)$)/i.test(id);
   const title = $('#bar h2');
   if (title) title.innerHTML = sessionTitleHTML(chat.title || 'Gemini API');
   view.innerHTML = `<div class="chat-shell api-chat-workspace">
@@ -68,9 +69,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       </div>
       <div class="chat-me-bar" role="status" data-gemini-status hidden><span data-gemini-status-text></span><span class="typing-dots" aria-hidden="true" hidden><i></i><i></i><i></i></span></div>
       ${chat.readOnly || chat.cli ? '' : `<div class="chat-me-bar">
-        ${chat.id ? '' : `<label class="chat-me-field">Gemini API 키 <select data-gemini-account>
-          ${accounts.map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`).join('')}
-        </select></label>`}
+        ${chat.id ? '' : '<label class="chat-me-field">Gemini API 키 <select data-gemini-account></select></label>'}
         <label class="chat-me-field">현재 API 모델 <select data-gemini-model><option value="${esc(chat.model)}">${esc(chat.model)}</option></select></label>
       </div>
       <div class="chat-me-bar" id="gemini-cli-settings" hidden>
@@ -139,7 +138,10 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
   const settings = $('#gemini-cli-settings', view);
   const account = $('[data-gemini-account]', view);
   const model = $('[data-gemini-model]', view);
-  const getAccount = () => account?.value || chat.account;
+  if (account) account.replaceChildren(...accounts.filter(row => !row.googleLogin && keyId(row.id))
+    .map((row, i) => accountChoiceOption(row, 'gemini', i)));
+  const getAccount = () => account ? selectedAccountChoice(account)?.value
+    : !chat.googleLogin && keyId(chat.account) ? chat.account : '';
   let pending = false;
   let attachmentReady = false, attachmentLoading = false, attachmentFailed = false;
   const hasDraft = () => Boolean(input.value.trim() || attachmentReady);
@@ -219,7 +221,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
       if (choices.some(item => item.id === current)) model.value = current;
     } catch (error) { if (gen === viewGen) show(error.message); }
   };
-  if (account) account.onchange = loadModels;
+  if (account) account.onchange = () => { syncSend(); void loadModels(); };
   void loadModels();
   const restore = document.createElement('button');
   restore.type = 'button';
@@ -321,7 +323,7 @@ function mountGeminiChat(view, chat, gen, accounts = []) {
     () => ({agent:'gemini',cwd:chat.cwd}), () => form.requestSubmit(), {showButton:false,hubOnly:true});
   form.onsubmit = event => {
     event.preventDefault();
-    if (pending || send.disabled || (slash && slash.dispatch())) return;
+    if (pending || send.disabled || !getAccount() || (slash && slash.dispatch())) return;
     const text = input.value.trim(), files = attached.snapshot();
     window.hubMotion?.icon?.(send,'send');
     run({action:'send',text,model:model.value,attachments:files.map(item=>item.path)},

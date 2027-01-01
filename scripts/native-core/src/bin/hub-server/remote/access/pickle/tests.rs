@@ -6,7 +6,7 @@ mod quick;
 fn hub()->Hub{
     let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let host=crate::host::Pty{pid:0,port:0,chat:false,approval:false,launch:false,schedule_launch:false,
-        project:false,lifecycle:false,client};
+        project:false,lifecycle:false,client,models:Default::default()};
     Hub{port:0,boot_ms:0,relay:Arc::default(),host:Arc::new(host),auth:Arc::new(crate::auth::Keys::synthetic()),
         bus:tokio::sync::broadcast::channel(8).0,dashboard:crate::dashboard::Service::synthetic(),
         stopping:Arc::default(),stop:watch::channel(false).0}

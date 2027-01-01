@@ -34,7 +34,7 @@ pub fn options(doc:&mut V,b:&V) -> Result<()> {
     if doc["agent"]=="cursor" && !matches!(e,""|"auto"){return Err(UNSUPPORTED)}
     if model.starts_with('-') || model.len()>120 ||
         !model.bytes().all(|v|v.is_ascii_alphanumeric()||b"._:/+-[]".contains(&v)) ||
-        !matches!(e,""|"auto"|"minimal"|"low"|"medium"|"high"|"xhigh"|"ultra"|"max"){return Err(UNSUPPORTED)}
+        !(doc["agent"]=="codex"&&e=="persistent")&&!matches!(e,""|"auto"|"minimal"|"low"|"medium"|"high"|"xhigh"|"ultra"|"max"){return Err(UNSUPPORTED)}
     doc["model"]=json!(model);
     doc["effort"]=json!(if e=="auto"{""}else{e});
     Ok(())

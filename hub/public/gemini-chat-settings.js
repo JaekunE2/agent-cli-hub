@@ -5,19 +5,22 @@ function mountGeminiSettings(toggle, settings, hasDraft, onSwitch, onError) {
   const apply = $('button', settings);
   const agents = [['claude', 'Claude Code'], ['codex', 'Codex'], ['agy', 'Antigravity']];
   const enabled = agents.filter(([kind]) => kind !== 'agy' || state.features?.agy !== false);
+  const selected = () => selectedAccountChoice(account);
   const controller = createCliModelEffortController({
     modelPick: $('[data-chat-model-pick]', settings), allowCustomModel: false,
-    effortSel: $('[data-chat-effort]', settings), getAccount: () => account.value,
+    effortSel: $('[data-chat-effort]', settings), getAccount: () => selected()?.value || '',
   });
   let loaded = false;
   let loading = false;
   const sync = () => {
-    const kind = account.selectedOptions[0]?.dataset.agent;
+    const kind = selected()?.dataset.agent;
     if (kind) controller.setCli(kind);
     apply.disabled = !kind;
   };
   account.onchange = sync;
-  apply.onclick = () => onSwitch({ account: account.value, ...controller.getValues() });
+  apply.onclick = () => {
+    if (selected()?.dataset.agent) onSwitch({ account: account.value, ...controller.getValues() });
+  };
   toggle.onclick = async () => {
     settings.hidden = !settings.hidden;
     toggle.setAttribute('aria-expanded', String(!settings.hidden));
@@ -30,10 +33,10 @@ function mountGeminiSettings(toggle, settings, hasDraft, onSwitch, onError) {
         group.label = label;
         const candidates = (result.candidates || []).filter(item => item.agent === kind);
         const options = candidates.length ? candidates : [{ id: '__cli__:' + kind, label: label + ' (기본 로그인)', usable: true }];
-        for (const item of options) {
-          const option = new Option(item.label, item.id);
+        for (const [index, item] of options.entries()) {
+          const option = accountChoiceOption(item, kind, index);
           option.dataset.agent = kind;
-          option.disabled = !item.usable;
+          if (!item.usable) option.disabled = true;
           group.append(option);
         }
         return group;

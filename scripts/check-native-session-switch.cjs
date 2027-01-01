@@ -47,12 +47,25 @@ async function cases({h,key,dir,work,relay}){
   await post({...req,account:'default',expectedStartedAt:10});
   const log=()=>fs.readFileSync(file,'utf8').trim().split(/\r?\n/);
   a.deepEqual(log(),['alternate']);
+  const keep={...req,keepAccount:true,account:'default',requestedAgent:'claude',expectedSessionId:sid,
+    expectedStartedAt:result.term.startedAt,model:'sonnet',effort:'medium'};
+  for(const extra of [{expectedStartedAt:10},{expectedSessionId:alt},{requestedAgent:'codex'},{termId:''}]){
+    await post({...keep,...extra});
+  }
+  const changed=await post(keep,200);
+  a.equal(changed.term.model,'sonnet');
+  a.equal(changed.term.effort,'medium');
+  a.equal(changed.term.sessionId,sid);
+  a.equal(changed.account.id,'backup');
+  for(let i=0;i<50&&log().length<2;i++)await new Promise(r=>setTimeout(r,40));
+  a.deepEqual(log(),['alternate','alternate']);
+  a.ok(fs.readFileSync(work+'/model.log','utf8').includes('--model sonnet --effort medium'));
   const closed=await post({sessionId:alt,account:'default'},200);
   a.equal(closed.term.sessionId,alt);
   a.equal((await post({sessionId:alt,account:'default'},200)).term.id,closed.term.id);
   const sleep=JSON.parse(fs.readFileSync(dir+'/data/terms-sleep-0.json','utf8'));
   a.ok(!sleep.terms.some(t=>t.sessionId===sid));
-  await require('./native-session-switch-profile.cjs').check(dir,post);
+  await require('./native-session-switch-profile.cjs').check(dir,post,relay,work);
   console.log('PASS session-switch scope, idle restoration, role, stale generation, selected profile and duplicate checks');
 }
 cases.seed=ctx=>require('./native-session-switch-seed.cjs')({...ctx,sid,alt});

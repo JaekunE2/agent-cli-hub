@@ -41,7 +41,8 @@ module.exports={
   W5:`project-handoff-parity-api project-handoff-parity-browser project-delivery-phases project-delivery-results
   queue-edit-tabs-browser chat-work-undo-browser
   artifact-element-browser workspace-parity-browser transport-parity-browser
-  session-model-sync-browser session-group-folders-api session-group-folders-browser group-folder-resume
+  session-model-sync-browser session-account-label-browser account-choices-browser
+  session-group-folders-api session-group-folders-browser group-folder-resume
   terminal-reattach-browser terminal-reconnect-browser terminal-existing-restart terminal-existing-answer
   terminal-existing-log terminal-receipt-http-browser terminal-receipt-poll-browser terminal-receipt-wire-browser
   terminal-stream-receipt-browser terminal-trace-browser console-delivery-browser structured-delivery-browser

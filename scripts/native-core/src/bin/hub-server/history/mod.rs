@@ -81,7 +81,7 @@ async fn run(mut q:Params,chat:bool,remote:bool,api:bool,hub:SourceHub<'_>)->Rep
     let Ok(permit)=WORK.try_acquire()else{
         return (StatusCode::TOO_MANY_REQUESTS,Json(json!({"error":"대화 기록 조회 중입니다."})))
     };
-    let apps=if chat||api||q.get("includeInternal").is_some_and(|v|v=="1"){Default::default()}
+    let (apps,mut terms)=if chat||api{Default::default()}
         else{recent::internal::app_runs(hub).await};
     let auth=hub.map(|h|h.auth.clone());
     let mut value=tokio::task::spawn_blocking(move||{
@@ -89,7 +89,7 @@ async fn run(mut q:Params,chat:bool,remote:bool,api:bool,hub:SourceHub<'_>)->Rep
         if api||chat&&q.get("id").is_some_and(|s|gemini::valid(s)){
             return gemini::read(&q,remote,api)
         }
-        if !chat{return recent::list(&q,remote,&apps)}
+        if !chat{return recent::list(&q,remote,&apps,&mut terms)}
         let mut page=transcript::read_for(&q,remote,auth.as_ref().map(|k|k.token.as_str()))?;
         if !remote&&auth.is_some()&&page["etag"].is_string()&&q.get("directMode").is_some_and(|v|v=="delta"){
             crate::structured::attach_direct(q,&mut page);

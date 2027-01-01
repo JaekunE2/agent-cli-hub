@@ -75,7 +75,7 @@ async function switchRecommended(sid, termId = '', button = null) {
       toast(`계정은 전환됐지만 작업 재개 입력은 확인하지 못했습니다: ${res.deliveryError || '터미널을 확인하세요.'}`, 8000, 'danger');
       return;
     }
-    toast(`${res.account?.label || '추천 계정'} 계정으로 전환하고 작업을 이어갑니다.`);
+    toast(`${res.account ? accountDisplayLabel(res.account, res.account.agent, 0) : '추천 계정'} 계정으로 전환하고 작업을 이어갑니다.`);
   } catch (e) { toast(e.message || '계정 전환 요청에 실패했습니다.', 6000, 'danger'); }
   finally {
     recommendedSwitches.delete(key);
@@ -100,24 +100,28 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
   const srcAgent = r.sourceAgent || 'claude';
   const agentName = (a) => (a === 'codex' ? 'Codex' : a === 'agy' ? 'Antigravity / Gemini' : 'Claude Code');
   const pct = (v) => (v === null || v === undefined ? '<span class="up">?</span>' : `${bar(v, true)}<span class="up ${level(v)}">${Math.max(0, Math.round(100 - v))}%</span>`);
-  const current = r.candidates.find(c=>c.current && c.agent===srcAgent && !c.sameAccount);
-  const best = r.candidates.find(c=>c.best && c.usable && !c.current && (!workHandoff || c.agent!==srcAgent));
+  const indices = new Map();
+  const candidates = r.candidates.map(c => {
+    const agent = c.agent || srcAgent, index = indices.get(agent) || 0;
+    indices.set(agent, index + 1);
+    return { ...c, agent, name: accountChoiceLabel(c, agent, index),
+      enabled: c.usable && accountChoiceAllowed(c) && !c.current && !c.sameAccount };
+  });
+  const current = candidates.find(c=>c.current && c.agent===srcAgent && !c.sameAccount);
+  const best = candidates.find(c=>c.best && c.enabled && (!workHandoff || c.agent!==srcAgent));
   const remaining = v=>v==null?'—':Math.max(0,Math.round(100-v))+'%';
-  const rowHTML = (c) => `<label class="swrow${c.usable && !c.current ? '' : ' dis'}" data-agent="${esc(c.agent || 'claude')}">
-        <input type="radio" name="acc" value="${esc(c.id)}" data-agent="${esc(c.agent || 'claude')}" ${c.best ? 'checked' : ''} ${c.usable && !c.current ? '' : 'disabled'}>
-        <span class="swl" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          ${agentIcon(c.agent || 'claude')}
-          <span>${esc(sessionAccountAlias(c.label))}</span>
-          ${c.current ? `<span class="badge">${c.sameAccount ? '현재와 같은 계정' : '현재 실행 중'}</span>` : (c.active ? '<span class="badge ok">● AGY 활성</span>' : '')}
-          ${c.best ? '<span class="badge c">가장 여유</span>' : ''}
+  const rowHTML = (c) => `<label class="swrow${c.enabled ? '' : ' dis'}" data-agent="${esc(c.agent)}">
+        <input type="radio" name="acc" value="${esc(c.id)}" data-agent="${esc(c.agent)}" ${c === best ? 'checked' : ''} ${c.enabled ? '' : 'disabled'}>
+        <span class="swl" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;white-space:normal">
+          ${agentIcon(c.agent)}
+          <span>${esc(c.name)}</span>
+          ${c.current ? `<span class="badge">${c.sameAccount ? '현재와 같은 계정' : '현재 실행 중'}</span>` : ''}
+          ${c === best ? '<span class="badge c">가장 여유</span>' : ''}
         </span>
         <span class="swm">5h ${pct(c.fiveH)}</span><span class="swm">주 ${pct(c.weekly)}</span></label>`;
-  const samePlat = workHandoff ? [] : r.candidates.filter((c) => !c.agent || c.agent === srcAgent);
-  const crossPlat = r.candidates.filter((c) => c.agent && c.agent !== srcAgent);
-  if (workHandoff && !crossPlat.some(c => c.usable && !c.current)) {
-    body.textContent = '이어갈 수 있는 다른 CLI 계정이 없습니다.';
-    return;
-  }
+  const samePlat = workHandoff ? [] : candidates.filter(c => c.agent === srcAgent);
+  const crossPlat = candidates.filter(c => c.agent !== srcAgent);
+  const canSwitch = samePlat.some(c => c.enabled) || crossPlat.some(c => c.enabled);
   const meFieldsHTML = `<div class="pj-me-grid" style="margin:8px 0 2px">
     <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)">모델
       <select name="modelPick"></select>
@@ -130,18 +134,18 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
   </div><small data-cli-opt-hint class="ums" style="margin:0 0 4px"></small>`;
   body.innerHTML = `
     <div class="account-current">
-      <b>${esc(agentName(srcAgent))} · ${esc(sessionAccountAlias(current?.label || s?.accountLabel || '현재 계정'))}</b>
-      ${best ? `<span>추천 · ${esc(sessionAccountAlias(best.label))} · 5h ${remaining(best.fiveH)} · 주 ${remaining(best.weekly)}</span>` : ''}
+      <b>${esc(agentName(srcAgent))} · ${esc(current?.name || (s?.accountLabel ? accountDisplayLabel({ id:s.account, label:s.accountLabel }, srcAgent, 0) : '현재 계정'))}</b>
+      ${best ? `<span>추천 · ${esc(best.name)} · 5h ${remaining(best.fiveH)} · 주 ${remaining(best.weekly)}</span>` : ''}
     </div>
     ${s?.limit ? `<div class="err" style="padding:0 0 6px">${esc(s.limit.text)}</div>` : ''}
     ${workHandoff ? `<p>마지막 요청과 작업 폴더의 Git 변경을 전달합니다.${artifactPath ? ' 열린 산출물도 함께 전달합니다.' : ''}</p>` : '<div class="empty" style="padding:0 0 4px">숫자는 남은 한도(%) 기준입니다. 같은 플랫폼은 그대로 재개하고, 다른 플랫폼은 직전 맥락(handoff)을 자동 인계합니다.</div>'}
-    ${workHandoff && brief ? `<label><input type="checkbox" data-include-brief> 아래 작업을 전환 후 즉시 실행</label><label>인계 메모<textarea data-work-brief rows="3" maxlength="4000" style="width:100%">${esc(brief.slice(0,4000))}</textarea></label>` : ''}
+    ${canSwitch && workHandoff && brief ? `<label><input type="checkbox" data-include-brief> 아래 작업을 전환 후 즉시 실행</label><label>인계 메모<textarea data-work-brief rows="3" maxlength="4000" style="width:100%">${esc(brief.slice(0,4000))}</textarea></label>` : ''}
     <div class="swlist">
       ${samePlat.length ? `<div class="swgrp-hd">같은 플랫폼 · 즉시 재개</div>${samePlat.map(rowHTML).join('')}` : ''}
       ${crossPlat.length ? `<div class="swgrp-hd">다른 플랫폼 · 맥락 교차 인계</div>${crossPlat.map(rowHTML).join('')}` : ''}
     </div>
-    ${meFieldsHTML}
-    ${workHandoff ? '' : `<div class="row" style="gap:14px;padding:6px 0 2px;flex-wrap:wrap">
+    ${canSwitch ? meFieldsHTML : ''}
+    ${workHandoff || !canSwitch ? '' : `<div class="row" style="gap:14px;padding:6px 0 2px;flex-wrap:wrap">
       <span class="ums" style="font-weight:600;color:var(--text)">열기 위치:</span>
       <label class="row" style="gap:5px"><input type="radio" name="swMode" value="dashboard" checked> 대시보드 터미널</label>
       <label class="row" style="gap:5px"><input type="radio" name="swMode" value="external"> 외부 Windows 콘솔 창</label>
@@ -151,9 +155,14 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     <div id="swHint" class="empty" style="padding:4px 0 0"></div>`;
   const goBtn = $('#swGo', d);
   goBtn.closest('.drw-foot').prepend($('#swHint',d));
-  if (workHandoff && !$('input[name=acc]:checked:enabled', d)) $('input[name=acc]:enabled', d).checked = true;
-  if (goBtn) goBtn.disabled = !r.candidates.some((c) => c.best);
-  const initSelAcc = $('input[name=acc]:checked', d);
+  const selected = () => $('input[name=acc]:checked:enabled', d);
+  const first = $('input[name=acc]:enabled', d);
+  if (!first) {
+    $('#swHint',d).textContent = workHandoff ? '이어갈 수 있는 다른 CLI 계정이 없습니다.' : '사용할 계정이 없습니다.';
+    return;
+  }
+  if (workHandoff && !selected()) first.checked = true;
+  const initSelAcc = selected();
   const initSelAgent = initSelAcc?.dataset.agent || srcAgent;
   const swMeCtl = typeof createCliModelEffortController === 'function'
     ? createCliModelEffortController({
@@ -164,11 +173,11 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
       fastWrap: d.querySelector('[data-sw-fast-wrap]'),
       hintEl: d.querySelector('[data-cli-opt-hint]'),
       initialKind: initSelAgent,
-      getAccount: () => $('input[name=acc]:checked', d)?.value || '',
+      getAccount: () => selected()?.value || '',
     })
     : null;
   const updateHint = () => {
-    const sel = $('input[name=acc]:checked', d);
+    const sel = selected();
     if (goBtn) goBtn.disabled = !sel;
     const targetAgent = sel?.dataset.agent || srcAgent;
     const accSaved = (sel?.value && typeof readSavedAccountPref === 'function') ? readSavedAccountPref(sel.value, targetAgent) : null;
@@ -200,11 +209,11 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
   d.querySelectorAll('input[name=acc], input[name=swMode]').forEach((el) => (el.onchange = updateHint));
   updateHint();
   $('#swGo', d).onclick = async () => {
-    const acc = $('input[name=acc]:checked', d)?.value;
+    const sel = selected(), acc = sel?.value;
     if (!acc) return;
     const openMode = $('input[name=swMode]:checked', d)?.value || 'dashboard';
     const meVals = swMeCtl ? swMeCtl.getValues() : { model: '', effort: '', serviceTier: '' };
-    const targetAg = $('input[name=acc]:checked', d)?.dataset.agent || srcAgent;
+    const targetAg = sel.dataset.agent || srcAgent;
     if (typeof saveAccountPref === 'function') saveAccountPref({ account: acc, cli: targetAg, model: meVals.model, effort: meVals.effort, serviceTier: meVals.serviceTier || '' });
     else if (typeof saveCliDefaults === 'function') saveCliDefaults(targetAg, { account: acc, model: meVals.model, effort: meVals.effort });
     const go = $('#swGo', d); go.disabled = true; go.textContent = '전환 중…';
@@ -226,7 +235,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     if (!res.ok) { go.disabled = false; go.textContent = '이어하기'; if (!res.busy) body.insertAdjacentHTML('afterbegin', `<div class="err" style="padding:0 0 8px">${esc(res.error)}</div>`); return; }
     d.close();
     await refreshOverview();
-    const shortLabel = (res.account?.label || acc).replace(/@.*/, '');
+    const shortLabel = candidates.find(c => c.agent === targetAg && c.id === acc)?.name || accountDisplayLabel(res.account || { id:acc }, targetAg, 0);
     if (res.external) {
       toast(`${shortLabel} 계정으로 외부 콘솔 창에서 이어서 실행했습니다`);
     } else if (res.term) {

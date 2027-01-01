@@ -11,12 +11,14 @@ mod dashboard;
 pub(super) fn redact(row:&mut Value){term(row,false)}
 pub(super) fn term(row:&mut Value,full:bool){
     let root=full.then(||crate::git_review::code_alias(row)).flatten();
+    crate::history::model::for_relay(row);
     if let Some(fields)=row.as_object_mut(){
         fields.remove("codeRoot");
         if let Some(label)=root{fields.insert("codeRoot".into(),json!(label));}
         fields.remove("cwd");
         fields.remove("pid");
         fields.remove("account");
+        fields.remove("accountId");
         fields.remove("modelObserved");
         fields.remove("effortObserved");
         if let Some(mut card)=fields.remove("projectTask"){

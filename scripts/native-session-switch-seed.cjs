@@ -14,10 +14,9 @@ module.exports=({dir,work,sid,alt})=>{
   const meta={cmd:'claude.exe',agent:'claude',spawnedAt:10,sessionId:sid,cwd:work,hibernation:{sessionId:sid}};
   fs.writeFileSync(dir+'/terms-state-0.json',JSON.stringify({termSeq:120,savedAt:new Date().toISOString(),
     terms:[{id:'120',sessionId:sid,meta}]}));
-  const code=[
-    'const label=process.env.CLAUDE_CODE_OAUTH_TOKEN===\'mock-profile-secret\'?\'alternate\':\'default\';',
-    "require('node:fs').appendFileSync('switch.log',label+'\\n');",
-    "process.stdout.write('> ');setTimeout(()=>{},4500);"
-  ].join('');
-  fs.writeFileSync(dir+'/claude.cmd','@echo off\r\n"'+process.execPath+'" -e "'+code+'"\r\n');
+  const env={...process.env,SWITCH_CLI:dir+'/claude.exe',SWITCH_SOURCE:require('node:path').join(__dirname,'native-session-switch-stub.cs')};
+  require('node:child_process').execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    '$ErrorActionPreference="Stop";Add-Type -Path $env:SWITCH_SOURCE -OutputAssembly $env:SWITCH_CLI -OutputType ConsoleApplication'],
+    {env,windowsHide:true});
+  fs.copyFileSync(dir+'/claude.exe',dir+'/codex.exe');
 };

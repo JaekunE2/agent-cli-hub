@@ -23,7 +23,9 @@ module.exports=async({dir,h,key,id,meta,wait,row,spawn,post})=>{
     const saved=['gpt-5.3','xhigh',undefined,undefined];
     a.deepEqual(settings(await recent()),saved);
     a.deepEqual(settings(await overview()),saved);
-    a.deepEqual(settings(await recent({'x-real-ip':'192.0.2.1'})),[undefined,undefined,undefined,undefined]);
+    const projected=await recent({'x-real-ip':'192.0.2.1'});
+    a.deepEqual(settings(projected),saved);
+    a.ok(!projected.accountId&&!projected.account&&!projected.cwd);
     fs.writeFileSync(flag,'');
     await wait(async()=>(await overview())?.model==='gpt-5.4');
     a.deepEqual(settings(await overview()),['gpt-5.4','persistent',undefined,undefined]);

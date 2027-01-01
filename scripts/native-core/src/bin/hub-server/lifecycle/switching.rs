@@ -2,6 +2,11 @@ use super::*;
 mod select;
 mod resume;
 mod transfer;
+mod inline;
+
+fn current(t:&V)->&str{
+    t["accountId"].as_str().or_else(||t["account"]["id"].as_str()).filter(|id|!id.is_empty()).unwrap_or("default")
+}
 
 fn stale()->Reply{skip("세션 또는 계정이 변경되었습니다. 목록을 다시 확인하세요.")}
 pub(super) async fn local(State(h):State<Hub>,headers:HeaderMap,Json(b):Json<V>)->Reply{
@@ -35,7 +40,10 @@ async fn change(h:Hub,b:V,remote:bool)->Result<V>{
         return transfer::handoff(&h,&b,spec,account,prompt,remote).await
     }
     if b["workHandoff"]==true{return Err(stale())}
-    let (term,reused)=resume::apply(&h,&t,spec).await?;
+    let (term,reused)=if b["keepAccount"]==true&&t["agent"]=="codex"&&t["exited"].is_null(){
+        if !prompt.is_empty(){return Err(stale())}
+        inline::apply(&h,&t,&spec).await?
+    }else{resume::apply(&h,&t,spec).await?};
     let mut answer=json!({"ok":true,"term":term,"account":account,"existing":reused});
     if !reused&&!prompt.is_empty(){transfer::send(&h,&mut answer,prompt).await}
     crate::events::publish(&h.bus,"overview",&json!({}));

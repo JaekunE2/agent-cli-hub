@@ -326,12 +326,11 @@ async function openBranchDialog({ sid, atIndex = null, message = null, agent = '
   const loadAccounts = async () => {
     try {
       const tAg = agSel.value;
-      const r = await api(`/api/projects/accounts?agent=${encodeURIComponent(tAg)}`);
+      const list = (await api(`/api/projects/accounts?agent=${encodeURIComponent(tAg)}`)).accounts || [];
       if (agSel.value !== tAg || !d.isConnected) return;
-      const list = r.accounts || [];
-      accSel.innerHTML = `<option value="">기본 / 현재 활성 계정</option>` + list.map((a) => `<option value="${esc(a.id)}">${esc(a.label)}</option>`).join('');
+      accSel.innerHTML = `<option value="">기본 / 현재 활성 계정</option>` + list.map((a,i) => `<option value="${esc(a.id)}"${a.selectable === false ? ' disabled' : ''}>${esc(accountDisplayLabel(a,tAg,i))}</option>`).join('');
       const savedDef = typeof readSavedCliDefaults === 'function' ? readSavedCliDefaults(tAg) : { account: '' };
-      if (savedDef.account && list.some((a) => a.id === savedDef.account)) accSel.value = savedDef.account;
+      if (savedDef.account && list.some(a => a.id === savedDef.account && a.selectable !== false)) accSel.value = savedDef.account;
     } catch {}
     updateModeHint();
   };
@@ -1480,7 +1479,7 @@ async function requestSideChat(chat, payload) {
       res = await api('/api/transcript/sidechat', { method:'POST', body:payload, signal:ac.signal });
     }
     if (!res?.ok) throw new Error(res?.error || '응답 생성 실패');
-    const metaTag = res.accountLabel ? `\n\n_${res.accountLabel} · ${((res.ms || 0) / 1000).toFixed(1)}초_` : '';
+    const metaTag = res.accountLabel ? `\n\n_${accountDisplayLabel({id:payload?.account,label:res.accountLabel},payload?.agent || chat.agent)} · ${((res.ms || 0) / 1000).toFixed(1)}초_` : '';
     chat.history.push({ role:'assistant', text:(res.reply || chat.streamText) + metaTag });
   } catch (err) {
     chat.history.push({ role:'assistant', text:err.name === 'AbortError' ? '요청이 중단되었습니다.' : `⚠ ${err.message}` });

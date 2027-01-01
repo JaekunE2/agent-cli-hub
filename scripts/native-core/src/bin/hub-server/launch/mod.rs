@@ -44,10 +44,15 @@ pub async fn lookup(State(h):State<Hub>,headers:HeaderMap,Query(q):Query<HashMap
     run(h,b,false,q.get("poll").is_some_and(|v|v=="1"),false).await
 }
 fn forbidden()->Reply{(StatusCode::FORBIDDEN,Json(json!({"ok":false,"delivery":"not-sent","error":"Local access required"})))}
-pub(crate) async fn run(h:Hub,b:V,start:bool,poll:bool,relay:bool)->Reply{
+pub(crate) async fn run(h:Hub,mut b:V,start:bool,poll:bool,relay:bool)->Reply{
     if !h.host.launch{return error("PTY_UPDATE","터미널 호스트 업데이트가 필요합니다.")}
     if !b.is_object()||b["admin"]==true||relay&&b.get("remoteHost").is_some(){
         return invalid()
+    }
+    if relay&&text(&b["account"]).starts_with("acct-"){
+        let (agent,id)=(text(&b["kind"]).to_owned(),text(&b["account"]).to_owned());
+        let Ok(Some(key))=spawn_blocking(move||crate::store::accounts::resolve(&agent,&id)).await else{return invalid()};
+        b["account"]=key.into();
     }
     let debug=!relay&&b["kind"]=="cmd"&&b["debugPython"]==true;
     let result=tokio::spawn(async move{receipt::handle(h,b,start,poll,relay).await}).await;

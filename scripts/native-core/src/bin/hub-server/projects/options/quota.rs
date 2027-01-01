@@ -16,6 +16,13 @@ fn pct(v:&V)->Option<f64>{v.as_f64().filter(|n|(0.0..=100.0).contains(n))}
 
 pub(super) struct Report{data:std::sync::Arc<V>,agy:bool}
 impl Report{
+    pub(super) fn describe(&self,row:&mut V){
+        if self.agy{return}
+        if self.data["label"].is_string()&&(row["default"]==true||row["id"]=="default"||row["label"]==row["id"]||s(&row["label"]).contains(" 계정 ")){
+            row["label"]=self.data["label"].clone()
+        }
+        if !s(&self.data["plan"]).is_empty(){row["plan"]=self.data["plan"].clone()}
+    }
     pub(super) fn meter(&self,model:&str)->Option<Meter>{
         if self.agy{return agy::read(&self.data,model)}
         Some(meter::read(&self.data,model))
@@ -36,6 +43,8 @@ impl Report{
         !self.agy&&!other.agy&&self.data["alias"].is_u64()&&self.data["alias"]==other.data["alias"]
     }
 }
+mod choice;
+pub(crate) use choice::{decorate,unique};
 pub(super) fn constrain(agent:&str,id:&str,options:&mut Vec<String>)->V{
     let mut out=json!({});
     let Some(report)=snapshot().lookup(agent,id)else{return out};

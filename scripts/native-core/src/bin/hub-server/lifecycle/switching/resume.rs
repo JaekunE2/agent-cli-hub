@@ -11,11 +11,12 @@ pub(super) async fn apply(h:&Hub,t:&V,mut b:V)->Result<(V,bool)>{
         let existing=term["existing"]==true;
         return Ok((term,existing))
     }
-    let current=t["account"]["id"].as_str().unwrap_or("default");
+    let current=super::current(t);
     let alt=text(&b["account"]);
     let same=current==alt||current=="default"&&alt.starts_with("__cli__:");
     let live=t["exited"].is_null();
-    if live&&same&&["model","effort","serviceTier"].iter().all(|k|b.get(*k).is_none()||text(&t[*k])==text(&b[*k])){
+    let changed=b.as_object_mut().and_then(|m|m.remove("observedChange"))==Some(V::Bool(true));
+    if live&&same&&!changed&&["model","effort","serviceTier"].iter().all(|k|b.get(*k).is_none()||text(&t[*k])==text(&b[*k])){
         return Ok((public(t),true))
     }
     if !live&&(t["hibernation"]!=true||t["exited"]!=0){return Err(stale())}
@@ -32,7 +33,7 @@ pub(super) async fn apply(h:&Hub,t:&V,mut b:V)->Result<(V,bool)>{
     }).await.map_err(|_|offline())??;
     restart::swap(h,t,launch,live).await.map(|v|(v,false))
 }
-fn public(t:&V)->V{
+pub(super) fn public(t:&V)->V{
     let mut out=json!({});
     crate::term::keep_fast(t,&mut out);
     for k in ["id","sessionId","agent","title","startedAt","model","effort","status","account"]{

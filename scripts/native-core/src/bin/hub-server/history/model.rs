@@ -2,7 +2,10 @@ use super::{Source,V,json};
 
 mod live;
 mod sample;
-pub(super) use sample::latest;
+mod public;
+pub(super) use sample::{event,latest};
+pub(super) use live::active;
+pub(crate) use public::for_relay;
 pub(crate) use live::annotate;
 #[cfg(test)] mod tests;
 
@@ -18,26 +21,26 @@ impl Hint{
     }
 }
 
-fn valid(agent:&str,s:&str)->bool{
-    let codex=s.starts_with("gpt-")||s.starts_with('o')&&s.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
-    let claude=s.starts_with("claude-")||matches!(s,"opus"|"sonnet"|"haiku"|"fable");
-    let known=match agent{
-        "codex"=>codex,"claude"=>claude,
-        "agy"=>claude||s.starts_with("gemini-")||s.starts_with("gpt-oss-"),
-        _=>false,
-    };
-    known&&s.len()<=80&&s.bytes().all(|c|c.is_ascii_alphanumeric()||b".-[]_".contains(&c))
-        &&crate::redaction::clean(s,"")==s
+fn level(agent:&str,s:&str)->bool{
+    matches!(agent,"codex"|"claude"|"agy"|"cursor")&&matches!(s,"minimal"|"low"|"medium"|"high"|"xhigh"|"max"|"ultra")
+        ||agent=="codex"&&s=="persistent"
+}
+fn millis(ts:&V)->Option<u64>{
+    if let Some(n)=ts.as_u64().or_else(||ts.as_str()?.parse::<u64>().ok()){
+        return Some(if (1_000_000_000..10_000_000_000).contains(&n){n*1000}else{n})
+    }
+    let at=chrono::DateTime::parse_from_rfc3339(ts.as_str()?).ok()?;
+    u64::try_from(at.timestamp_millis()).ok()
 }
 
 // A newer model is one observation, never a patch over an older turn's effort.
 fn hint(agent:&str,row:&V,field:&str,ts:&V)->Option<Hint>{
-    let model=row[field].as_str()?;
-    if !valid(agent,model){return None}
+    let config=(agent=="codex"&&field=="model").then(||&row["collaboration_mode"]["settings"]);
+    let model=row.get(field).or_else(||config?.get("model"))?.as_str()?;
+    if !public::allowed(agent,model){return None}
     let effort=row.get("effort").or_else(||row.get("reasoning_effort"))
-        .and_then(V::as_str).filter(|s|matches!(*s,"minimal"|"low"|"medium"|"high"|"xhigh"|"max"|"ultra")
-            ||agent=="codex"&&*s=="persistent").map(str::to_owned);
-    let at=ts.as_u64().or_else(||chrono::DateTime::parse_from_rfc3339(ts.as_str()?).ok()
-        .and_then(|v|u64::try_from(v.timestamp_millis()).ok()));
+        .or_else(||config.filter(|v|v["model"]==model)?.get("reasoning_effort"))
+        .and_then(V::as_str).filter(|s|level(agent,s)).map(str::to_owned);
+    let at=millis(ts);
     Some(Hint{model:model.to_owned(),effort,at})
 }

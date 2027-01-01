@@ -20,6 +20,11 @@ pub(super) fn quota(data:&V,relay:bool)->V{
         if row["fiveH"].is_null()&&row["weekly"].is_null(){continue}
         for key in ["name","fiveHReset","weeklyReset","fiveHResetAt","weeklyResetAt"]{
             let s=text(&v[key]);
+            if relay&&!match key{
+                "fiveHResetAt"|"weeklyResetAt"=>chrono::DateTime::parse_from_rfc3339(s).is_ok(),
+                "name"=>crate::dashboard::relay::caption(s),
+                _=>s=="Quota available"||s.bytes().all(|x|x.is_ascii_digit()||b" dhm".contains(&x)),
+            }{continue}
             if !s.is_empty()&&s.len()<=140&&!s.contains(['@','\\','/'])&&
                 !s.chars().any(char::is_control)&&crate::redaction::clean(s,"")==s{row[key]=json!(s)}
         }

@@ -25,7 +25,7 @@ pub(crate) fn observe_usage(data:&V){
 }
 pub(super) fn parse(data:&V)->Rows{
     let mut found=vec![];
-    let mut identities:Vec<(&str,&str)>=vec![];
+    let mut identities:Vec<(&str,&str,&str)>=vec![];
     if data["available"]==true&&data["stale"]!=true{
         for a in list(&data["accounts"]).iter().take(200){
             let Some(agent)=provider(a)else{continue};
@@ -40,9 +40,16 @@ pub(super) fn parse(data:&V)->Rows{
                 "defaultClaude":agent=="claude"&&a["live"]==true&&s(&a["label"]).contains("Claude Code")});
             row["meters"]=V::Array(list(&a["meters"]).iter().take(40).map(|m|view::pick(m,"name usedPercent")).collect());
             let email=s(&a["email"]).trim();
+            let plan=crate::dashboard::account_plan(s(&a["plan"]));
+            row["plan"]=plan.into();
+            let label=s(&a["label"]);
+            let name=if crate::dashboard::default_label(label)||label==a["id"].as_str().unwrap_or(""){email}else{label};
+            if !name.is_empty(){
+                row["label"]=crate::store::accounts::display_name(name,s(&a["id"]),agent,found.len()).into();
+            }
             if !email.is_empty(){
-                let i=identities.iter().position(|(k,e)|*k==agent&&email.eq_ignore_ascii_case(e))
-                    .unwrap_or_else(||{identities.push((agent,email));identities.len()-1});
+                let i=identities.iter().position(|(k,e,p)|*k==agent&&email.eq_ignore_ascii_case(e)&&p.eq_ignore_ascii_case(plan))
+                    .unwrap_or_else(||{identities.push((agent,email,plan));identities.len()-1});
                 row["alias"]=json!(i);
             }
             found.push(Arc::new(row))

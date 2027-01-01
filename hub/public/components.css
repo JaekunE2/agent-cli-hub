@@ -2680,7 +2680,8 @@ dialog.dlg.artifact-preview { max-width:100%; max-height:100dvh; }
 .ac-add :is(summary,label) { padding-block:var(--sp-1); }
 .ac-add :is(#acHelp, .empty) { overflow-wrap:anywhere; font-size:12px; }
 #swHint { width:100%; margin:0; overflow:auto; max-height:23dvh; white-space:normal; font-size:12px; }
-#swBody .swl, #acBody .swl { overflow-wrap:anywhere; }
+#swBody .swl { overflow-wrap:anywhere; }
+#acBody .swl { overflow-wrap:anywhere; white-space:normal; }
 
 .account-menu.more-menu { width:min(304px, calc(100vw - 20px)); }
 .account-menu .mm-heading { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
@@ -2823,16 +2824,16 @@ dialog.dlg.artifact-preview { max-width:100%; max-height:100dvh; }
 .usage-reset-steps { margin-block:var(--sp-1); padding-inline-start:20px; line-height:1.6; }
 .usage-stale { padding:var(--sp-2); background:var(--panel2); border-inline-start:3px solid var(--warn); }
 .usage-page .row:has(#uSort) { flex-wrap:wrap; }
+@media (max-width:480px) { #view .usage-page .row:has(> #uFilter) { display:grid; grid-template-columns:minmax(0,1fr); } }
 .usage-page .uring-card { background:var(--panel); border:1px solid var(--line); border-radius:var(--radius-lg); padding:16px; margin-bottom:14px; }
 .usage-page .uring-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; margin-bottom:12px; }
 .usage-page .uring-head h2 { margin:0; font-size:15px; font-weight:700; }
 .usage-page .uring-head .ums { margin:2px 0 0; }
 .usage-page .uring-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(146px, 1fr)); gap:10px; }
 .usage-page .uring-stack { display:flex; flex-direction:column; gap:16px; }
-.usage-page .uring-grp { display:flex; flex-direction:column; gap:12px; padding:16px 18px; border-radius:var(--radius-lg); border:1px solid var(--line); background:color-mix(in srgb, var(--panel2) 45%, var(--panel)); }
-.usage-page .uring-grp-hd { display:flex; align-items:center; gap:9px; font-size:15.5px; font-weight:750; color:var(--fg); letter-spacing:-.01em; }
+.usage-page .uring-grp { display:flex; flex-direction:column; gap:12px; padding:16px 18px; border-radius:var(--radius-lg); border:1px solid var(--line); background:color-mix(in srgb, var(--panel2) 45%, var(--panel)); cursor:pointer; }
+.usage-page .uring-grp-hd { display:flex; align-items:center; gap:9px; font-size:15.5px; font-weight:750; color:var(--fg); letter-spacing:-.01em; list-style:none; }
 .usage-page .uring-grp-hd svg { width:18px; height:18px; flex:none; }
-.usage-page .uring-grp-hd { cursor:pointer; list-style:none; }
 .usage-page .uring-grp-hd > svg:last-child { margin-inline-start:auto; }
 .usage-page .uring-grp[open] > summary > svg:last-child { transform:rotate(90deg); }
 .usage-page .uring-grp[open] > summary { margin-block-end:var(--sp-3); }
@@ -2840,8 +2841,7 @@ dialog.dlg.artifact-preview { max-width:100%; max-height:100dvh; }
 .usage-page .uring-agy-list { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%,280px), 1fr)); gap:12px; }
 .usage-page .uring-subgrp { display:flex; flex-direction:column; gap:8px; padding:10px; border-radius:var(--radius-md); border:1px solid var(--line); background:color-mix(in srgb, var(--panel2) 55%, transparent); }
 .usage-page .uring-subhd { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:650; flex-wrap:wrap; }
-.usage-page .uring-grp { cursor:pointer; }
-.usage-page .uring-subhd > .uring-account-open { margin-inline-end:auto; font:inherit; color:inherit; padding:0; overflow-wrap:anywhere; }
+.usage-page .uring-subhd > .uring-account-open { margin-inline-end:auto; font:inherit; color:inherit; padding:0; max-width:100%; white-space:normal; text-align:start; overflow-wrap:anywhere; }
 .usage-page .uring-item { display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 8px; border-radius:var(--radius-md); border:1px solid transparent; background:var(--panel2); color:var(--fg); text-align:center; cursor:pointer; }
 .usage-page .uring-item[data-usage-card]:hover,
 .usage-page .uring-subgrp:is(:hover,:focus-within) { border-color:var(--line-strong); }

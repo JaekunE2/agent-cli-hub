@@ -304,7 +304,8 @@ function mountProjectLeader(project, button, panel) {
     if(planLabel.textContent!==caption)planLabel.textContent=caption;
     updateTarget();
     needsChoice = !planner;
-    const label = needsChoice ? '설계용 CLI 또는 API 선택' : [projectApiName(effective.agent), !settings && project.autoModel && '자동', effective.accountLabel || effective.serverLabel, effective.model,
+    const account = effective.accountLabel ? accountDisplayLabel(effective.accountLabel, effective.agent) : effective.serverLabel;
+    const label = needsChoice ? '설계용 CLI 또는 API 선택' : [projectApiName(effective.agent), !settings && project.autoModel && '자동', account, effective.model,
       effective.effort && (localEffortLabels[effective.effort] || effective.effort)].filter(Boolean).join(' · ');
     if (config.textContent !== label) { config.textContent = label; config.title = label; }
   };
@@ -1020,7 +1021,7 @@ function bindProjectSummary(dialog, project, output, task) {
     const alias = same && project.account && [...(account?.options || [])].find(o => o.value === project.account)?.textContent;
     const target = api ? (local ? selected('apiServer') : 'Hub API') :
       inheritedTask?.account && inheritedTask.account !== project?.account ? [...account.options].find(o => o.value === inheritedTask.account)?.textContent || '지정 계정' :
-      same ? alias || project.accountLabel || (project.account ? '프로젝트 계정' : '기본 로그인') : selected('account');
+      same ? alias || (project.accountLabel ? accountDisplayLabel(project.accountLabel, agent) : project.account ? '프로젝트 계정' : '기본 로그인') : selected('account');
     const auto = find('autoModel');
     if (!api && (inheritedTask?.autoModel || (!task && !choice && project?.autoModel) || (auto?.checked && !auto.disabled)))
       return [projectApiName(agent),target,'모델·추론 자동'].filter(Boolean).join(' · ');

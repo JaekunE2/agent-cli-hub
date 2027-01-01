@@ -1,7 +1,7 @@
 use super::{V,json,catalog,policy,Params,pack};
 use std::{collections::HashSet,time::Instant};
 pub(super) mod internal;
-pub fn list(q:&Params,remote:bool,apps:&HashSet<String>)->Option<V>{
+pub fn list(q:&Params,remote:bool,apps:&HashSet<String>,terms:&mut [V])->Option<V>{
     let t_start=Instant::now();
     let flag=|name:&str|q.get(name).is_some_and(|v|v=="1");
     let use_branches=flag("branches");
@@ -20,6 +20,8 @@ pub fn list(q:&Params,remote:bool,apps:&HashSet<String>)->Option<V>{
     let t_disc=Instant::now();
     let all=catalog::list(flag("fresh"))?;
     let discover_ms=t_disc.elapsed().as_millis() as u64;
+    let active=super::model::active(terms);
+    let mut extra_reads=16;
     let mut visit=|src:&super::Source|->Option<V>{
         let id=&src.id;
         if !seen.insert(id.clone()){return None}
@@ -29,7 +31,7 @@ pub fn list(q:&Params,remote:bool,apps:&HashSet<String>)->Option<V>{
         let count=edge["children"].as_array().map_or(0,Vec::len);
         scanned+=1;
         let t_prev=Instant::now();
-        let info=catalog::preview(src);
+        let info=catalog::recent(src,&mut extra_reads);
         preview_us+=t_prev.elapsed().as_micros() as u64;
         let info=info?;
         if info.gemini["cli"]==true{return None}
@@ -53,8 +55,11 @@ pub fn list(q:&Params,remote:bool,apps:&HashSet<String>)->Option<V>{
         if !remote{
             row["cwd"]=json!(info.cwd);
             row["firstPrompt"]=json!(info.first);
-            if let Some(hint)=&info.model{hint.apply(&mut row)}
         }
+        if let Some(t)=active.get(id.as_str()).filter(|t|t["agent"]==src.agent){
+            for key in ["model","effort"]{if t[key].is_string(){row[key]=t[key].clone()}}
+        }else if let Some(hint)=&info.model{hint.apply(&mut row)}
+        if remote{super::model::for_relay(&mut row)}
         if !parent.is_null()||count>0{
             row["branch"]=json!({"isBranch":!parent.is_null(),"parentSessionId":parent["parentSessionId"],
                 "parentTitle":parent["parentTitle"],"childCount":count});

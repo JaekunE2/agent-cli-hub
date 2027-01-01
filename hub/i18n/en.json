@@ -1,4 +1,5 @@
 {
+  "첫 대화를 시작하고 세션 ID가 확인되면 실행 설정을 변경할 수 있습니다.": "Start a conversation and wait for a session ID before changing launch settings.",
   "같은 대화 · 실행 터미널 열기 t:": "Same conversation · Open live terminal t:",
   "같은 대화의 실행 터미널을 여세요.": "Open the live terminal for this conversation.",
   "실행 창으로 보내기 · t:": "Send via live terminal · t:",

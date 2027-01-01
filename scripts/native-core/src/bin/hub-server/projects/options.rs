@@ -4,7 +4,7 @@ use std::sync::{LazyLock,Mutex};
 mod prefs;
 pub(crate) mod login;
 mod quota;
-pub(crate) use quota::{observe_usage,observe_swap};
+pub(crate) use quota::{observe_usage,observe_swap,decorate};
 pub(crate) mod candidates;
 pub(crate) async fn relay_catalog()->Reply{
     tokio::task::spawn_blocking(||{

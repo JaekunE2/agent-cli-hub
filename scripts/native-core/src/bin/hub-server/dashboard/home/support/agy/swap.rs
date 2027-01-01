@@ -1,6 +1,7 @@
 use super::*;
 mod list;
 mod cache;
+mod directory;
 mod executable;
 #[cfg(test)]mod tests;
 
@@ -32,4 +33,19 @@ pub(in crate::dashboard::home::support) fn change(b:Option<V>,terms:&[V])->Resul
     let skipped=terms.iter().filter(|t|b["restartOpen"]==true&&t["agent"]=="agy"&&t["exited"].is_null())
         .map(|t|json!({"oldId":t["id"],"reason":"실행 중인 터미널을 보존했습니다."})).collect::<Vec<_>>();
     Ok(json!({"ok":true,"account":picked,"accounts":items,"restartedTerms":[],"skippedTerms":skipped}))
+}
+
+pub(crate) fn google_logins(remote:bool)->Vec<V>{
+    let Some((items,false,false))=executable::find().and_then(|p|cache::listing(&p).ok())else{return vec![]};
+    let data=policy::load(CACHE);
+    directory::rows_for(&items,remote,data.as_deref().unwrap_or(&V::Null))
+}
+
+pub(super) fn relay_view(v:&mut V,data:&V){
+    let Some(bin)=executable::find()else{return};
+    v["swapAvailable"]=true.into();
+    let (items,pending,failed)=cache::listing(&bin).unwrap_or((vec![],false,true));
+    v["swapRefreshing"]=pending.into();
+    if failed{v["swapError"]="AGY 계정 목록을 업데이트하지 못했습니다.".into()}
+    if !pending&&!failed{v["swapAccounts"]=V::Array(directory::rows_for(&items,true,data))}
 }

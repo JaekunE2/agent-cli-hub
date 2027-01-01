@@ -1,6 +1,10 @@
 use super::*;
 use serde::{Deserialize,de::IgnoredAny};
 mod registry;
+mod display;
+mod directory;
+pub(crate) use directory::relay;
+pub(crate) use display::{display_name,remote_id,public_id,resolve};
 mod launch;
 mod child;
 pub(crate) mod profile;
@@ -66,22 +70,21 @@ fn filtered(agent:&str,items:&[Account])->Vec<V>{
     for row in items.iter().filter(|r|r.provider()==Some(agent)){
         if let Some(id)=row.id.as_deref(){*counts.entry(id).or_insert(0usize)+=1}
     }
-    items.iter().filter(|r|r.provider()==Some(agent)).filter_map(|row|{
+    items.iter().filter(|r|r.provider()==Some(agent)).enumerate().filter_map(|(i,row)|{
         let id=row.id.as_deref()?;
         if id.is_empty()||id.len()>128||matches!(id,"."|"..")||counts.get(id)!=Some(&1)||
             !id.bytes().all(|c|c.is_ascii_alphanumeric()||b"@._+-".contains(&c))||
             crate::redaction::clean(id,"")!=id{return None}
         let label=row.label.as_deref().map(str::trim).filter(|s|!s.is_empty()&&s.len()<=512&&
             !s.chars().any(char::is_control)&&!s.contains('\\')&&!s.contains("://")&&!s.starts_with('/')&&crate::redaction::clean(s,"")==*s).unwrap_or(id);
-        Some(json!({"id":id,"label":label}))
+        Some(json!({"id":id,"label":display_name(label,id,agent,i)}))
     }).collect()
 }
 pub(super) fn valid(agent:&str,id:&str)->bool{
     !id.is_empty()&&choices(agent).is_ok_and(|list|list.iter().any(|a|a["id"]==id))
 }
-pub async fn list(h:HeaderMap,Query(q):Query<Params>)->Reply{
-    local(&h)?;
-    let accounts=spawn_blocking(move||choices(q.get("agent").map_or("",String::as_str)))
-        .await.map_err(|_|unavailable())??;
-    Ok(Json(json!({"accounts":accounts})))
+pub async fn list(axum::extract::State(h):axum::extract::State<crate::Hub>,headers:HeaderMap,Query(q):Query<Params>)->Reply{
+    local(&headers)?;
+    crate::dashboard::warm_accounts(&h).await;
+    directory::list(q,false,true).await
 }

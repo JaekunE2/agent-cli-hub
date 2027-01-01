@@ -43,13 +43,17 @@ fn known(id:&str)->Option<Source>{
 pub fn lookup(id:&str)->Option<Source>{
     known(id).or_else(||list(false)?.get(id).cloned())
 }
-// Never discover sessions on an overview poll. Revalidate the selected file
-// and reuse the preview cache without opening the AGY summary database.
+// On a cold hub a reconnect can precede the first recent list. Prime the
+// catalog once, never rediscover an unknown session on every overview poll.
 pub(super) fn live_model(id:&str,agent:&str)->Option<super::model::Hint>{
-    let mut src=known(id)?;
+    let mut src=known(id).or_else(||{
+        if LIST.lock().ok()?.is_some(){return None}
+        list(false)?.get(id).cloned()
+    })?;
     if src.agent!=agent{return None}
-    src.mtime=src.file()?.metadata().ok()?.modified().ok()?;
-    let info=previews::get(&src)?;
+    let meta=src.file()?.metadata().ok()?;
+    src.mtime=meta.modified().ok()?;
+    let info=previews::get(&src,Some(meta.len()),&mut 1)?;
     if info.auto{return None}
     info.model
 }
@@ -61,7 +65,10 @@ pub(crate) fn current(id:&str)->Option<Source>{
 }
 mod previews;
 pub fn preview(src:&Source)->Option<Info>{
-    let mut summary=previews::get(src)?;
+    recent(src,&mut 0)
+}
+pub(super) fn recent(src:&Source,budget:&mut usize)->Option<Info>{
+    let mut summary=previews::get(src,None,budget)?;
     super::agy::enrich(src,&mut summary);
     Some(summary)
 }

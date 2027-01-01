@@ -2,6 +2,7 @@ use reqwest::{Client,redirect::Policy};
 use serde_json::Value;
 use std::{env,process::{Command,Stdio},io::{BufRead,BufReader},time::Duration};
 
+mod observer;
 type Error=Box<dyn std::error::Error+Send+Sync>;
 pub struct Pty{
     pub pid:u32,
@@ -13,6 +14,7 @@ pub struct Pty{
     pub project:bool,
     pub lifecycle:bool,
     pub(super) client:Client,
+    pub(super) models:observer::Cache,
 }
 impl Pty{
     pub async fn connect(port:u16,key:&str)->Result<Self,Error>{
@@ -36,8 +38,9 @@ impl Pty{
         };
         let client=Client::builder().no_proxy().redirect(Policy::none())
             .timeout(Duration::from_secs(3)).build()?;
-        let mut host=Self{client,pid,port,chat:false,approval:false,launch:false,schedule_launch:false,project:false,lifecycle:false};
+        let mut host=Self{client,pid,port,models:Default::default(),chat:false,approval:false,launch:false,schedule_launch:false,project:false,lifecycle:false};
         let info=host.info(key).await?;
+        host.models=observer::Cache::new(&info);
         host.chat=info["chatInput"]==true;
         host.approval=info["quickApproval"]==true;
         host.lifecycle=info["lifecycle"]==true;

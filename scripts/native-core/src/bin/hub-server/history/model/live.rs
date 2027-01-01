@@ -19,7 +19,19 @@ fn session(t:&V)->Option<&str>{
         &&t["restoring"]!=true&&matches!(t["agent"].as_str(),Some("codex"|"claude"|"agy"))).then_some(id)
 }
 
-// Only mutate the local overview copy, never launch settings or PTY metadata.
+// A recent row may use a single active terminal with the same session and agent.
+pub(in crate::history) fn active(terms:&mut [V])->std::collections::HashMap<&str,&V>{
+    annotate(terms);
+    let mut seen=std::collections::HashSet::new();
+    let mut out=std::collections::HashMap::new();
+    for t in terms.iter(){
+        let Some(id)=session(t)else{continue};
+        if seen.insert(id){out.insert(id,t);}else{out.remove(id);}
+    }
+    out
+}
+
+// Only mutate the response copy, never launch settings or PTY metadata.
 pub(super) fn update(terms:&mut [V],read:impl Fn(&str,&str)->Option<Hint>){
     let mut counts=std::collections::HashMap::new();
     for id in terms.iter().filter_map(session){*counts.entry(id.to_owned()).or_insert(0usize)+=1;}

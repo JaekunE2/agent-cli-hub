@@ -22,10 +22,11 @@ pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashM
     if !crate::sessions::local(&headers){return relay_overview(h,q,false).await}
     let t_total=std::time::Instant::now();
     let t_pty=std::time::Instant::now();
-    let Ok((terms,stream))=h.host.display(&h.auth.token).await else{
+    let Ok((mut terms,stream))=h.host.display(&h.auth.token).await else{
         recovery::lost();
         return (StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PTY unavailable"})))
     };
+    h.host.observe_models(&h.auth.token,&mut terms);
     let pty_ms=t_pty.elapsed().as_millis() as u64;
     tokio::task::spawn_blocking(move||{
     let t_dec=std::time::Instant::now();

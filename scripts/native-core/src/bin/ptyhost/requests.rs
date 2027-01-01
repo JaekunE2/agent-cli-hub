@@ -33,7 +33,7 @@ impl Host{
                 }
                 row
             };
-            return (200,json!({"pid":pid,"startedAt":self.started,"runtime":"rust","display":compact,
+            return (200,json!({"pid":pid,"startedAt":self.started,"runtime":"rust","display":compact,"modelObservation":true,
                 "snapshot":true,"chatInput":true,"quickApproval":true,"sessionLaunch":true,"projectLaunch":true,"scheduleLaunch":true,"streamReceipts":true,"hibernation":true,"lifecycle":true,"terms":s.terms.values().map(fields).collect::<Vec<_>>()}))
         }
         if path=="/buf"{

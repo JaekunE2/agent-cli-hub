@@ -2,6 +2,7 @@ use super::*;
 
 // Read at most one tail block, sharing the same read as Claude's custom title.
 pub(super) fn sample(src:&Source,r:&mut Reader,info:&mut Info){
+    info.sample_len=r.len();
     let start=r.len().saturating_sub(65536);
     let Some(data)=r.evidence(start,(r.len()-start)as usize)else{return};
     if info.declared_id.as_ref().is_none_or(|id|id==&src.id){

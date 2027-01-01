@@ -4,6 +4,9 @@ use serde_json::{json,Value as V};
 use std::{sync::Arc,env,fs,collections::HashMap,time::{Duration,Instant}};
 use tokio::sync::Mutex;
 mod launch;
+mod relay;
+pub(crate) use home::google_logins;
+pub(crate) use relay::plan as account_plan;
 pub(crate) fn watch(h:Hub){
     let svc=&h.dashboard;
     if !svc.auto||!svc.usage.local||svc.entry.is_none(){return}
@@ -32,6 +35,7 @@ pub(crate) mod system_extra;
 pub(crate) mod system_ops;
 pub(crate) mod local_proxy;
 pub async fn accounts(State(h):State<Hub>,req:axum::extract::Request)->(StatusCode,Json<V>){
+    if !crate::sessions::local(req.headers()){return denied()}
     let body=if req.method()==axum::http::Method::POST{
         let data=axum::body::to_bytes(req.into_body(),65536).await;
         let Some(v)=data.ok().and_then(|b|serde_json::from_slice::<V>(&b).ok()) else{
@@ -41,6 +45,14 @@ pub async fn accounts(State(h):State<Hub>,req:axum::extract::Request)->(StatusCo
     }else{None};
     let (code,data)=h.dashboard.usage.accounts(body).await;
     (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),Json(data))
+}
+
+// Reuse the dashboard cache. Choosing an account must still work when usage is offline.
+pub(crate) async fn warm_accounts(h:&crate::Hub){
+    if !h.dashboard.usage.local{return}
+    if let Ok(result)=tokio::time::timeout(std::time::Duration::from_millis(450),h.dashboard.usage.report(false)).await{
+        if result["data"]["available"]==true{crate::projects::options::observe_usage(&result["data"])}
+    }
 }
 
 pub struct Service{
@@ -85,11 +97,15 @@ impl Service{
         tokio::spawn(async move{service.start(true).await;});
     }
 }
-pub async fn usage(State(h):State<Hub>,Query(q):Query<HashMap<String,String>>)->Json<V>{
+fn denied()->(StatusCode,Json<V>){
+    (StatusCode::FORBIDDEN,Json(json!({"error":"로컬 허브에서만 사용할 수 있습니다."})))
+}
+pub async fn usage(State(h):State<Hub>,headers:axum::http::HeaderMap,Query(q):Query<HashMap<String,String>>)->(StatusCode,Json<V>){
+    if !crate::sessions::local(&headers){return denied()}
     let mut v=h.dashboard.usage.report(q.contains_key("force")).await;
     if v["refused"]==true{h.dashboard.recover()}
     crate::projects::options::observe_usage(&v["data"]);
-    Json(v["data"].take())
+    (StatusCode::OK,Json(v["data"].take()))
 }
 pub async fn start(State(h):State<Hub>)->(StatusCode,Json<V>){
     let v=h.dashboard.start(false).await;
@@ -97,17 +113,13 @@ pub async fn start(State(h):State<Hub>)->(StatusCode,Json<V>){
 }
 
 pub(crate) async fn relay(h:Hub)->Json<V>{
-    let mut data=h.dashboard.usage.report(false).await["data"].take();
+    let data=h.dashboard.usage.report(false).await["data"].take();
     crate::projects::options::observe_usage(&data);
-    if let Some(list)=data["accounts"].as_array_mut(){
-        for card in list{
-            if let Some(fields)=card.as_object_mut(){
-                fields.retain(|k,_|matches!(k.as_str(),"provider"|"ok"|"live"|"plan"|"meters"|"fetchedAt"));
-                for m in fields.get_mut("meters").and_then(V::as_array_mut).into_iter().flatten(){
-                    if let Some(f)=m.as_object_mut(){f.retain(|k,_|matches!(k.as_str(),"name"|"usedPercent"|"resetsAt"));}
-                }
-            }
-        }
-    }
-    Json(data)
+    Json(relay::view(&data))
+}
+pub(crate) fn default_label(raw:&str)->bool{
+    let lower=raw.to_ascii_lowercase();
+    let base=lower.strip_suffix(" (이 pc)").or_else(||lower.strip_suffix(" (this pc)")).unwrap_or(&lower);
+    matches!(base,""|"claude"|"claude code"|"chatgpt"|"codex"|"chatgpt / codex"|"cursor"|
+        "antigravity"|"antigravity ide / cli"|"gemini")
 }

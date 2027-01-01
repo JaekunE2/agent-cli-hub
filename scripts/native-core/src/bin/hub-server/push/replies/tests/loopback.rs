@@ -14,7 +14,7 @@ pub(super) async fn hub(sent:Arc<Mutex<Vec<V>>>)->Hub{
     tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
     let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let host=crate::host::Pty{pid:42,port,chat:true,approval:false,launch:false,schedule_launch:false,
-        project:false,lifecycle:false,client};
+        project:false,lifecycle:false,client,models:Default::default()};
     Hub{port:0,boot_ms:0,relay:Arc::default(),host:Arc::new(host),auth:Arc::new(crate::auth::Keys::synthetic()),
         bus:tokio::sync::broadcast::channel(8).0,dashboard:crate::dashboard::Service::synthetic(),
         stopping:Arc::default(),stop:tokio::sync::watch::channel(false).0}

@@ -13,7 +13,7 @@ static MODEL:LazyLock<Regex>=LazyLock::new(||Regex::new(concat!(
 )).unwrap());
 static EFFORT:LazyLock<Regex>=LazyLock::new(||Regex::new(
     r"(?i)^(?:reasoning )?effort (?:set|changed) to (minimal|low|medium|high|xhigh|max|ultra|persistent)\.?$").unwrap());
-pub(in crate::approval) fn settings(rows:&[String],agent:&str)->V{
+pub(crate) fn settings(rows:&[String],agent:&str)->V{
     let mut out=json!({});
     let mut below_prompt=true;
     for line in rows.iter().rev().filter(|s|!s.trim().is_empty()).take(8){

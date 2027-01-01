@@ -15,6 +15,7 @@ pub(crate) mod crash_recovery;
 pub(crate) mod gdrive;
 pub(crate) mod gflow;
 mod support;
+pub(crate) use support::google_logins;
 pub(crate) use support::preview::{request as preview_request,shutdown as close_previews,workspace_dir};
 pub(crate) use support::{converter,agy_benefits_router,research_router,gpu::{devices as gpu_devices,ticket as gpu_ticket}};
 type Reply=(StatusCode,Json<V>);

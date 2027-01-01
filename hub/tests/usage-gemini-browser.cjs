@@ -25,6 +25,7 @@ require('./phase-fixture.cjs')(()=>{},async({open,dir})=>{
     await p.locator('#acBody').waitFor({state:'detached'});
     await require('./usage-gemini-launch.cjs')(p,mock,dir);
     await require('./usage-gemini-refresh.cjs')(p,mock,use);
+    await require('./usage-gemini-remote.cjs')(p,mock,use,filter,dir);
     const sizes=await p.evaluate(()=>{
       const row={provider:'Gemini',type:'gemini',ok:true,label:'label@example.invalid'};
       const ok={...row,email:row.label},failed={...row,ok:false};
@@ -37,6 +38,6 @@ require('./phase-fixture.cjs')(()=>{},async({open,dir})=>{
     a.deepEqual(sizes,[2,2,1,2,2,2,2,2,1]);
     a.deepEqual(mock.unexpected,[]);
     await p.close();
-    console.log('PASS Gemini API, AGY managed logins, delayed quota and identity',width);
+    console.log('PASS Gemini API, AGY logins, delayed quota, read-only relay cards and identity',width);
   }
 }).catch(e=>{console.error(e.stack.split('?')[0]);process.exitCode=1});

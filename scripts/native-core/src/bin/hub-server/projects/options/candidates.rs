@@ -1,5 +1,6 @@
 use super::*;
 mod rank;
+mod google;
 use crate::{Hub,store::accounts,history};
 use axum::extract::State;
 pub(crate) async fn get(State(h):State<Hub>,headers:HeaderMap,Query(q):Query<Params>)->Reply{
@@ -7,6 +8,11 @@ pub(crate) async fn get(State(h):State<Hub>,headers:HeaderMap,Query(q):Query<Par
     read(h,q,false).await
 }
 pub(crate) async fn read(h:Hub,q:Params,remote:bool)->Reply{
+    crate::dashboard::warm_accounts(&h).await;
+    load(h,q,remote,true).await
+}
+pub(crate) async fn for_switch(h:Hub,q:Params)->Reply{load(h,q,false,false).await}
+async fn load(h:Hub,q:Params,remote:bool,display:bool)->Reply{
     let sid=q.get("id").cloned().unwrap_or_default();
     let tid=q.get("term").cloned().unwrap_or_default();
     let term=if !tid.is_empty()||!sid.is_empty(){
@@ -24,7 +30,17 @@ pub(crate) async fn read(h:Hub,q:Params,remote:bool)->Reply{
             }else{"claude"};
         }
         let mut rows=match accounts::candidates(){Ok(v)=>v,Err(err)=>return err};
-        let known=rank::apply(&mut rows,agent,&t,active,remote,&h.dashboard);
+        let known=rank::apply(&mut rows,agent,&t,active,&h.dashboard);
+        if display{
+            if h.dashboard.agy{google::add(&mut rows,agent,&t,active)}
+            quota::unique(&mut rows);
+            rows.sort_by_key(|r|r["agent"]!=agent);
+        }
+        if remote{
+            for row in &mut rows{
+                if row["googleLogin"]!=true{row["id"]=accounts::public_id(s(&row["agent"]),s(&row["id"])).into()}
+            }
+        }
         let mut body=json!({"candidates":rows,"sourceAgent":agent,"live":active,"fresh":active&&sid.is_empty(),
             "busy":t["status"]=="busy","where":t["id"].as_str().map(|v|format!("t:{v}")),
             "stale":!known,"usageAvailable":known});

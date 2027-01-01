@@ -184,6 +184,11 @@ async fn route(h:Hub,m:&Value)->Result<(StatusCode,Json<Value>),u16>{
             let Query(q)=Query::try_from_uri(&uri).map_err(|_|400u16)?;
             Ok(crate::history::extras::serve(h,uri.path(),q,true).await)
         }
+        ("GET","/api/projects/accounts") if m["role"]=="full"=>{
+            let Query(q)=Query::try_from_uri(&uri).map_err(|_|400u16)?;
+            crate::dashboard::warm_accounts(&h).await;
+            Ok(crate::store::accounts::relay(q,h.dashboard.agy).await)
+        }
         ("GET","/api/projects/cli-options") if m["role"]=="full"=>Ok(crate::projects::options::relay_catalog().await),
         ("GET","/api/switch/candidates") if m["role"]=="full"=>{
             let Query(q)=Query::try_from_uri(&uri).map_err(|_|400u16)?;

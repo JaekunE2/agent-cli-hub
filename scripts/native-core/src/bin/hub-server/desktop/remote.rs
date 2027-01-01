@@ -6,7 +6,9 @@ pub async fn relay_overview(h:Hub,q:HashMap<String,String>,full:bool)->Reply{
     let Ok((mut terms,stream))=h.host.display(&h.auth.token).await else{
         return (StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PTY unavailable"})))
     };
+    h.host.observe_models(&h.auth.token,&mut terms);
     tokio::task::spawn_blocking(move||{
+        crate::history::model::annotate(&mut terms);
         for row in &mut terms{
             crate::relay::term(row,full);
             if !full{if let Some(fields)=row.as_object_mut(){fields.remove("quickApprovalId");}}

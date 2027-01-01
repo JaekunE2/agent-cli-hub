@@ -3,13 +3,13 @@ mod questions;
 use std::{fs::File,io::{BufReader,BufRead,Read}};
 const MAX:u64=8*1024*1024;
 pub struct Reader{
-    input:BufReader<File>,end:u64,pos:u64,buf:Vec<u8>,agent:&'static str,
+    input:BufReader<File>,end:u64,pos:u64,buf:Vec<u8>,agent:&'static str,id:String,
 }
 impl Reader{
     pub fn open(src:&Source)->Option<Self>{
         let file=src.file()?;
         let end=file.metadata().ok()?.len();
-        Some(Self{input:BufReader::with_capacity(65536,file),end,pos:0,buf:vec![],agent:src.agent})
+        Some(Self{input:BufReader::with_capacity(65536,file),end,pos:0,buf:vec![],agent:src.agent,id:src.id.clone()})
     }
     pub fn seek(&mut self,pos:u64)->Option<()>{
         if self.pos!=pos{
@@ -61,7 +61,7 @@ impl Reader{
             }
         }
         let item=if complete&&info.work.is_some(){
-            parse::indexed(self.agent,super::work::Line{at:start,raw:line},info)
+            parse::indexed(self.agent,&self.id,super::work::Line{at:start,raw:line},info)
         }else{parse::row(self.agent,line,info,complete)};
         Some((start,complete,item))
     }
