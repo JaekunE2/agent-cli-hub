@@ -27,6 +27,20 @@ async fn bound_screen_request_retains_only_model_and_effort(){
 }
 
 #[test]
+fn legacy_screen_matches_workspace_above_notifications(){
+    let mut body=row();
+    let target=Target::from_row(&body).unwrap();
+    body["ok"]=true.into();
+    let path=std::env::temp_dir();
+    body["inputLines"]=json!(["› Improve this project",format!("GPT-6.3-Astra high · {}",path.display()),
+        "first notification","second · notification"]);
+    let result=screen::extract(&body,&target).unwrap();
+    assert_eq!(result,json!({"model":"gpt-6.3-astra","effort":"high"}));
+    body["inputLines"][0]="example in a previous turn".into();
+    assert_eq!(screen::extract(&body,&target),Some(json!({})));
+}
+
+#[test]
 fn subsequent_confirmation_does_not_reuse_previous_effort(){
     let mut t=row();
     let mut sample=Sample::default();

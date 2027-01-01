@@ -46,7 +46,13 @@ async function open() {
   async function verifyInstalled(){
     for(const name of files){
       const r=await context.request.get(base+'/'+name);
-      if(!r.ok()||!(await r.body()).equals(fs.readFileSync(path.join(__dirname,'../hub/public',name)))) {console.log('UI mismatch',name);throw Error();}
+      // The installer packages Git blobs (LF) while Windows checkouts can use CRLF.
+      const source=fs.readFileSync(path.join(__dirname,'../hub/public',name),'utf8');
+      if(!r.ok()||(await r.text()).replaceAll('\r\n','\n')!==source.replaceAll('\r\n','\n')) {
+        console.log('UI mismatch',name);
+        await browser.close();
+        throw Error();
+      }
       await r.dispose();
       loaded.add(name);
     }
