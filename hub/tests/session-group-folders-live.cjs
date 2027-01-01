@@ -1,0 +1,37 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async({ctx,call,post,url,session,save})=>{
+  const {source,defaultDir,shared,desk:[one,two],other}=ctx.data;
+  await require('./w1-visual-pty.cjs')(ctx,async spawn=>{
+    const root=await spawn({agent:'codex',sessionId:one,cwd:source});
+    const child=await spawn({windowParent:{termId:root.id,sessionId:one},parentStartedAt:root.startedAt});
+    const ignored=await spawn({agent:'codex',sessionId:other,operator:true});
+    await post({action:'assign',keys:['term:'+root.id,'term:'+ignored.id,'term:999999'],groupId:'desk'});
+    const before=await call(url);
+    a.equal(before.total,5);a.equal(before.editable,3);a.equal(before.running,2);a.equal(before.skipped,2);
+    const b=save(before.revision);
+    const result=await call(url,b);
+    a.equal(result.changed,3);a.equal(result.pending,2);a.equal(result.skipped,2);
+    await call(url,b,409);
+    const row=await call(session(one));
+    a.equal(row.revision,3);a.equal(row.primaryCwd,shared);
+    a.deepEqual(row.referenceDirs,[defaultDir]);
+    a.equal((await call(session(two))).primaryCwd,shared);
+    a.equal((await call('sessions/term:'+child.id+'/folders')).primaryCwd,shared);
+    a.equal((await call(session(other))).revision,0);
+    const active=(await call('overview')).terms.find(t=>t.id===root.id);
+    a.equal(active.cwd,source);a.equal(active.folderContext.hasPendingChanges,true);
+    a.equal(active.folderContext.primaryCwd,shared);
+    a.equal((await call(url,save((await call(url)).revision))).changed,0);
+    a.equal((await call(session(one))).revision,3);
+    const duplicate=await spawn({agent:'codex',sessionId:one,cwd:source});
+    const amb=await call(url);
+    a.equal(amb.editable,2);a.equal(amb.skipped,3);
+    await call(url,save(amb.revision,defaultDir));
+    await duplicate.exit();
+    a.equal((await call(session(one))).revision,3);
+    await ignored.exit();await child.exit();await root.exit();
+    await call(url,save((await call(url)).revision));
+    console.log('PASS group folders: alias, inherited child, pending, preserved references, protected and ambiguous');
+  });
+};

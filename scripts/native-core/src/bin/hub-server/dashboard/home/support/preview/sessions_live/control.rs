@@ -31,7 +31,9 @@ pub(in super::super) async fn control(h:Hub,b:&V,terms:&[V])->Result<V>{
     let live=if row.scope["term"].is_null()&&row.scope["sid"].is_null(){vec![]}else{
         h.host.display(&h.auth.token).await.map_err(|_|IO)?.0
     };
-    if !row.valid(&scope::checked(&row.scope,&live).await?){return Err(CONFLICT)}
+    let checked=scope::checked(&row.scope,&live).await?;
+    if !row.valid(&checked){return Err(CONFLICT)}
+    if row.player.session!=checked.session{row.player.session=None}
     row.detached=false;
     let result=manual::run(row,b,id).await;
     row.touched=Instant::now();

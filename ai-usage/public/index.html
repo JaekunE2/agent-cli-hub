@@ -44,7 +44,7 @@
   *::-webkit-scrollbar { width: 7px; height: 7px; }
   *::-webkit-scrollbar-track { background: transparent; }
   *::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 999px; }
-  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   body {
     margin: 0;
     background: var(--bg);
@@ -125,9 +125,9 @@
   .logo.agy { background: #fff; border: 1.5px solid #4285f4; }
   .logo.codex, .logo.openai-api { background: #fff; border: 1.5px solid #111111; }
   .who { min-width: 0; flex: 1; }
-  .who .name { font-weight: 650; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .who .name { font-weight: 650; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
   .who .meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .pill { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--surface-2); color: var(--muted); font-weight: 500; }
+  .pill { font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--surface-2); color: var(--text); font-weight: 700; }
   .headroom { text-align: right; flex: none; }
   .headroom .num { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
   .headroom .lbl { font-size: 11px; color: var(--muted); }
@@ -152,9 +152,12 @@
   .memo-hint { color: var(--muted); font-size: 11px; margin-top: 3px; }
   .notes { color: var(--muted); font-size: 12px; margin: 0; padding-left: 16px; }
   .error { color: var(--bad); font-size: 13px; background: color-mix(in srgb, var(--bad) 8%, transparent); border-radius: 8px; padding: 8px 10px; word-break: break-word; }
-  .card-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; border-top: 1px solid var(--line); padding-top: 9px; }
+  .registrations { margin-top: auto; font-size: 13px; }
+  .registrations summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .registrations section { display: grid; gap: 8px; margin-top: 10px; overflow-wrap: anywhere; }
+  .card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; border-top: 1px solid var(--line); padding-top: 9px; }
   .foot-actions { display: flex; gap: 6px; align-items: center; }
-  .empty { text-align: center; color: var(--muted); padding: 60px 20px; }
+  .grid > .empty { text-align: center; color: var(--muted); padding: 60px 20px; }
   .skeleton { height: 180px; border-radius: 14px; background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 50%, var(--surface) 100%); background-size: 200% 100%; animation: sh 1.2s infinite; border: 1px solid var(--line); }
   @keyframes sh { to { background-position: -200% 0; } }
 
@@ -368,25 +371,87 @@ function headroomOf(a) {
   return worst == null ? null : { remaining: 100 - worst, label: main ? `${main.name} 남음` : '가장 빠듯한 한도' };
 }
 
-function cardHtml(a) {
-  const h = headroomOf(a);
-  const headroom = h
-    ? `<div class="headroom"><div class="num ${level(100 - h.remaining)}">${Math.round(h.remaining)}%</div><div class="lbl">${esc(h.label)}</div></div>` : '';
-  const meta = [a.provider, a.email].filter(Boolean).join(' · ');
-  const body = a.ok
-    ? (a.meters.length ? a.meters.map(meterHtml).join('') : '<div class="sub">표시할 한도 정보가 없습니다</div>')
-      + (a.notes?.length ? `<ul class="notes">${a.notes.map((n) => `<li>${esc(String(n).replace(/(\d+)\.\d{4,}/g, (_, i) => Number(i).toLocaleString('en-US')))}</li>`).join('')}</ul>` : '')
-    : `<div class="error">${esc(a.error)}</div>`;
+const normalize = (value) => String(value || '').trim().toLowerCase();
+const isEmail = (value) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value);
+function planKey(a) {
+  const plan = normalize(a.plan);
+  return /^(?:oauth (?:token|토큰)|unknown|n\/a|-)$/.test(plan) ? '' : plan.replace(/^(?:chatgpt|codex)\s+(pro|plus)$/, '$1');
+}
+
+// Group only the view. Credentials, memos and actions stay with their original registrations.
+function displayAccounts(accounts) {
+  const groups = new Map();
+  for (const a of accounts) {
+    const provider = normalize(a.provider);
+    const email = normalize(a.email) || (a.ok === false ? normalize(a.label) : '');
+    const key = provider && isEmail(email) ? JSON.stringify([provider, email]) : a;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(a);
+  }
+  const result = [];
+  const org = (a) => {
+    const value = a.organization || a.org;
+    return String(a.organizationId || a.orgId || value?.id || value?.uuid || value?.name || value || '').trim();
+  };
+  const score = (a) => (a.ok ? 8 : 0) + (a.meters?.length ? 4 : 0) + (planKey(a) ? 2 : 0) + (a.live ? 1 : 0);
+  for (const group of groups.values()) {
+    // An unknown plan or organization must never bridge two distinct subscriptions.
+    const splitPlan = new Set(group.map(planKey).filter(Boolean)).size > 1;
+    const splitOrg = new Set(group.map(org).filter(Boolean)).size > 1;
+    const buckets = new Map();
+    for (const a of group) {
+      const key = JSON.stringify([splitPlan && planKey(a), splitOrg && org(a)]);
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(a);
+    }
+    for (const sources of buckets.values()) {
+      const best = sources.reduce((a, b) => score(b) > score(a) ? b : a);
+      const alias = sources.find((a) => {
+        const name = normalize(a.label);
+        return a.source !== 'auto' && name && name !== normalize(a.provider) && !isEmail(name) &&
+          !/^(?:chatgpt(?: *\/ *codex)?|codex|claude(?: code)?)$/.test(name);
+      });
+      const email = String(best.email || sources.find((s) => s.email)?.email || '').trim();
+      const label = alias?.label || (!shareMode && isEmail(email) ? email : best.label);
+      const subscription = sources.find((a) => a.ok && planKey(a)) || best;
+      const tier = planKey(subscription);
+      result.push({ ...best, label, email, plan: tier === 'pro' ? 'Pro' : tier === 'plus' ? 'Plus' : subscription.plan,
+        sources, live: sources.some((a) => a.ok && a.live) });
+    }
+  }
+  return result;
+}
+
+function registrationHtml(a) {
   const copyBtn = (!readOnly && a.hasSecret) ? `<button class="btn ghost small" data-copy="${esc(a.id)}">토큰 복사</button>` : '';
   const del = readOnly ? '' : (a.source === 'manual' ? `<button class="btn danger small" data-del="${esc(a.id)}">삭제</button>` : '<span>자동 감지</span>');
-  const bill = a.billing && (a.billing.at || a.billing.note)
-    ? `<div class="billing"><span class="bk">${esc(a.billing.label || '결제일')}</span><span class="bv">${esc(billingText(a.billing))}</span></div>` : '';
   const hasMemo = a.memo && a.memo.trim();
   const memo = readOnly
     ? (hasMemo ? `<div class="memo"><div class="memo-view" style="cursor:default">${esc(a.memo)}</div></div>` : '')
     : `<div class="memo ${hasMemo ? '' : 'empty'}" data-memo="${esc(a.id)}">
       <button class="memo-view" data-memoedit="${esc(a.id)}" title="클릭해서 메모 편집">${hasMemo ? esc(a.memo) : '+ 메모 추가'}</button>
     </div>`;
+  return `${memo}
+    <div class="card-foot"><span>${new Date(a.fetchedAt).toLocaleTimeString(document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR')} 조회</span><span class="foot-actions">${copyBtn}${del}</span></div>`;
+}
+
+function cardHtml(a, expanded) {
+  const h = headroomOf(a);
+  const headroom = h
+    ? `<div class="headroom"><div class="num ${level(100 - h.remaining)}">${Math.round(h.remaining)}%</div><div class="lbl">${esc(h.label)}</div></div>` : '';
+  const meta = [a.provider, normalize(a.email) !== normalize(a.label) && a.email].filter(Boolean).join(' · ');
+  const body = a.ok
+    ? (a.meters.length ? a.meters.map(meterHtml).join('') : '<div class="sub">표시할 한도 정보가 없습니다</div>')
+      + (a.notes?.length ? `<ul class="notes">${a.notes.map((n) => `<li>${esc(String(n).replace(/(\d+)\.\d{4,}/g, (_, i) => Number(i).toLocaleString('en-US')))}</li>`).join('')}</ul>` : '')
+    : `<div class="error">${esc(a.error)}</div>`;
+  const bill = a.billing && (a.billing.at || a.billing.note)
+    ? `<div class="billing"><span class="bk">${esc(a.billing.label || '결제일')}</span><span class="bv">${esc(billingText(a.billing))}</span></div>` : '';
+  const registrations = a.sources.length === 1 ? registrationHtml(a) : `
+    <details class="registrations"${expanded.has(a.sources[0].id) ? ' open' : ''}>
+      <summary>계정 관리<span> · ${a.sources.length}</span></summary>
+      ${a.sources.map((s) => `<section><b>${esc(s.label)} · ${s.ok ? (s.live ? '로그인됨' : '정상 조회') : '오류'}</b>
+        ${s.ok ? '' : `<div class="error">${esc(s.error)}</div>`}${registrationHtml(s)}</section>`).join('')}
+    </details>`;
   const isLive = a.live && a.ok;
   const liveBadge = isLive ? '<span class="live-badge">로그인됨</span>' : '';
   const isSoon = a.ok && (a.meters || []).some((m) => {
@@ -408,15 +473,14 @@ function cardHtml(a) {
     <div class="card-head">
       <div class="logo ${esc(a.type)}" aria-hidden="true">${LOGO[a.type] || SVG_BOT}</div>
       <div class="who">
-        <div class="name">${esc(a.label)} ${soonBadge} ${a.plan ? `<span class="pill">${esc(a.plan)}</span>` : ''} ${liveBadge}</div>
+        <div class="name"><span>${esc(a.label)}</span> ${a.plan ? `<span class="pill">${esc(a.plan)}</span>` : ''} ${liveBadge} ${soonBadge}</div>
         <div class="meta" title="${esc(meta)}">${esc(meta)}</div>
       </div>
       ${headroom}
     </div>
     ${body}
     ${bill}
-    ${memo}
-    <div class="card-foot"><span>${new Date(a.fetchedAt).toLocaleTimeString(document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR')} 조회</span><span class="foot-actions">${copyBtn}${del}</span></div>
+    ${registrations}
   </article>`;
 }
 
@@ -439,10 +503,12 @@ function render(data) {
   const tag = $('#shareTag');
   tag.hidden = !(shareMode || readOnly);
   tag.textContent = readOnly ? '보기 전용' : '공유용 · 내 PC 계정 제외';
-  const list = data.accounts;
+  const list = displayAccounts(data.accounts);
   $('#updated').textContent = `마지막 업데이트 ${new Date(data.generatedAt).toLocaleTimeString(document.documentElement.lang === 'en' ? 'en-US' : 'ko-KR')} · 계정 ${list.length}개`;
   if (!list.length) {
     $('#summary').innerHTML = '';
+    $('#filternote').textContent = '';
+    syncProviderOptions([]);
     $('#grid').innerHTML = '<div class="empty" style="grid-column:1/-1">감지된 계정이 없습니다. “계정 추가”로 등록하세요.</div>';
     return;
   }
@@ -460,8 +526,9 @@ function render(data) {
 
   syncProviderOptions(Object.keys(byProvider));
   const shown = applyFilterSort(list);
+  const expanded = new Set(Array.from(document.querySelectorAll('.registrations[open]'), (el) => el.querySelector('[data-memo]')?.dataset.memo));
   $('#grid').innerHTML = shown.length
-    ? shown.map(cardHtml).join('')
+    ? shown.map((a) => cardHtml(a, expanded)).join('')
     : '<div class="empty" style="grid-column:1/-1">조건에 맞는 계정이 없습니다.</div>';
 
   const f = filterState();
@@ -486,7 +553,7 @@ function applyFilterSort(list) {
     if (f.status === 'error' && a.ok) return false;
     if (f.status === 'tight' && !tightCount(a)) return false;
     if (f.q) {
-      const hay = `${a.label || ''} ${a.email || ''} ${a.provider || ''} ${a.plan || ''}`.toLowerCase();
+      const hay = [a.label, a.email, a.provider, a.plan, ...a.sources.flatMap((s) => [s.label, s.plan])].join(' ').toLowerCase();
       if (!hay.includes(f.q)) return false;
     }
     return true;
@@ -636,7 +703,7 @@ function openMemoEditor(id, box) {
   let settled = false;
   const finish = () => { if (settled) return; settled = true; editingMemo = null; if (lastData) render(lastData); };
   const save = async () => {
-    if (settled) return;
+    if (settled || ta.disabled) return; // disabling the focused editor also fires blur
     const text = ta.value.trim();
     if (text === current) return finish();
     ta.disabled = true;

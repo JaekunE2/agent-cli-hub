@@ -50,7 +50,6 @@ pub(super) async fn create(h:Hub,mut b:V,stamp:Option<String>,relay:bool)->Resul
                 if prior["skipPermissions"]==true&&prior["cwd"]==b["cwd"]&&
                     prior["account"]["id"].as_str().unwrap_or("default")==if account.is_empty(){"default"}else{account}{
                     inherited_cwd=Some(prior["cwd"].clone());
-                    b["skipPermissions"]=true.into();
                 }
             }
         }
@@ -63,13 +62,22 @@ pub(super) async fn create(h:Hub,mut b:V,stamp:Option<String>,relay:bool)->Resul
     }
     let prefs=if relay{None}else{crate::projects::options::launched(&b)};
     let port=h.port;
-    let body=spawn_blocking(move||prepare::spec(&b,&parent,stamp,port)).await.map_err(|_|invalid())?
+    let body=spawn_blocking(move||{
+        let sid=text(&b["resume"]);
+        if !relay&&!sid.is_empty()&&b["fork"]!=true&&b["isolateWorktree"]!=true&&b.get("folders").is_none()
+            &&crate::workspace::remember::managed(text(&b["kind"]),sid){
+            return prepare::managed_resume(&b,&parent,stamp,port)
+        }
+        if inherited_cwd.is_some(){b["skipPermissions"]=true.into()}
+        let body=prepare::spec(&b,&parent,stamp,port)?;
+        if inherited_cwd.is_some_and(|cwd|cwd!=body["cwd"]){return Err(changed())}
+        Ok(body)
+    }).await.map_err(|_|invalid())?
         .map_err(|(status,Json(mut reason))|{
             // No PTY start request has been sent. Release this reservation for a corrected retry.
             reason["delivery"]=json!("not-sent");
             (status,Json(reason))
         })?;
-    if inherited_cwd.is_some_and(|cwd|cwd!=body["cwd"]){return Err(changed())}
     let term=isolation::start(&h,body,isolated).await?;
     if let Some(value)=prefs.filter(|_|term["existing"]!=true){
         let _=spawn_blocking(move||crate::projects::options::remember(value)).await;

@@ -9,7 +9,8 @@ mod movie;
 pub(super) use movie::encoder;
 pub(super) struct Player{
     pub browser:Browser,pub worker:Option<node_app::NodeWorker>,pub entry:String,pub width:u32,pub height:u32,
-    movie:movie::Capture,dir:PathBuf,draft:style::Draft,served:Arc<std::sync::Mutex<std::collections::BTreeMap<String,[u8;32]>>>,
+    movie:movie::Capture,pub dir:PathBuf,draft:style::Draft,served:Arc<std::sync::Mutex<std::collections::BTreeMap<String,[u8;32]>>>,
+    pub session:Option<(String,String)>,
     pub actions:Vec<V>,pub selected:Vec<String>,pub key:String,pub binding:V,
 }
 pub(super) fn recipe(b:&V)->Result<V>{
@@ -44,7 +45,7 @@ impl Player{
                 Err(_)=>{drop(worker);return Err(IO)}
             };
             return Ok(Self{browser,worker:Some(worker),movie:None,dir,served:Default::default(),draft:Default::default(),
-                entry:entry.into(),width:1280,height:800,actions:vec![],selected:vec![],key:scope.keys[0].clone(),binding});
+                entry:entry.into(),width:1280,height:800,actions:vec![],selected:vec![],key:scope.keys[0].clone(),binding,session:scope.session});
         }
         let entry=match b["entry"].as_str(){
             Some("")=>"index.html",Some(entry)=>entry,None if b["entry"].is_null()=>"index.html",_=>return Err(BAD)
@@ -68,7 +69,7 @@ impl Player{
         });
         let browser=Browser::isolated(assets).await.map_err(|_|IO)?;
         Ok(Self{browser,worker:None,movie:None,dir:root,served,draft:Default::default(),entry:entry.into(),width:1280,height:800,actions:vec![],
-            selected:vec![],key:scope.keys[0].clone(),binding})
+            selected:vec![],key:scope.keys[0].clone(),binding,session:scope.session})
     }
     pub async fn restart_worker(&mut self)->Result<()>{
         let Some(mut worker)=self.worker.take() else{return Ok(())};

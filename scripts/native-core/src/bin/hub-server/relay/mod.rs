@@ -17,6 +17,8 @@ pub(super) fn term(row:&mut Value,full:bool){
         fields.remove("cwd");
         fields.remove("pid");
         fields.remove("account");
+        fields.remove("modelObserved");
+        fields.remove("effortObserved");
         if let Some(mut card)=fields.remove("projectTask"){
             if full&&card.is_object(){
                 card.as_object_mut().unwrap().retain(|k,v|match k.as_str(){

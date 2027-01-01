@@ -8,6 +8,7 @@ pub struct Info{
     pub(super) activity:Option<Box<super::extras::Activity>>,
     pub goal:super::goal::Goal,pub gemini:V,
     pub(super) title_rank:u8,pub(super) last_user_at:Option<u64>,
+    pub(super) model:Option<super::model::Hint>,pub(super) declared_id:Option<String>,
     pub cwd:String,pub title:String,pub first:String,pub auto:bool,
     pub ide_only:bool,pub observed_dirs:Vec<String>,
 }
@@ -41,6 +42,7 @@ pub(crate) fn event(agent:&str,e:&V,info:&mut Info,complete:bool,limit:usize)->O
             let message=(t=="response_item"&&p["type"]=="message").then(||content(&p["content"]));
             if complete{info.goal.observe(e,message.as_deref())}
             if t=="session_meta"{
+                info.declared_id=p.get("id").map(|v|v.as_str().filter(|s|super::files::valid(s)).unwrap_or("").to_owned());
                 info.cwd=text(&p["cwd"]).into();
                 let source=format!("{} {}",p["source"],p["originator"]).to_ascii_lowercase();
                 info.auto=source.contains("subagent")||source.contains("exec");

@@ -34,7 +34,7 @@ pub async fn overview(State(h):State<Hub>,Query(q):Query<std::collections::HashM
     let mut body=json!({
         "pluginState":crate::web::mobile::state(true),
         "attentionAvailable":attention.is_some(),"attention":attention.unwrap_or_default(),
-        "features":{"terminalKinds":crate::launch::terminal_kinds(),"localLlm":crate::local_llm::available(),"hibernation":h.host.lifecycle,"gitTargetReview":true,"agy":h.dashboard.agy,"projectRequests":true,
+        "features":{"sessionGroupFolders":true,"terminalKinds":crate::launch::terminal_kinds(),"localLlm":crate::local_llm::available(),"hibernation":h.host.lifecycle,"gitTargetReview":true,"agy":h.dashboard.agy,"projectRequests":true,
             "projectPlanApproval":true,"projectExecutionV3":true,"projectApiTasks":true,
             "projectAutoModel":true,"freshProjectRetry":h.host.project,"projectWiki":true,"projectWikiV2":true,"sessionIsolation":h.host.launch,"launchReceipts":h.host.launch,"codexChildLaunch":h.host.launch,"deliveryReceipts":h.host.chat,"deliveryLookup":h.host.chat,"receiptPolling":h.host.chat,"streamReceipts":stream,"manualUnread":available,"sharedReadReceipts":available,"completionBatch":available},
         "services":{"usage":h.dashboard.overview(),"hub":{"ok":true,"port":h.port,"pid":id(),"runtime":"rust"},

@@ -923,7 +923,7 @@ function mountManagedTermScreen(hostEl, { t, gen, chatHost = null, onHintTab = n
     btn.textContent = '이 세션 이어서 실행 ↻';
     const auto = document.createElement('input');
     auto.type = 'checkbox';
-    auto.checked = !IS_REMOTE && t?.skipPermissions === true && t.sessionId === info.sessionId;
+    auto.checked = !IS_REMOTE && t?.skipPermissions === true && t.sessionId === info.sessionId && !t.folderContext?.managed;
     const label = document.createElement('label');
     label.append(auto, ' YOLO 자동 승인');
     label.hidden = IS_REMOTE;

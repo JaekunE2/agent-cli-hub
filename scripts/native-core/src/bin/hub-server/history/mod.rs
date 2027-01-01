@@ -8,6 +8,7 @@ pub(crate) mod gemini;
 pub(crate) mod agy;
 mod goal;
 pub(crate) mod observed;
+pub(crate) mod model;
 pub(crate) mod cost;
 pub mod smart;
 pub(crate) mod catalog;
@@ -51,7 +52,7 @@ async fn pending(hub:SourceHub<'_>,probe:&V)->Option<V>{
     Some(json!({"pending":true,"agent":"claude","messages":[],"base":0,"total":0}))
 }
 pub async fn recent(axum::extract::State(h):axum::extract::State<crate::Hub>,headers:HeaderMap,Query(q):Query<Params>)->Reply{
-    serve_for(q,false,!crate::schedule_read::local(&headers),Some(&h)).await
+    serve_for(q,false,!crate::sessions::local(&headers),Some(&h)).await
 }
 pub async fn transcript(axum::extract::State(h):axum::extract::State<crate::Hub>,headers:HeaderMap,Query(mut q):Query<Params>)->Reply{
     if !headers.contains_key("host")||!crate::sessions::local(&headers){q.remove("directMode");}

@@ -10,7 +10,7 @@ function openProjectMemory(cwd, draft='', source='Hub', dirty=false) {
         <select data-mode aria-label="세션 자동 기록" hidden><option value="inherit">프로젝트 설정 따르기</option><option value="on">세션 ON</option><option value="off">세션 OFF</option></select>
       </div>
       <label hidden data-wiki-policy>공용 위키 자동 학습
-        <select><option value="">사용 안 함</option>
+        <select style="display:block;width:100%;margin:var(--sp-1) 0"><option value="">사용 안 함</option>
           <optgroup label="내 요청과 답변 요약"><option value="turn-codex">요청 + 답변 · Codex</option><option value="turn-claude">요청 + 답변 · Claude</option><option value="turn-agy">요청 + 답변 · AGY</option></optgroup>
           <optgroup label="답변 요약만"><option value="codex">답변만 · Codex</option><option value="claude">답변만 · Claude</option><option value="agy">답변만 · AGY</option></optgroup></select>
         <small>자동 기억이 켜진 세션에 적용됩니다. 선택한 내용을 허브 사용자와 공유하고 AI로 정리합니다.</small>
@@ -20,8 +20,9 @@ function openProjectMemory(cwd, draft='', source='Hub', dirty=false) {
         <small aria-live="polite" data-history-status></small>
       </div>
       <small class="muted" data-auto-info>자동 기록 설정 확인 중…</small>
+      <button type="button" data-skill-learning hidden aria-haspopup="dialog" style="min-height:var(--sp-10)">스킬 자동 학습</button>
       <div class="row" style="flex-wrap:wrap">
-        <select data-groups aria-label="세션 그룹" style="flex:1;min-width:0"><option value="">전체 그룹</option></select>
+        <select data-groups aria-label="세션 그룹" style="flex:1 1 9em;min-width:0"><option value="">전체 그룹</option></select>
         <button data-memory-wiki>기록 점검</button><button data-memory-shared>공용 LLM 위키</button><button data-graph aria-pressed="false">그래프</button><button data-reload>새로고침</button>
       </div>
       <div data-notes style="max-height:33vh;overflow:auto"></div>
@@ -76,9 +77,8 @@ function openProjectMemory(cwd, draft='', source='Hub', dirty=false) {
     historyBox.hidden=true;
     const result=await request('auto',extra);
     const policy=$('[data-wiki-policy]',d);
-    policy.hidden=true;
-    mode.hidden=true;
-    $('[data-auto-wrap]',d).hidden=true;
+    policy.hidden=mode.hidden=$('[data-auto-wrap]',d).hidden=true;
+    if(typeof bindMemorySkills==='function')bindMemorySkills(d,request,result.skills);
     if(result.disconnected){info.textContent='저장소 연결 해제됨';return}
     if(result.unavailable){
       info.textContent='홈·루트 폴더는 자동 저장하지 않습니다. 프로젝트 폴더를 선택하세요.';
@@ -86,20 +86,7 @@ function openProjectMemory(cwd, draft='', source='Hub', dirty=false) {
     }
     if(typeof result.enabled!=='boolean')throw Error('자동 설정을 읽을 수 없습니다.');
     if(result.wiki?.binding&&!result.wiki.readOnly){
-      policy.hidden=false;
-      const picker=$('select',policy);
-      const effAgent=result.wiki.effectiveAgent??result.wiki.agent??'';
-      picker.value=(result.wiki.includeRequest?'turn-':'')+effAgent;
-      if(result.wiki.inheritedDefault)status.textContent=`전역 기본값(${effAgent||'꺼짐'}) 적용 중`;
-      picker.onchange=()=>run(async()=>{
-        const includeRequest=picker.value.startsWith('turn-');
-        const agent=picker.value.replace(/^turn-/,'');
-        try{
-          if(agent&&!await confirmHubMessage('자동 기억이 켜진 세션의 '+(includeRequest?'새 요청과 답변 요약':'새 답변 요약')+'을 모든 허브 사용자와 공유하고 '+agent+'에 전송해 학습할까요? 기존 대화는 가져오지 않습니다.'))return;
-          await request('wiki-learning',{binding:result.wiki.binding,agent,includeRequest});
-          status.textContent=agent?(includeRequest?'새 요청과 답변 요약을 자동 학습합니다.':'새 완료 요약을 대기열에 등록합니다.'):'자동 학습을 껐습니다. 이미 등록된 작업은 대기열에서 중단할 수 있습니다.';
-        }finally{await auto()}
-      });
+      bindWikiLearning(policy,result.wiki,request,run,auto,status);
     }
     toggle.checked=result.enabled;
     historyBox.hidden=!result.wiki?.history||!result.enabled;

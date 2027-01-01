@@ -22,7 +22,7 @@ impl Prompt{
     pub fn resize(&mut self){self.resized=crate::state::now();self.dirty=true}
     pub fn output(&mut self,data:&str,agy:bool){
         self.dirty|=agy||!self.kind.is_empty()||data.contains(['›','❯','>','▶','●','◉','•','○','?','？'])||
-            ["Working","interrupted","Worked for","enter","Enter","Esc","esc","엔터","선택","Sign in","Login","press R","model","Model","effort","gpt-","mode","opus","sonnet"].iter().any(|w|data.contains(w))||stall::dirty(data);
+            ["Working","interrupted","Worked for","enter","Enter","Esc","esc","엔터","선택","Sign in","Login","press R","model","Model","effort","Effort","gpt-","GPT-","mode","opus","sonnet","·","│"].iter().any(|w|data.contains(w))||stall::dirty(data);
     }
     pub fn pending(&self)->bool{self.dirty||!self.kind.is_empty()}
     pub fn input(&mut self){

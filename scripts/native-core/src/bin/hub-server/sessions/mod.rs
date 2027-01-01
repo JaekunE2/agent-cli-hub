@@ -22,6 +22,9 @@ pub(crate) use group::{resources,assign_chat,assign_key};
 mod titles;
 mod favorites;
 mod summary;
+pub(crate) fn folder_index()->Result<V>{
+    Ok(summary::cached(false)?.1.clone())
+}
 pub(crate) fn portable_index(raw:&V)->Result<V>{summary::build(raw,false)}
 mod wiki;
 pub(crate) use wiki::portable as portable_wiki;
@@ -60,7 +63,10 @@ fn color(s:&str)->bool{s.len()==7&&s.starts_with('#')&&s[1..].bytes().all(|b|b.i
 pub(crate) fn decorate(body:&mut V,known:Option<&String>,remote:bool){
     titles::apply(body);
     if let Some(terms)=body["terms"].as_array_mut(){
-        if !remote{crate::workspace::display::annotate(terms,true)}
+        if !remote{
+            crate::workspace::display::annotate(terms,true);
+            crate::history::model::annotate(terms);
+        }
         for t in terms{crate::history::cost::annotate(t)}
     }
     if let Ok(g)=summary::cached(remote){

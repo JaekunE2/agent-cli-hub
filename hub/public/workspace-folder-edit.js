@@ -1,13 +1,13 @@
+async function pickWorkspaceFolder(initial, onPick) {
+  // The web picker calls onPick only on success. Closing it must not lock the editor.
+  if (!desktopBridge) return openFolderPickerDialog(initial || '', onPick);
+  const selected = await desktopBridge.pickFolder(initial || null);
+  if (selected) onPick(selected);
+}
+
 function workspaceFolderEditor(host, folders, run, save) {
   const paths = [...folders.referenceDirs];
   const canPick = Boolean(desktopBridge || typeof openFolderPickerDialog === 'function');
-  const pickFolderPath = async (initial) => {
-    if (desktopBridge) return desktopBridge.pickFolder(initial || null);
-    if (typeof openFolderPickerDialog === 'function') {
-      return new Promise((resolve) => openFolderPickerDialog(initial || '', (chosen) => resolve(chosen || null)));
-    }
-    return null;
-  };
   host.innerHTML = `<form class="folder-editor"><fieldset class="folder-fields">
     <label>주 폴더
       <div class="fp-input-row">
@@ -58,12 +58,13 @@ function workspaceFolderEditor(host, folders, run, save) {
       paint();
       reference.focus();
     }
-    if (button?.matches('[data-folder-pick]')) void run(fields, async () => {
+    if (button?.matches('[data-folder-pick]')) void run(fields, () => {
       const isPrimary = button.dataset.folderPick === 'primary';
-      const selected = await pickFolderPath(isPrimary ? primary.value : (reference.value || primary.value));
-      if (!selected || !form.isConnected) return;
-      if (isPrimary) primary.value = selected;
-      else add(selected);
+      return pickWorkspaceFolder(isPrimary ? primary.value : (reference.value || primary.value), selected => {
+        if (!selected || !form.isConnected) return;
+        if (isPrimary) primary.value = selected;
+        else add(selected);
+      });
     });
   });
   form.onsubmit = (event) => {

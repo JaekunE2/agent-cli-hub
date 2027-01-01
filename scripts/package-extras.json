@@ -98,6 +98,7 @@
   "hub/public/hub-update-ui.js",
   "hub/public/interactive-ux.js",
   "hub/public/memory-controls.js",
+  "hub/public/memory-skills.js",
   "hub/public/memory-search.js",
   "hub/public/memory-sources.js",
   "hub/public/memory-transcripts.js",

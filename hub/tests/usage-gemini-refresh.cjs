@@ -1,0 +1,41 @@
+'use strict';
+const a=require('node:assert/strict');
+module.exports=async(p,mock,use)=>{
+  const {result,active,standby,group}=mock;
+  const first={...active,groups:[]};
+  const matched={...result,swapAccounts:[first,standby],quota:{account:' NOVA@example.invalid ',groups:[group]}};
+  const queue=[{...result,swapRefreshing:true,swapAccounts:[active]},
+    {...result,swapRefreshing:true,swapAccounts:[{...first,name:'Pending'}]},matched];
+  mock.requests.length=0;
+  mock.reply=()=>queue.shift()||result;
+  await use(p.locator('.agy-active [data-agy-limit]'));
+  await p.waitForFunction(()=>state.agySwapRefreshing&&agyPollTimer!=null);
+  await require('./usage-gemini-accounts.cjs')(p,use);
+  await p.clock.fastForward(4600);
+  a.deepEqual(mock.requests,['POST /api/agy/usage','GET /api/agy/quota','GET /api/agy/quota']);
+  a.match(await p.locator('.agy-active').innerText(),/71%/);
+  a.doesNotMatch(await p.locator('.agy-standby').innerText(),/71%/);
+
+  let release;
+  const blocked=new Promise(resolve=>release=resolve);
+  const seen=p.waitForRequest(r=>r.url().includes('/api/agy/quota?force=1'));
+  mock.reply=tag=>tag.endsWith('force')?blocked:{...result,swapAccounts:[first,standby]};
+  await p.evaluate(()=>refreshUsage(true));await seen;
+  await p.evaluate(()=>openAgyUsage());
+  const done=p.waitForResponse(r=>r.url().includes('/api/agy/quota?force=1'));
+  release({...result,swapAccounts:[active],swapRefreshing:true});
+  await (await done).finished();await p.clock.fastForward(4600);
+  a.equal(await p.locator('.agy-standby').count(),1);
+  a.doesNotMatch(await p.locator('.agy-active').innerHTML(),/Foreign quota|Other quota|unrelated@|71%/);
+  a.equal(await p.evaluate(()=>agyPollTimer),null);
+  mock.reply=()=>({...result,swapAccounts:[]});
+  await use(p.locator('.agy-standby .usage-open'));
+  await use(p.locator('#drwAgyRef'));
+  await p.waitForFunction(()=>state.agySwapAccounts.length===0);
+  a.equal(await p.locator('.drw-panel').count(),0);
+  a.equal(await p.locator('.ucard').count(),1);
+  a.equal(await p.locator('[data-ufilt=all] .seg-cnt').textContent(),'1');
+  await p.evaluate(()=>{state.usageLegacyGrid=false;paintUsage()});
+  a.equal(await p.locator('[data-usage-card]').count(),1);
+  a.doesNotMatch(await p.locator('.usage-page').innerHTML(),/Foreign quota|Other quota|unrelated@/);
+};

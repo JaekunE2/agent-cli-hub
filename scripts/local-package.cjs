@@ -11,7 +11,7 @@ function safe(root,name){
   return file;
 }
 const newAssets=['mini.html','mini.css','mini.js','mini-hub.js','mini-sync.js','mini-window.js',
-    'memory-search.js','memory-sources.js','memory-transcripts.js','memory-day.js',
+    'memory-skills.js','memory-search.js','memory-sources.js','memory-transcripts.js','memory-day.js',
     'wiki-blocks.css','wiki-commands.js','wiki-events.js','wiki-images.js','wiki-insert.js','wiki-media.js','wiki-menu.js','wiki-move.js','wiki-render.js','wiki-widgets.js'];
 const locale='hub/i18n/en.json',additions=[...newAssets.map(file=>'hub/public/'+file),locale];
 function newAsset(root,name){

@@ -14,7 +14,7 @@ module.exports={
   vault-runners-browser sidebar-latency-browser sidebar-history-delete-browser workspace-scope-browser
   w1-visual-badges w1-visual-relay w1-visual-smart terminal-agy-browser terminal-ime-browser
   terminal-grid-browser terminal-long-stream-browser terminal-prompts-browser terminal-question-history-browser
-  quota-browser usage-existing-browser usage-existing-fast
+  quota-browser usage-identity-browser usage-gemini-browser usage-existing-browser usage-existing-fast
   sidebar-latency-sample astra-shell-browser astra-chat-browser astra-drawers-browser`.split(/\s+/),
   W2:`project-mobile-parity-browser schedule-legacy-browser schedule-legacy-edit schedule-legacy-state
   schedule-legacy-event schedule-legacy-timer scripts/check-native-schedule-timer
@@ -41,6 +41,7 @@ module.exports={
   W5:`project-handoff-parity-api project-handoff-parity-browser project-delivery-phases project-delivery-results
   queue-edit-tabs-browser chat-work-undo-browser
   artifact-element-browser workspace-parity-browser transport-parity-browser
+  session-model-sync-browser session-group-folders-api session-group-folders-browser group-folder-resume
   terminal-reattach-browser terminal-reconnect-browser terminal-existing-restart terminal-existing-answer
   terminal-existing-log terminal-receipt-http-browser terminal-receipt-poll-browser terminal-receipt-wire-browser
   terminal-stream-receipt-browser terminal-trace-browser console-delivery-browser structured-delivery-browser
@@ -49,8 +50,9 @@ module.exports={
   wiki-mermaid-theme-browser wiki-focus-browser wiki-english-browser wiki-blocks-browser wiki-all-browser wiki-style-relay-browser
   session-group-note-browser session-wiki-shortcut-browser wiki-lazy-browser wiki-relay-browser wiki-recovery-browser
   wiki-recovery-boundaries
-  memory-search-browser memory-share-browser memory-boundary memory-lookup memory-recall memory-budget
-  memory-learning memory-evidence memory-capabilities wiki-existing-browser wiki-existing-transcripts
+  memory-search-browser memory-share-browser memory-wiki-policy-browser memory-boundary memory-lookup memory-recall memory-budget
+  memory-learning memory-skills memory-skills-browser memory-skill-preview
+  memory-evidence memory-capabilities wiki-existing-browser wiki-existing-transcripts
   memory-slow-send memory-transcripts memory-transcripts-browser
   astra-wiki-browser astra-wiki-small astra-shared-browser wiki-components-browser wiki-insert-browser
   wiki-code-actions-browser astra-shared-mobile wiki-path-history wiki-shared-extra-browser

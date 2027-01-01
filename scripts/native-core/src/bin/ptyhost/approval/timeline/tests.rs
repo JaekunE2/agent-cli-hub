@@ -22,3 +22,49 @@ fn terminal_timeline_tracks_only_observed_changes(){
     m.update(&json!("unrelated"),&after,None,1);
     assert!(m.recent.is_empty());
 }
+
+fn screen(agent:&str,s:&str)->V{
+    settings(&s.lines().map(str::to_owned).collect::<Vec<_>>(),agent)
+}
+
+#[test]
+fn reads_provider_footers_and_confirmations(){
+    for (agent,line,model,effort) in [
+        ("codex","? for shortcuts · GPT-6.3-Astra persistent · 75% left","gpt-6.3-astra","persistent"),
+        ("codex",r"GPT-6.2-Sol minimal · D:\repo","gpt-6.2-sol","minimal"),
+        ("codex","│ model: gpt-6.3-astra max   /model to change │","gpt-6.3-astra","max"),
+        ("claude","⎿ Set model to sonnet (claude-sonnet-4-6) · high effort","claude-sonnet-4-6","high"),
+        ("agy","esc to cancel       Gemini 4 Carbon · medium","gemini-4-carbon-medium","medium"),
+    ]{
+        assert_eq!(screen(agent,line),json!({"model":model,"effort":effort}),"{line}");
+    }
+    assert_eq!(screen("agy","? for shortcuts   Orchestrator (Carbon)")["model"],"gemini-pro-orchestrator");
+    assert_eq!(screen("claude","Set model to Default (recommended)")["model"],"");
+}
+
+#[test]
+fn ignores_echoes_and_preserves_only_matching_effort(){
+    for line in ["› gpt-5.4 high · full access","gpt-5.4 high · example text",
+        "● Model changed to gpt-5.4","gpt-5.4 high","model: gpt-5.4","Opus 4.6 · high","gpt-5.4 high · full access\n› "]{
+        assert_eq!(screen("codex",line),json!({}),"{line}");
+    }
+    assert_eq!(screen("agy","gpt-6.3-astra"),json!({}));
+    let sid=json!("local");
+    let mut m=Monitor::default();
+    let mut row=json!({"sessionId":sid,"model":"gpt-5.3","effort":"low"});
+    for (s,expected) in [("gpt-5.3 high · full access","high"),("gpt-5.3 · full access","high"),
+        ("Effort changed to high\nModel changed to gpt-5.4",""),("› gpt-5.3","")]{
+        m.update(&sid,&screen("codex",s),None,1);
+        m.decorate(&mut row);
+        assert_eq!(row["effort"],expected,"{s}");
+    }
+    assert_eq!(row["model"],"gpt-5.4");
+    assert!(row["modelObserved"]==true&&row["effortObserved"]==true);
+    let mut fresh=Monitor::default();
+    let mut launch=json!({"sessionId":sid,"model":"gpt-5","effort":"low"});
+    fresh.update(&sid,&screen("codex","Model changed to gpt-5.3"),None,1);
+    fresh.decorate(&mut launch);
+    assert_eq!(launch["modelObserved"],true);
+    assert_eq!(launch["effort"],"");
+    assert!(launch["effortObserved"].is_null());
+}

@@ -10,6 +10,7 @@ pub fn answer(h:&HeaderMap,out:Result<V>,success:Code)->Reply{
         "FOLDER_EXISTS"=>(409,"이미 등록된 폴더입니다.","Folder already registered."),
         "FOLDER_NOT_FOUND"=>(404,"등록한 폴더가 없습니다.","Folder not registered."),
         "FOLDER_CHANGED"=>(409,"폴더가 바뀌었습니다. 다시 등록하세요.","Folder changed. Register it again."),
+        "GROUP_NOT_FOUND"=>(404,"그룹을 찾을 수 없습니다.","Group not found."),
         "SESSION_NOT_FOUND"=>(404,"세션이 없습니다.","Session not found."),
         "SESSION_READ_ONLY"=>(403,"읽기 전용 세션입니다.","This session is read only."),
         "SESSION_AMBIGUOUS"=>(409,"연결된 터미널을 확인하세요.","Check the linked terminals."),

@@ -45,4 +45,5 @@ module.exports=async({dir,work,sid,h,key,post,pty,terms,wait})=>{
   a.equal((await terms()).length,0);
   await require('./native-lifecycle-guards.cjs')({dir,id,meta,spawn,post,pty,row,wait,h});
   await require('./native-lifecycle-timeline.cjs')({dir,h,id,meta,wait,row,spawn,post});
+  await require('./native-lifecycle-model.cjs')({dir,h,key,id,meta,wait,row,spawn,post});
 };

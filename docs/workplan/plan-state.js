@@ -6,7 +6,7 @@ window.WORKPLAN_STATE = {
     "branch": "dev_rust",
     "worktreePath": ".",
     "sourcePrompt": "로컬 작업 요청 원문 (배포 제외)",
-    "updatedAt": "2027-01-01T12:15:12+09:00",
+    "updatedAt": "2027-01-01T14:24:00+09:00",
     "totalItems": 83,
     "activeItems": 80,
     "deferredItems": 3,
@@ -1157,7 +1157,7 @@ window.WORKPLAN_STATE = {
       "linkedItems": [
         66
       ],
-      "reason": "범용 브라우저 자동화 이후 검토"
+      "reason": "Hub 미리보기의 1280px·390px 검증을 모두 통과한 입력·클릭 절차는 #81에서 구현했다. 범용 브라우저 작업 학습은 보류한다."
     },
     {
       "id": "C5",
@@ -3614,7 +3614,7 @@ window.WORKPLAN_STATE = {
         "git-view 네이티브 체크 통과",
         "Playwright Git·위키 슬라이드 패널 확인"
       ],
-      "retryCount": 7,
+      "retryCount": 8,
       "retryNote": "",
       "workLog": [
         "2026-12-30: Track-D — git-review-ui.js(rust 런타임 folders 호출 복구, operator 409 가드), candidates.rs(empty edits 조기리턴 수정), chat-composer.js·components.css·styles.css(Git/위키 필·TOC·72ch)",
@@ -3637,7 +3637,9 @@ window.WORKPLAN_STATE = {
         "2027-01-01 01:07 KST · dev_rust 4d22b20f + 작업본 · pre_existing → verified_pass · HTML 서식 본문 Tab이 닫기로 이동하고 저장·삭제·복원 뒤 포커스가 사라짐. wiki-focus-browser 390/1280 × 그룹·프로젝트, 양방향 Tab·Esc·오류 복귀·중첩 대화상자, wiki-english-browser·wiki-recovery-boundaries 모두 exit 0.",
         "2027-01-01 01:28 KST · dev_rust 4d22b20f + 작업본 · 비교표 55화면으로 확장. 위키 12종 중 1280px의 상위 문서 경로 버튼 높이 23px 경고로 공통 토큰 높이와 모바일 44px 보완. Mermaid 라이트·다크·뉴럴·매트릭스·블랙과 OS 전환·렌더 경쟁·기존 SVG 및 내보내기 확인.",
         "2027-01-01 07:08 KST · dev_rust 4d22b20f + 작업본 · 13차 설치 후보의 wiki-english-browser.cjs 첫 실행이 13.686초 후 종료 코드 1을 반환했다. dist/qa/verification-<id>-verify-xWDejb.json. 이번 변경과의 관련성은 아직 미확정이다. 동일 파일과 시간 제한으로 원인과 재현 여부를 확인한다.",
-        "2027-01-01 07:16 KST · dev_rust 4d22b20f + 작업본 · 동일한 13차 ZIP과 대기 제한으로 wiki-english-browser 종료 0(24.07초). 390·1280px에서 영문 위키 내부 9개 구성 요소, 초안·이력·링크·휴지통·복구 재확인. 첫 실패 상세 원인은 미확정. verify-z3qG8b.json."
+        "2027-01-01 07:16 KST · dev_rust 4d22b20f + 작업본 · 동일한 13차 ZIP과 대기 제한으로 wiki-english-browser 종료 0(24.07초). 390·1280px에서 영문 위키 내부 9개 구성 요소, 초안·이력·링크·휴지통·복구 재확인. 첫 실패 상세 원인은 미확정. verify-z3qG8b.json.",
+        "2027-01-01 13:46 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · introduced · verified_fail → retry · session-group-folders-api의 GET 요청에 본문이 들어가 Request with GET/HEAD method cannot have body 오류가 발생했다. 조회 시 본문을 생략했다.",
+        "2027-01-01 13:46 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · session-group-folders-api, session-group-folders-browser, group-folder-resume, workspace-parity-browser 종료 0. 그룹 기본 폴더와 하위 세션 일괄 변경, 참조 유지, 동시 변경 거부, 실행 중 세션의 다음 시작 적용, 재시작 후 유지, 1280·390px를 확인했다."
       ],
       "checksDone": {
         "0": true,
@@ -3678,7 +3680,7 @@ window.WORKPLAN_STATE = {
         "cargo test(분류·승격·민감정보 필터)",
         "library 네이티브 테스트 통과"
       ],
-      "retryCount": 1,
+      "retryCount": 3,
       "retryNote": "",
       "workLog": [
         "2026-12-30: Track-D — library/config.rs·scan.rs·jobs/project.rs·project_memory/wiki.rs 공통 위키 전역 기본값(defaultAgent/defaultIncludeRequests, action: \"auto-learning\") 및 bind 시 기존 설정 보존 수정",
@@ -3686,7 +3688,11 @@ window.WORKPLAN_STATE = {
         "검증: build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0",
         "2026-12-31 18:05 KST · dev_rust 4d22b20f + 작업본 · memory-learning·memory-share-browser, library exit 0. 새 명시적 동의 후에만 허용 자료 승격, 수동 재색인은 프로젝트 한정. 공통 위키 미리보기와 저장 후 원본 유지.",
         "2026-12-31 22:08 KST · dev_rust 4d22b20f + 작업본 · pre_existing · 공용 문서 모호/없는 절 참조, 닫기 뒤 지연된 새 문서 대화상자, 외부 갱신 뒤 검색 0건에 무관한 본문이 표시됨. 링크·비동기·초기화 재현 후 재검사.",
-        "2026-12-31 22:47 KST · dev_rust 4d22b20f + 작업본 · 공용 문서 모호한/없는 절·비동기 취소·검색·초기화 검증. wiki-shared-extra 및 기존 astra-shared-browser/mobile 통과. 로딩 중 공유 비활성·활성 후 Enter 1회 및 원문 보존 memory-share-browser 22:41 Rust에서 재확인."
+        "2026-12-31 22:47 KST · dev_rust 4d22b20f + 작업본 · 공용 문서 모호한/없는 절·비동기 취소·검색·초기화 검증. wiki-shared-extra 및 기존 astra-shared-browser/mobile 통과. 로딩 중 공유 비활성·활성 후 Enter 1회 및 원문 보존 memory-share-browser 22:41 Rust에서 재확인.",
+        "2027-01-01 13:46 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · pre_existing · verified_fail → retry · 1.1.0과 해시가 같은 서버의 격리 검사에서 프로젝트 자동 학습을 꺼도 전역 AI와 요청 공유가 적용됐다. 명시적 해제와 상속을 분리했다.",
+        "2027-01-01 13:46 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · introduced · verified_fail → retry · memory-wiki-policy-browser 영어 390px에서 선택창이 137px 넘쳤다. 상속 표기를 줄이고 컨트롤 너비를 조정했다.",
+        "2027-01-01 13:46 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · memory-wiki-policy-browser 한영 1280·390px, memory-learning, memory-evidence, memory-share-browser, check-native-project-memory, check-native-library 종료 0. 전역 기본값 사용 중 프로젝트별 해제 시 새 원문·대기열 0건, 상속 확인 취소, 설정 경합 차단, 재시작 유지, 모의 AI 답변 정리와 중복 제외를 확인했다. 실제 계정 전송은 수행하지 않았다.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · 프로젝트 자동 기억과 공용 위키 상속·해제 및 세션 예외를 memory-wiki-policy-browser, memory-learning, memory-recall, memory-evidence로 재검사했다. 새 답변의 모의 정리·중복 제거와 프로젝트별 학습 동의를 확인했다. 운영 학습 설정과 위키는 변경하지 않았다."
       ],
       "checksDone": {
         "0": true
@@ -3800,7 +3806,10 @@ window.WORKPLAN_STATE = {
       "files": [
         "hub/public/chat-composer.js",
         "hub/public/usage-ui.js",
-        "hub/public/styles.css"
+        "hub/public/styles.css",
+        "hub/public/app.js",
+        "ai-usage/public/index.html",
+        "scripts/native-core/src/bin/hub-server/dashboard/home/support/agy/swap/"
       ],
       "tasks": [
         "채팅 입력바 근처에 현재 CLI 1줄 컴팩트 지표(예: \"5h 42% · 남음 58%\") 상시 배치",
@@ -3812,13 +3821,16 @@ window.WORKPLAN_STATE = {
       "verifications": [
         "Playwright 10%/85%/오프라인 상태 확인"
       ],
-      "retryCount": 0,
+      "retryCount": 1,
       "retryNote": "",
       "workLog": [
         "2026-12-30: Track-C — chat-composer.js accountId 전달, components.css .ux-quota-chip 기본/warn 스타일, usage-ui.js 85% 미만 숨김 제거 및 계정 매칭 수정",
         "검증: build-fast -Release -Target server exit 0 (702.48s, 경고 0), hub-server 375/375 · ptyhost 32/32 · paper-review 2/2 통과, check-code-health 0 위반(67파일), check-sources exit 0",
         "2026-12-30: QA스윕 PASS: .ux-quota-chip 스타일 규칙 활성 확인",
-        "2026-12-31 18:10 KST · dev_rust 4d22b20f + 작업본 · provider·quota-browser exit 0. 사용량 칩의 낮은 비율·한도 임박·조회 불가 표시 확인."
+        "2026-12-31 18:10 KST · dev_rust 4d22b20f + 작업본 · provider·quota-browser exit 0. 사용량 칩의 낮은 비율·한도 임박·조회 불가 표시 확인.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_fail → retry · introduced · usage-existing-browser에서 계정 표시 요소 중복을 수정하고 usage-windows.test.js에서 발생한 AG_SVG 참조 오류를 공용 아이콘으로 교정했다. 새 세션 테스트의 존재하지 않는 예시 경로가 HTTP 400을 유발해 격리 폴더로 바꿨다.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · usage-windows.test.js 3건, usage-existing-browser, usage-identity-browser, usage-gemini-browser, quota-browser, session-agy, session-usage, native-project-accounts 종료 0. 자동·수동의 같은 계정은 합치고 구독·조직은 구분한다. 로그인 목록이 한도 응답보다 우선한다. 이름·플랜, 누락·지연·역전 응답, 관리 창의 입력 유지, 새 세션의 대기 로그인 표시를 한국어·영어 1280·390px에서 확인했다. 운영 계정 전환과 삭제는 수행하지 않았다.",
+        "2027-01-01 14:24 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · 개발 UI와 현재 설치 서버를 연결한 HUB_UI_CHECK 및 HUB_USAGE_CHECK 검사 종료 0. 1280·390px 모두 계정별 표시 개수와 응답 개수가 일치했고 페이지 가로 넘침과 콘솔 오류가 없었다. 개인 식별값을 수집하지 않았다."
       ],
       "checksDone": {
         "0": true
@@ -5041,7 +5053,8 @@ window.WORKPLAN_STATE = {
         "2027-01-01 11:25 KST · dev_rust 4d22b20f + 작업본 · 15차 ZIP의 structured 검사에서 승인 거부 흐름까지 재검증했다. #60과 공유하는 I3 실제 격리 검사는 미실행이다.",
         "2027-01-01 11:31 KST · dev_rust 4d22b20f + 작업본 · I3 실환경 검사 실패는 #60과 같은 건이다. 실패한 허용 흐름을 재검증하기 전까지 합격으로 집계하지 않는다.",
         "2027-01-01 11:43 KST · dev_rust 4d22b20f + 작업본 · I3 실행과 정리는 개발용 Rust 서버의 실제 Windows 격리 환경에서 검증했다. 수정본의 16차 설치 후보 빌드와 릴리스 재검사 진행 중.",
-        "2027-01-01 12:13 KST · dev_rust 4d22b20f + 작업본 · 16차 빌드 통과. Rust 기본 검사 616건, ZIP 318개와 시작 시점 310개 파일을 대조했다. 변경 범위의 실제 AppContainer 승인·입력/정책 변경 거부·루프백 차단, 두 폭의 승인 UI와 서버만 변경된 업데이트·복구를 확인했다. 설정 포함 데이터 파일 7개 보존. 15차의 238개 결과는 이전 이력으로 구분했다."
+        "2027-01-01 12:13 KST · dev_rust 4d22b20f + 작업본 · 16차 빌드 통과. Rust 기본 검사 616건, ZIP 318개와 시작 시점 310개 파일을 대조했다. 변경 범위의 실제 AppContainer 승인·입력/정책 변경 거부·루프백 차단, 두 폭의 승인 UI와 서버만 변경된 업데이트·복구를 확인했다. 설정 포함 데이터 파일 7개 보존. 15차의 238개 결과는 이전 이력으로 구분했다.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · C4의 Hub 미리보기 범위를 #81에서 별도 적용했다. memory-skill-preview, run-native-checks preview, 두 화면 저장·재생 차단 단위 검사 종료 0. 저장한 1280px·390px 결과가 모두 성공한 원본 검증의 입력·클릭 절차만 반영한다. 다른 브라우저 동작의 자동 추적은 기존 보류 범위에 남긴다."
       ],
       "checksDone": {
         "0": true,
@@ -5657,7 +5670,10 @@ window.WORKPLAN_STATE = {
       "rootCause": "승인과 복구를 격리 환경에서 검증하고 외부 서비스 확장은 별도 판단한다.",
       "files": [
         "scripts/native-core/src/bin/hub-server/local_llm",
-        "scripts/native-core/src/bin/hub-server/dashboard/home/codex/tokens"
+        "scripts/native-core/src/bin/hub-server/dashboard/home/codex/tokens",
+        "scripts/native-core/src/bin/hub-server/history/model.rs",
+        "scripts/native-core/src/bin/ptyhost/approval/timeline/",
+        "hub/public/chat-composer.js"
       ],
       "tasks": [
         "기존 호출 경로와 테스트에서 충족 범위를 확인한다.",
@@ -5669,14 +5685,16 @@ window.WORKPLAN_STATE = {
       "verifications": [
         "격리 환경에서 재현하고 결과·버전·명령·종료 코드를 기록한다."
       ],
-      "retryCount": 0,
+      "retryCount": 1,
       "retryNote": "",
       "workLog": [
         "2026-12-31 17:24 KST · dev_rust 4d22b20f + 작업본 · provider-browser, guards, wire, watchdog 종료 0. 계정 고정, 401·429·모델별 대체 및 토큰 근거 검증. 기존 계정별 한도 표시 추가 점검 중.",
         "2026-12-31 18:05 KST · dev_rust 4d22b20f + 작업본 · provider·quota-browser와 guards·wire·watchdog exit 0. 계정 유지, 모델/추론 단계 및 한도 사유 표시, 60초 정지와 부분 응답 중복 차단, 추정 비용과 실제 토큰 구분.",
         "2027-01-01 01:07 KST · dev_rust 4d22b20f + 작업본 · 신규·편집 UI 390/1280에서 자동 선택·수동 복원, 저장 거절·취소, 미지원 모델 Fast, 명시적 기본값과 새로고침 대조. project-api-native-browser와 project-model-native-browser exit 0.",
         "2027-01-01 01:28 KST · dev_rust 4d22b20f + 작업본 · pre_existing · Windows의 짧은 읽기 잠금 중 프로젝트 저장 실패를 독립 재현. 16:13 UTC 수정 뒤 잠금 해소, 영속 잠금과 재시도 중 원본 변경 보존까지 Rust 597건 통과·3건 별도. 간헐적인 자동 검토 저장 오류 1건이 같은 원인인지는 미확정. 기본 경로 후속 2회와 변형 5개 통과.",
-        "2027-01-01 02:27 KST · dev_rust 4d22b20f + 작업본 · 프로젝트 API 이력 누락과 t:undefined 수정. 모의 API 4시도에서 허용 8필드만 저장, 중복 0. 대기·실패·재시도·완료 상태 및 과거 형식 재표시 확인. 원격 attempts 공개 범위 유지 Rust 단위 검사 통과."
+        "2027-01-01 02:27 KST · dev_rust 4d22b20f + 작업본 · 프로젝트 API 이력 누락과 t:undefined 수정. 모의 API 4시도에서 허용 8필드만 저장, 중복 0. 대기·실패·재시도·완료 상태 및 과거 형식 재표시 확인. 원격 attempts 공개 범위 유지 Rust 단위 검사 통과.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_fail → retry · transient · 병렬 실행 때 session-switch에서 세션 시작 확인이 지연됐다. 단독 실행으로 실제 시작·중복 방지·계정 선택·세대 검증이 통과했다.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · build-fast -Target pty -Test 42건, history와 lifecycle, session-switch, gemini 및 한영 session-model-sync-browser 1280·390px 종료 0. 현재 터미널 관측값을 우선하고, 없을 때 같은 CLI·세션의 시작 이후 확정 기록으로 보완한다. 강도 초기화와 편집·취소·전환 거부, 원격 기록 제한을 확인했다."
       ],
       "checksDone": {
         "0": true
@@ -5700,7 +5718,10 @@ window.WORKPLAN_STATE = {
       "rootCause": "승인과 복구를 격리 환경에서 검증하고 외부 서비스 확장은 별도 판단한다.",
       "files": [
         "scripts/native-core/src/bin/hub-server/snippets/catalog/check",
-        "scripts/native-core/src/bin/hub-server/structured/tools"
+        "scripts/native-core/src/bin/hub-server/structured/tools",
+        "scripts/native-core/src/bin/hub-server/project_memory/learning/",
+        "scripts/native-core/src/bin/hub-server/snippets/catalog/dispatch/sync/learned/",
+        "hub/public/memory-skills.js"
       ],
       "tasks": [
         "기존 호출 경로와 테스트에서 충족 범위를 확인한다.",
@@ -5716,7 +5737,10 @@ window.WORKPLAN_STATE = {
       "retryNote": "",
       "workLog": [
         "2026-12-31 17:24 KST · dev_rust 4d22b20f + 작업본 · 기존 vault-batch의 NVIDIA 캐시·로컬 검사 점수 혼동 재현. 공급망 검사와 갱신 복구 점검 중.",
-        "2026-12-31 18:05 KST · dev_rust 4d22b20f + 작업본 · vault-update·vault-runners-browser, check-native-vault-offline exit 0. 버전·출처·권한 동의, 실패 시 기존 파일 바이트 보존, 민감값 차단, 외부 점수로 정적 위험을 무시하지 않음."
+        "2026-12-31 18:05 KST · dev_rust 4d22b20f + 작업본 · vault-update·vault-runners-browser, check-native-vault-offline exit 0. 버전·출처·권한 동의, 실패 시 기존 파일 바이트 보존, 민감값 차단, 외부 점수로 정적 위험을 무시하지 않음.",
+        "2027-01-01 13:46 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · memory-capabilities와 check-native-structured의 playbook 하위 검사 종료 0. 활성 스킬 ID 1개 추천, 명시적 플레이북 초안 추출과 SKILL.md 저장, 덮어쓰기 차단을 확인했다. 신규 스킬의 완전 자동 생성·설치 검증은 포함하지 않는다. 브라우저 작업 학습 후 자동 승격은 C4 보류다.",
+        "2027-01-01 14:22 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · memory-skills, memory-skills-browser, memory-skill-preview, memory-capabilities 종료 0. 기본 해제, 새 완료 작업의 스킬 초안·미리보기·삭제, 확인 후 자동 등록과 Vault 연결·CLI 재사용, 본문과 권한 변경 차단을 검사했다. Vault 변경 뒤의 과거 승인 무효화와 한 번 수동 등록 후 자동 등록이 다시 켜지지 않는 동작을 확인했다. 실제 CLI에는 설치하지 않았다.",
+        "2027-01-01 14:24 KST · dev_rust 068b6673 + 작업본 · 설치본 미반영 · verified_pass · 서버 기본 검사 537건과 별도 --ignored --test-threads=1 검사 3건 통과. 로컬 skill-creator 검증, 오프라인 SkillEvaluator 결합과 자동 수정 판정은 임시 예제로 실행했다. 기존 스킬과 설정을 변경하지 않았다."
       ],
       "checksDone": {
         "0": true

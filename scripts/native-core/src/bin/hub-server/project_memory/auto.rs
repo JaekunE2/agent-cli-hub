@@ -50,6 +50,7 @@ pub(super) fn state(s:&Store,b:&V,local:bool)->Output{
         if let Some(dir)=&dir{out["context"]=recall::boundary::status(dir,sid)}
     }
     if local&&project{
+        out["skills"]=json!(true);
         if let Ok(mut wiki)=wiki::policy(s,&V::Null){
             wiki["history"]=json!(true);
             out["wiki"]=wiki;

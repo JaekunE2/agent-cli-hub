@@ -63,6 +63,7 @@ icon.svg
 interactive-ux.js
 manifest.json
 memory-controls.js
+memory-skills.js
 memory-search.js
 memory-sources.js
 memory-transcripts.js

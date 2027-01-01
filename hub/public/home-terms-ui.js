@@ -876,7 +876,7 @@ async function resumeRecentSession(sid, btn) {
     ? { kind: 'codex', resume: sid, cwd: r.cwd, recoverMissingSource: true }
     : ['agy','cursor'].includes(r?.agent)
       ? { kind: r.agent, resume: sid, cwd: r.cwd }
-      : { kind: 'claude', resume: sid, cwd: r?.cwd, skipPermissions: true };
+      : { kind: 'claude', resume: sid, cwd: r?.cwd, skipPermissions: !r?.folderContext?.managed };
   if (btn) btn.disabled = true;
   const t = await api('/api/term/new', { method: 'POST', body }).catch((er) => ({ error: er.message }));
   if (btn) btn.disabled = false;

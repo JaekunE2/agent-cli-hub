@@ -14,7 +14,139 @@ async function workspaceRequest(path, options) {
     SESSION_NOT_FOUND: '이 세션을 찾을 수 없습니다.',
     SESSION_AMBIGUOUS: '연결된 세션이 여러 개라 편집할 수 없습니다.',
   };
-  throw new Error(labels[result.code] || result.error);
+  throw Object.assign(new Error(labels[result.code] || result.error), {code:result.code});
+}
+
+const canEditGroupFolders = () => state.features?.sessionGroupFolders && localFolderUI() && !window.HUB_RELAY_NATIVE;
+const groupFoldersEndpoint = id => `/api/session-groups/${encodeURIComponent(id)}/folders`;
+let groupFolderRequest;
+
+async function openGroupSessionDrawer(groupId, onCreated) {
+  let preferred;
+  groupFolderRequest?.abort();
+  if (canEditGroupFolders()) {
+    const request = groupFolderRequest = new AbortController();
+    try {
+      const result = await workspaceRequest(groupFoldersEndpoint(groupId) + '?default=1',
+        {signal:request.signal, requireOk:true});
+      if (request.signal.aborted || !canEditGroupFolders()) return;
+      preferred = result.primaryCwd;
+    } catch (error) {
+      if (!request.signal.aborted) toast(error.message, 5000, 'danger');
+      return;
+    }
+  }
+  const sg = getSessionGroupsData();
+  const group = sg.groups.find(g => g.id === groupId);
+  if (!group) return toast('그룹을 찾을 수 없습니다');
+  const belongs = kind => item => item.cwd && groupOfSessionKeys(sessionKeysForEntry({kind,item}), sg)?.id === groupId;
+  const cwd = preferred || state.terms.find(belongs('term'))?.cwd || state.recent.find(belongs('recent'))?.cwd || currentViewCwd();
+  return openNewTermDrawer(cwd, onCreated, null, group.name, null, groupId);
+}
+
+function openGroupFolders(id, parent) {
+  if (!canEditGroupFolders()) return;
+  const group = getSessionGroupsData().groups.find(g => g.id === id);
+  if (!group) return toast('그룹을 찾을 수 없습니다');
+  closeWorkspacePanel();
+  const endpoint = groupFoldersEndpoint(id);
+  const request = new AbortController(), signal = request.signal;
+  const drawer = workspacePanel = openDrawer({
+    title:'그룹 폴더', parent, width:500, focus:true,
+    bodyHTML:`<form data-group-folders class="drw-sec">
+      <b style="overflow-wrap:anywhere">${esc(group.name)}</b>
+      <span class="muted" data-group-folder-summary></span>
+      <fieldset class="folder-fields" disabled>
+        <label for="groupFolderMain">그룹 기본 폴더</label>
+        <div class="fp-input-row">
+          <input id="groupFolderMain" data-group-folder-main placeholder="작업 폴더 경로" autocomplete="off">
+          <button type="button" data-group-folder-pick>폴더 선택</button>
+        </div>
+        <p class="muted">이 그룹에서 새 세션을 열 때 사용할 폴더입니다.</p>
+        <label class="row"><input type="checkbox" data-group-folder-apply> 하위 세션 주 폴더에도 적용</label>
+        <p class="muted">참조 폴더는 유지합니다. 실행 중인 세션은 다음 시작부터 적용됩니다.</p>
+        <div class="dlg-foot">
+          <button type="button" class="ghost" data-group-folder-clear>기본 폴더 해제</button>
+          <button type="submit" class="primary" data-group-folder-save>저장</button>
+        </div>
+      </fieldset>
+      <span role="status" data-group-folder-status></span>
+      <span role="alert" class="pj-error" data-group-folder-error></span>
+      <button type="button" data-group-folder-reload hidden>다시 불러오기</button>
+    </form>`,
+    onClose() { request.abort(); workspacePanel = null; }
+  });
+  const form = $('[data-group-folders]', drawer), fields = $('fieldset', form);
+  const control = key => $(`[data-group-folder-${key}]`, form);
+  const input = control('main'), apply = control('apply'), save = control('save'), clear = control('clear');
+  const status = control('status'), error = control('error'), reload = control('reload');
+  let current;
+  function sync() {
+    const path = input.value.trim();
+    apply.disabled = !path || !current.editable;
+    if (apply.disabled) apply.checked = false;
+    clear.disabled = !current.primaryCwd || !path;
+    save.disabled = path === (current.primaryCwd || '') && !apply.checked;
+    status.textContent = !path && current.primaryCwd ? '그룹 기본 폴더만 해제합니다. 하위 세션의 폴더는 유지합니다.' : '';
+    error.textContent = '';
+  }
+  async function load(result = '') {
+    fields.disabled = reload.hidden = true;
+    error.textContent = '';
+    status.textContent = result || '폴더 정보를 불러오는 중…';
+    try {
+      current = await workspaceRequest(endpoint, {signal, requireOk:true});
+      if (signal.aborted) return;
+      const {total, editable, running, skipped} = current;
+      control('summary').textContent = total
+        ? ['전체 ' + total, '적용 대상 ' + editable, '실행 중 ' + running, '제외 ' + skipped].join(' · ')
+        : '이 그룹에는 아직 세션이 없습니다.';
+      input.value = current.primaryCwd || '';
+      apply.checked = fields.disabled = false;
+      sync();
+      status.textContent = result;
+    } catch (err) {
+      status.textContent = result;
+      error.textContent = err.message;
+      reload.hidden = false;
+    }
+  }
+  form.oninput = sync;
+  reload.onclick = () => load();
+  clear.onclick = () => { input.value = ''; sync(); input.focus(); };
+  control('pick').onclick = async () => {
+    try {
+      await pickWorkspaceFolder(input.value.trim(), path => {
+        if (signal.aborted || !path) return;
+        input.value = path;
+        sync();
+      });
+    } catch (err) { error.textContent = err.message; }
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (fields.disabled || save.disabled || !canEditGroupFolders()) return;
+    const primaryCwd = input.value.trim() || null;
+    const body = {revision:current.revision, primaryCwd, applyToSessions:!!primaryCwd && apply.checked};
+    fields.disabled = true;
+    error.textContent = '';
+    status.textContent = '저장 중…';
+    try {
+      const saved = await workspaceRequest(endpoint, {method:'PUT', body, requireOk:true});
+      if (saved.changed) void workspaceChanged();
+      if (signal.aborted) return;
+      const counts = ['변경 ' + saved.changed, '다음 실행 ' + saved.pending, '제외 ' + saved.skipped].join(' · ');
+      await load(primaryCwd ? '그룹 폴더를 저장했습니다. ' + counts : '그룹 기본 폴더를 해제했습니다.');
+    } catch (err) {
+      status.textContent = '';
+      error.textContent = err.message;
+      if (err.status === 409 || err.code === 'REVISION_CONFLICT') {
+        reload.hidden = false;
+        reload.focus();
+      } else fields.disabled = false;
+    }
+  };
+  void load();
 }
 
 // Git and Floorplan read the same session binding. Pending launch changes cannot
@@ -66,7 +198,7 @@ async function ensureAgyWorkspace(session) {
   return primaryCwd;
 }
 
-function closeWorkspacePanel() { workspacePanel?.close(); }
+function closeWorkspacePanel() { groupFolderRequest?.abort(); workspacePanel?.close(); }
 
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-workspace-folder]');

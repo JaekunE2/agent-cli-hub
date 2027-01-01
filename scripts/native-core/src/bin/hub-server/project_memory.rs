@@ -8,6 +8,8 @@ mod transfer;
 mod notes;
 mod links;
 mod auto;
+mod learning;
+pub(crate) use learning::learn_preview;
 mod wiki;
 mod rebuild;
 mod turns;

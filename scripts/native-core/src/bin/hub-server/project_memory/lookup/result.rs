@@ -26,7 +26,7 @@ impl Search<'_>{
         }
         let items=self.group();
         let agent=text(&b["agent"]);
-        let skills=if self.full(){vec![]}else{recall::skills::relevant(self.q,agent,None,self.token)};
+        let skills=if self.full(){vec![]}else{recall::skills::relevant(s,self.q,agent,None,self.token)};
         let pack=omh::build_recall_pack(&items.iter().map(|r|(
             text(&r["kind"]).into(),text(&r["text"]).into())).collect::<Vec<_>>(),1800);
         let summary=pack["items"].as_array().into_iter().flatten().map(|r|text(&r["body"])).collect::<Vec<_>>();

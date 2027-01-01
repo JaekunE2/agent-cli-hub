@@ -1619,7 +1619,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     const route = remote ? remoteHostSel.selectedOptions[0].text : k==='local' ? $('[data-local-server]',d).selectedOptions[0]?.text : '이 PC';
     const selected = $('input[name=k]:checked',d)?.closest('label');
     const name = $('.nt-tile-name',selected)?.textContent;
-    const alias = nativeRemote() ? '원격 서버 로그인 계정' : k === 'gemini' ? 'Gemini 계정 선택' : k === 'local' ? localCtl?.params()?.account :
+    const alias = nativeRemote() ? '원격 서버 로그인 계정' : k === 'gemini' ? 'Gemini API 키' : k === 'local' ? localCtl?.params()?.account :
       !agentKind(k) ? '' : structured ? '다음 화면에서 계정 선택' : account.selectedOptions[0]?.text;
     const access = structured || k==='gemini' || k==='local' ? '채팅' :
       [admin ? '관리자' : '일반 권한', worktree ? '격리 worktree' : '', me && (automatic ? '자동 승인' : 'CLI 승인 설정')].filter(Boolean).join(' · ');
@@ -1640,13 +1640,12 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     if (!supportsME(k)) return;
     const result = await api('/api/projects/accounts?agent='+k).catch(()=>null);
     if (!d.isConnected || k!==accountKind || seq!==accountSequence) return;
-    for (const item of result?.accounts || []) {
-      if (!item.id) continue;
-      account.append(new Option(sessionAccountAlias(item.label || item.id),item.id));
-    }
+    for (const {id,label} of result?.accounts || []) if(id) account.add(new Option(sessionAccountAlias(label || id),id));
+    if (k==='agy') syncGoogle();
     restoreAccount();
     explain();
   };
+  const syncGoogle = bindGoogleLogins(d,account,()=>kindOf()==='agy' && !nativeRemote());
   account.onchange = () => {
     const kind = kindOf();
     accountChoices.set(kind, account.value);

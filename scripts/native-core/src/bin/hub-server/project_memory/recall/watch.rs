@@ -2,7 +2,7 @@ use super::*;
 use turns::{Source,Stream};
 fn fingerprint(s:&str)->String{digest(s.trim().replace("\r\n","\n").as_bytes())}
 
-pub(super) fn start(h:Hub,src:Source,pos:u64,b:V,root:Option<PathBuf>,query:&str,at:i64){
+pub(super) fn start(h:Hub,src:Source,pos:u64,b:V,root:Option<PathBuf>,query:&str,at:i64,learn:bool){
     static LIMIT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(64);
     let Ok(permit)=LIMIT.try_acquire()else{return};
     let wanted=fingerprint(query);
@@ -39,6 +39,7 @@ pub(super) fn start(h:Hub,src:Source,pos:u64,b:V,root:Option<PathBuf>,query:&str
                         match saved{
                             Ok(v) if v["id"].is_string()&&
                                 matches!(turns::kind(&turn.request,&turn.answer),"사용자 선호"|"결정"|"문제 해결"|"작업 결과")=>{
+                                if learn{learning::completed(&store,&src,&turn,at,&h.auth.token)}
                                 if let Err(err)=library::jobs::collect(&h,&store.cwd,&store.key,src.agent,&body,&turn.answer){
                                     eprintln!("프로젝트 위키 원문을 대기열에 등록하지 못했습니다: {err}");
                                 }

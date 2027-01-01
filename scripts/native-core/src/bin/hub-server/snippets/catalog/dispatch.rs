@@ -1,6 +1,7 @@
 use super::*;
 mod config;
 mod sync;
+pub(crate) use sync::{install_learned,learned_active,learning_vault};
 mod revision;
 mod import;
 pub fn run(key:&str,post:bool,b:&V,token:&str)->R<V>{

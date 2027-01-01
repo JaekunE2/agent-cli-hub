@@ -3,6 +3,22 @@ use regex::Regex;
 use std::sync::LazyLock;
 mod meter;
 
+// Only list establishes membership, slot, name and the current login. Limits may omit profiles.
+pub(super) fn apply_limits(accounts:&mut [V],limits:&[V]){
+    for account in accounts{
+        if let Some(fresh)=limits.iter().find(|v|v["email"]==account["email"]){
+            for key in ["plan","statusText"]{
+                if !text(&fresh[key]).is_empty(){account[key]=fresh[key].clone()}
+            }
+            if !rows(&fresh["groups"]).is_empty(){
+                account["groups"]=fresh["groups"].clone();
+                continue
+            }
+        }
+        account["error"]=json!("한도를 확인하지 못했습니다. 잠시 후 다시 조회하세요.");
+    }
+}
+
 fn clean(s:&str)->&str{
     let s=s.trim();
     if s.len()>120||s.contains(['@','\\','<','>'])||s.chars().any(char::is_control)||

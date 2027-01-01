@@ -12,6 +12,7 @@ mod state;
 mod inspect;
 mod check;
 mod dispatch;
+pub(crate) use dispatch::{install_learned,learned_active,learning_vault};
 mod startup;
 pub(crate) use startup::project_vault;
 #[cfg(test)] mod tests;

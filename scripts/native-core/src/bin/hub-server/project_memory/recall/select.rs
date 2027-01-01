@@ -53,7 +53,7 @@ pub(super) fn project(s:&Store,query:&str,sid:&str,agent:&str,profile:Option<&Pa
     let compact=pack["items"].as_array()?.iter().map(|v|format!("{} {}",text(&v["title"]),cut(text(&v["body"]),max)))
         .collect::<Vec<_>>().join("\n");
     let mut closet=omh::TieredMemory::new(&compact,"").closet;
-    if let Some(id)=skills::relevant(query,agent,profile,token).first(){
+    if let Some(id)=skills::relevant(s,query,agent,profile,token).first(){
         let hint=format!("(관련 스킬 ID 제안) {id}");
         closet=omh::truncate_utf8_chars(&closet,omh::CLOSET_MAX_CHARS-hint.chars().count()-1);
         closet=cut(&closet,639-hint.encode_utf16().count());

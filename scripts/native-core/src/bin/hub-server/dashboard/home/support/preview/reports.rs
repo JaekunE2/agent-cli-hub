@@ -2,6 +2,7 @@ use super::*;
 use std::sync::Mutex;
 use sessions::disk::File;
 mod memory;
+mod learning;
 pub(super) mod video;
 pub(super) use memory::{available,replay};
 static EDIT:Mutex<()>=Mutex::new(());
@@ -10,7 +11,8 @@ fn open(key:&str)->Result<File>{
     File::open(format!("data/preview-history/{key}.json")).map_err(|e|e.0)
 }
 pub(super) fn id()->Result<String>{crate::schedule_write::new_uuid().map_err(|_|IO)}
-pub(super) fn save(key:&str,id:&str,entry:&str,recipe:&V,results:&[V],previous:&V)->Result<V>{
+pub(super) fn save(p:&player::Player,id:&str,recipe:&V,results:&[V],previous:&V)->Result<V>{
+    let (key,entry)=(p.key.as_str(),p.entry.as_str());
     let _lock=EDIT.lock().map_err(|_|IO)?;
     let file=open(key)?;
     let mut list=file.read().map_err(|e|e.0)?.unwrap_or_else(||json!([]));
@@ -38,7 +40,16 @@ pub(super) fn save(key:&str,id:&str,entry:&str,recipe:&V,results:&[V],previous:&
         }
         return Err(e.0)
     }
-    summary["replayable"]=json!(recipe["candidate"].is_null()&&recipe["assisted"]!=true&&recipe["styled"]!=true&&memory::remember(key,id,entry,recipe));
+    summary["replayable"]=json!(reusable(recipe)&&memory::remember(key,id,entry,recipe));
+    drop(_lock);
+    if let Some((sid,agent))=&p.session{
+        if let Some(steps)=learning::steps(recipe,&summary){
+            crate::project_memory::learn_preview(&p.dir,sid,agent,steps);
+        }
+    }
     Ok(summary)
+}
+fn reusable(recipe:&V)->bool{
+    recipe["candidate"].is_null()&&recipe["assisted"]!=true&&recipe["styled"]!=true
 }
 include!("reports/remove.rs");

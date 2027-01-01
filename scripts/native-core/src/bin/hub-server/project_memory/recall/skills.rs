@@ -2,11 +2,12 @@ use super::*;
 
 // Only the already linked, enabled IDs of the selected CLI. No skill body or
 // tool configuration is copied into a prompt.
-pub(in crate::project_memory) fn relevant(query:&str,agent:&str,profile:Option<&Path>,token:&str)->Vec<String>{
+pub(in crate::project_memory) fn relevant(s:&Store,query:&str,agent:&str,profile:Option<&Path>,token:&str)->Vec<String>{
     if !matches!(agent,"codex"|"claude"|"agy"){return vec![]}
     let task=turns::summary(query,token);
     let words=query::terms(&task);
     if words.is_empty(){return vec![]}
+    let skill=learning::relevant(s,&task,agent,profile);
     let mut spec=json!({"meta":{"agent":agent}});
     if let Some(dir)=profile{
         let Some(path)=dir.to_str()else{return vec![]};
@@ -16,9 +17,9 @@ pub(in crate::project_memory) fn relevant(query:&str,agent:&str,profile:Option<&
     let ready=crate::snippets::project_vault(&spec,token).ok().flatten();
     let pairs=ready.as_ref().and_then(|v|v["applied"].as_array()).into_iter().flatten()
         .filter_map(|v|text(v).strip_prefix("skill:"))
-        .filter(|id|matches_id(id,&words,token))
+        .filter(|id|!learning::generated(id)&&matches_id(id,&words,token))
         .map(|id|(id,id)).collect::<Vec<_>>();
-    omh::project_task_skills(&words.join(" "),&pairs)
+    skill.into_iter().chain(omh::project_task_skills(&words.join(" "),&pairs)).take(5).collect()
 }
 
 fn matches_id(id:&str,words:&[String],token:&str)->bool{

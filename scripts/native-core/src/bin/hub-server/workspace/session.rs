@@ -1,6 +1,6 @@
 use super::*;
 use scope::Scope;
-fn locate<'a>(s:&'a V,q:&Scope)->Result<(String,&'a V)>{
+pub(super) fn locate<'a>(s:&'a V,q:&Scope)->Result<(String,&'a V)>{
     let rows=&s["sessionFolders"];
     let term=&rows[&q.term];
     let term=if !q.term.is_empty()&&term["termGeneration"]==q.generation{term}else{&V::Null};

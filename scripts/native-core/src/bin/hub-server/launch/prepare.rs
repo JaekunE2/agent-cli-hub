@@ -24,6 +24,12 @@ pub(super) fn parent(b:&V)->Option<String>{
 pub(super) fn spec(b:&V,parent:&V,stamp:Option<String>,port:u16)->ResultV{
     build(b,parent,stamp,port,folder::choose(b,parent)?)
 }
+pub(super) fn managed_resume(b:&V,parent:&V,stamp:Option<String>,port:u16)->ResultV{
+    // Verify the source, but only the workspace selected by build() needs to exist.
+    let request=build(b,parent,stamp,port,folder::source(b)?.into())?;
+    if !request["meta"]["workspaceFolders"].is_object(){return Err(changed())}
+    Ok(request)
+}
 pub(crate) fn wake_session(b:&V,t:&V,port:u16)->ResultV{
     validate(b,false)?;
     if b["kind"]!=t["agent"]||!matches!(text(&b["kind"]),"agy"|"claude"|"codex")||

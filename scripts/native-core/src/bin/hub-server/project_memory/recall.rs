@@ -4,7 +4,7 @@ mod rank;
 pub(super) mod skills;
 pub(super) mod boundary;
 pub(super) use rank::lookup as shared;
-mod binding;
+pub(super) mod binding;
 mod catalog;
 mod select;
 mod evidence;
@@ -40,7 +40,8 @@ pub(crate) async fn context(h:&Hub,b:&V)->String{
             let mut context=String::new();
             if auto::enabled(&s,&sid){
                 let mut profile=None;
-                let agent=if term["remoteRun"]==true||sid.is_empty()&&!term["account"].is_null(){
+                let learn=binding::interactive(&term);
+                let agent=if !learn||sid.is_empty()&&!term["account"].is_null(){
                     String::new()
                 }else{text(&term["agent"]).to_owned()};
                 if sid.is_empty(){
@@ -49,7 +50,7 @@ pub(crate) async fn context(h:&Hub,b:&V)->String{
                     let (src,_)=binding::source(&sid,&term)?;
                     let pos=src.file()?.metadata().ok()?.len();
                     profile=Some(src.root.clone());
-                    watch::start(h.clone(),src,pos,request,s.root.clone(),&query,at);
+                    watch::start(h.clone(),src,pos,request,s.root.clone(),&query,at,learn);
                 }
                 if !retrieve{return None}
                 context=select::project(&s,&query,&sid,&agent,profile.as_deref(),&h.auth.token).unwrap_or_default();

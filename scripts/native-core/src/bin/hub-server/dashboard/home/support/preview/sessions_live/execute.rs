@@ -47,7 +47,7 @@ pub(in super::super) async fn scenario(scope:scope::Scope,b:&V,mut recipe:V,_per
     let mut monitor=Monitor{id:id.clone(),rx,paused:b["pause"]==true,assisted:false,manual:vec![]};
     let result=p.check(&recipe,Some(&mut monitor)).await;
     recipe["assisted"]=json!(monitor.assisted);
-    let res=result.and_then(|out|reports::save(&p.key,&id,&p.entry,&recipe,&out,
+    let res=result.and_then(|out|reports::save(&p,&id,&recipe,&out,
         if b["op"]=="replay"{&b["id"]}else{&V::Null}));
     let video=if res.is_ok(){p.finish(&id).await}else{Ok(false)};
     p.close().await;

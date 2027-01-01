@@ -2,8 +2,8 @@ use super::*;
 use std::{fs,io::ErrorKind,path::Path,process::{Command,Stdio}};
 mod session;
 
-pub(super) struct Scope{pub dir:PathBuf,pub keys:Vec<String>}
-fn single(dir:String,key:V)->Result<Scope>{Ok(Scope{dir:dir.into(),keys:vec![hash(key)]})}
+pub(super) struct Scope{pub dir:PathBuf,pub keys:Vec<String>,pub session:Option<(String,String)>}
+fn single(dir:String,key:V)->Result<Scope>{Ok(Scope{dir:dir.into(),keys:vec![hash(key)],session:None})}
 fn normalize(path:PathBuf)->Result<String>{
     let path=path.canonicalize().map_err(|_|MISSING)?;
     let s=path.to_str().ok_or(IO)?;
@@ -91,7 +91,7 @@ pub(super) fn resolve(b:&V,terms:&[V])->Result<Scope>{
     if !text(&b["candidate"]).is_empty()&&b["project"].is_null()&&b["task"].is_null(){
         let (base,dir)=crate::projects::candidate_chat_directory(b,terms).ok_or(MISSING)?;
         let key=json!([base,b["term"],b["startedAt"],b["sid"],null,null,b["candidate"]]);
-        return Ok(Scope{dir,keys:vec![hash(key)]})
+        return Ok(Scope{dir,keys:vec![hash(key)],session:None})
     }
     if !b["candidate"].is_null()&&(!b["candidate"].is_string()||text(&b["candidate"]).is_empty()||
         !b["project"].is_string()||!b["task"].is_string()||

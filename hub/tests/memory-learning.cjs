@@ -24,8 +24,16 @@ require('./phase-fixture.cjs')(dir=>{
     await wait(async()=>(await run('list',{sessionId})).notes.length===num,'new turn not stored');
   };
   const {wiki}=await run('auto',{enabled:true});
+  const binding=wiki.binding;
+  a.equal((await post('shared-library',{action:'auto-learning',binding,agent:'codex',includeRequests:true})).status,200);
+  a.equal((await run('auto')).wiki.inherit,true);
+  const off=await run('wiki-learning',{binding,agent:''});
+  a.equal(off.effectiveAgent,'');
+  a.equal(off.includeRequest,false);
   await turn(1);
-  a.equal((await library()).jobs.length,0);
+  const blocked=await library();
+  a.equal(blocked.jobs.length,0);
+  a.ok(!blocked.pages.some(v=>v.id.startsWith('raw/')));
   await run('wiki-learning',{binding:wiki.binding,agent:'codex',includeRequest:false});
   await turn(2);
   await wait(async()=>(await library()).jobs.some(v=>v.state==='done'),'mock compilation did not finish');
@@ -37,5 +45,5 @@ require('./phase-fixture.cjs')(dir=>{
   a.match(raw[0].text,/로컬 검증 이후/);
   a.doesNotMatch(raw[0].text,/수동 검토|syntheticPrivateValue/);
   a.ok(pages.some(p=>p.text.includes('Local synthetic compilation only.')));
-  console.log('PASS new PTY turn opt-in, answer-only, sensitive filtering, local mock compilation and deduplication');
+  console.log('PASS global default, project opt-out, new PTY turn opt-in, answer-only, sensitive filtering, local mock compilation and deduplication');
 })).catch(e=>{console.error(e);process.exitCode=1});

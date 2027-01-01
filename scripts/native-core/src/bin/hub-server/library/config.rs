@@ -24,6 +24,14 @@ pub fn load()->Result<Config,String>{
     Ok(Config{data,raw,root,binding,external})
 }
 impl Config{
+    // A missing project follows the default. An explicit empty agent blocks sharing.
+    pub(crate) fn learning(&self,key:&str)->(&Value,bool){
+        let local=self.raw["projects"].get(key);
+        let target=local.unwrap_or(&self.raw["defaultAgent"]);
+        let include=self.raw["includeRequests"].get(key).map_or_else(
+            ||local.is_none()&&self.raw["defaultIncludeRequests"]==true,|v|v==true);
+        (target,!text(target).is_empty()&&include)
+    }
     pub fn set(mut self,b:&Value,token:&str)->Output{
         if b["action"]=="recall"{self.raw["recall"]=json!(b["enabled"]==true)}
         else if b["action"]=="auto-learning"{
@@ -41,7 +49,10 @@ impl Config{
         }
         else{
             let map=self.raw.as_object_mut().ok_or(BAD)?;
-            for key in ["external","parent","projects","includeRequests"]{map.remove(key);}
+            for key in ["external","parent","includeRequests"]{map.remove(key);}
+            if let Some(projects)=map.get_mut("projects").and_then(Value::as_object_mut){
+                projects.retain(|_,agent|agent=="");
+            }
             self.raw["recall"]=json!(false);
             if b.get("parent")!=Some(&Value::Null){
                 let p=files::absolute(text(&b["parent"]))?;

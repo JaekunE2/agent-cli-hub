@@ -50,6 +50,7 @@ pub fn read()->Option<Policy>{
     Some(Policy{hidden,branches,owners})
 }
 pub fn archived()->Option<HashSet<String>>{ids(&*load("data/session-archive.json")?)}
+pub(super) fn hidden()->Option<HashSet<String>>{ids(&load("data/projects.json")?["hidden"])}
 pub fn grouped()->Option<HashSet<String>>{
     let groups=load("session-groups.json")?;
     Some(groups["assignments"].as_object().into_iter().flat_map(|o|o.keys())

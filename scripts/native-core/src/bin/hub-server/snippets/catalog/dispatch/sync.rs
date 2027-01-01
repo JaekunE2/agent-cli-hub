@@ -1,5 +1,7 @@
 use super::*;
 mod skills;
+mod learned;
+pub(crate) use learned::{install_learned,learned_active,learning_vault};
 mod profile;
 mod harness;
 pub(super) use harness::ticket;

@@ -20,11 +20,22 @@
 | 공용 문서·지식 | 출처·검색·무결과·초기화, 문서와 설정 전환, 읽기/편집/저장 실패 복구, 모의 AI 요청·중지·인용, 조사 범위·저장 권한 | `astra-shared-browser.cjs`, `wiki-existing-browser.cjs` |
 | 도표 테마 | 본문과 미리보기의 다이어그램, 시스템 테마 변경, 앞선 성공·실패 응답 지연, 키보드로 편집·저장 후 포커스 복귀 | `wiki-mermaid-theme-browser.cjs`, `wiki-focus-browser.cjs` |
 
+### 프로젝트 기억과 스킬 자동 학습
+
+1. **프로젝트 기억**에서 **프로젝트 자동 기억**을 켜고 **스킬 자동 학습**을 연다. 공통 위키 공유와 별도로 설정한다.
+2. **검토 후 등록**을 선택하고 새로 완료한 CLI 작업의 후보를 미리 본다. 등록 전에 Vault와 CLI에 파일이 생기지 않아야 한다. 삭제한 후보는 같은 절차로 다시 생성하지 않는다.
+3. **자동 등록**을 선택하면 새 절차를 Vault에 저장하고 해당 CLI의 스킬로 연결한다. 다른 프로젝트에서도 해당 CLI가 인식할 수 있다. 계정 권한과 MCP 설정은 유지한다.
+4. 같은 프로젝트에서 관련 작업을 요청해 활성 스킬 ID가 하나만 제안되는지 확인한다. 자동 학습을 껐을 때 이미 등록한 스킬은 Vault에서 별도로 관리한다.
+
+`memory-skills.cjs`는 격리한 CLI와 Vault에서 등록·재사용·거절 및 저장소 변경을 검사한다. `memory-skills-browser.cjs`는 두 화면 크기에서 저장과 취소를 검사한다. `memory-skill-preview.cjs`는 두 크기 모두 통과한 Hub 미리보기의 입력·클릭 순서만 스킬에 반영하고 필드 값과 페이지 원문을 제외하는지 확인한다.
+
 ## 주요 화면
 
 | 화면 | 조작과 확인 기준 | 검사 |
 |---|---|---|
 | 홈·사이드바 | 필터, 0·1·50개 행과 빈 화면, 휠 스크롤, 즐겨찾기 1회 처리, 팝업 열기·닫기·크기 조정, 알림·재시도 | `astra-shell-browser.cjs`, `home-phase-browser.cjs` |
+| 사용량·계정 관리 | 계정명과 구독 등급, 자동·수동 중복 제거, 조직별 분리. Gemini API 키와 Google 로그인 구분, 한도 누락·지연·역순 응답에서도 대기 계정 및 입력 상태 보존 | `usage-identity-browser.cjs`, `usage-gemini-browser.cjs` |
+| 세션 모델 | 터미널의 모델·추론 강도 적용, 편집 중 선택 유지, 취소와 전환, 적용 거부, 복원과 최근 기록 갱신 | `session-model-sync-browser.cjs`, `scripts/native-lifecycle-model.cjs` |
 | 채팅·터미널 | 긴 목표와 작성기, 질문으로 이동, 긴 승인 문구와 두 선택지, 답장·중지·대기열·초안 유지, 터치·탭 이동 | `astra-chat-browser.cjs`, `goal-actions-browser.cjs`, `terminal-*.cjs` |
 | 대화 기록 | 도구 그룹 열기·접기·이동, HTML 문자 표시, SMART 숨김, 120개 기록 경계, 새 답변과 이전 메시지 선택, 스크롤·포커스 유지 | `chat-tool-groups-browser.cjs`, `chat-tool-window-browser.cjs`, `chat-reading-window-browser.cjs` |
 | 승인·복구 | 중복 응답, 처리 중 재렌더, 대상·인자 변경, 만료, 거절, 요청 실패 후 재시도, 재접속 후 전달 확인 | `quick-approval-browser.cjs`, `notification-reply-browser.cjs`, `terminal-reattach-browser.cjs` |

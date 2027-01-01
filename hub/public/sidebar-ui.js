@@ -185,12 +185,7 @@ async function sortSidebarByActivity() {
 }
 
 function openNewSessionInGroup(groupId) {
-  const sg = getSessionGroupsData();
-  const group = sg.groups.find((g) => g.id === groupId);
-  if (!group) return;
-  const belongs = (kind) => (item) => item.cwd && groupOfSessionKeys(sessionKeysForEntry({ kind, item }), sg)?.id === groupId;
-  const member = state.terms.find(belongs('term')) || state.recent.find(belongs('recent'));
-  return openNewTermDrawer(member?.cwd || currentViewCwd(), async (t) => {
+  return openGroupSessionDrawer(groupId, async (t) => {
     try {
       const keys = [`term:${t.id}`];
       if (t.sessionId && !t.existing) keys.push(`sid:${t.sessionId}`);
@@ -199,7 +194,7 @@ function openNewSessionInGroup(groupId) {
       if (sideFolded().has(foldKey)) toggleSideFold(foldKey);
     } catch (error) { toast(error.message, 5000, 'danger'); }
     return select({ kind: 'term', id: t.id });
-  }, null, group.name, null, groupId);
+  });
 }
 
 async function openGroupWiki(id, parent = document.body) {
@@ -412,6 +407,7 @@ function openSessionGroupModal(focusGroupId = '') {
                 <option value="0"${gStale === '0' ? ' selected' : ''}>사용 안 함</option>
               </select>
               ${state.features?.manualUnread?`<button type="button" class="btn-sm" data-mgr-mute="${esc(g.id)}">${g.muteCompletion?'완료 알림 켜기':'완료 알림 끄기'}</button>`:''}
+              ${canEditGroupFolders() ? `<button type="button" class="btn-sm" data-mgr-folders="${esc(g.id)}">그룹 폴더</button>` : ''}
               <button type="button" class="btn-sm" data-mgr-note="${esc(g.id)}">그룹 위키</button>
               <button type="button" class="btn-sm${g.hidden ? ' primary' : ''}" data-mgr-hide="${esc(g.id)}">${g.hidden ? '보이기' : '숨기기'}</button>
               <button type="button" class="btn-sm${isExp ? ' primary' : ''}" data-mgr-members="${esc(g.id)}">세션 배치</button>
@@ -497,9 +493,8 @@ function openSessionGroupModal(focusGroupId = '') {
         }
       };
     });
-    dlg.querySelectorAll('[data-mgr-note]').forEach(b => {
-      b.onclick = () => openGroupWiki(b.dataset.mgrNote, dlg);
-    });
+    dlg.querySelectorAll('[data-mgr-folders]').forEach(b => b.onclick = () => openGroupFolders(b.dataset.mgrFolders, dlg));
+    dlg.querySelectorAll('[data-mgr-note]').forEach(b => b.onclick = () => openGroupWiki(b.dataset.mgrNote, dlg));
     dlg.querySelectorAll('[data-mgr-members]').forEach((b) => {
       b.onclick = () => {
         const id = b.dataset.mgrMembers;
@@ -2150,6 +2145,7 @@ $('#side')?.addEventListener('contextmenu', (e) => {
   const id = button.dataset.sgrpNew;
   openHubContextMenu(e, button, [
     { label: '그룹에서 새 세션 열기', icon: ICO.plus, onClick: () => openNewSessionInGroup(id) },
+    canEditGroupFolders() ? { label: '그룹 폴더', icon: ICO.folder, onClick: () => openGroupFolders(id) } : null,
     { label: '그룹 위키', icon: ICO.edit, onClick: () => openGroupWiki(id) }, { divider: true },
     groupMuteAction(id),
     { label: '그룹 관리…', icon: ICO.settings, onClick: () => openSessionGroupModal(id) }, { divider: true },

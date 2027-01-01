@@ -44,8 +44,10 @@ pub(super) fn run(bin:&Path,force:bool,target:Option<&str>)->Option<Vec<V>>{
         let after=query(bin,"list")?;
         return after.iter().any(|r|r["email"]==id&&r["active"]==true).then_some(after)
     }
-    if force{
-        if let Some(v)=query(bin,"limits").filter(|v|!v.is_empty()){return Some(v)}
+    let mut accounts=query(bin,"list")?;
+    if force&&!accounts.is_empty(){
+        let limits=query(bin,"limits").unwrap_or_default();
+        list::apply_limits(&mut accounts,&limits);
     }
-    query(bin,"list")
+    Some(accounts)
 }

@@ -23,7 +23,7 @@ async function check(h,key,dir,work){
     termIds:[],tasks:[card('a')]});
   const denied=await post('/start',{projectId:project.id,taskId:'a'},409);
   a.match(denied.error,/AGY/);
-  a.equal(fs.readFileSync(dir+'/swap.log','utf8').trim(),'limits');
+  a.deepEqual(fs.readFileSync(dir+'/swap.log','utf8').trim().split(/\r?\n/),['list','limits']);
   const state=JSON.parse(fs.readFileSync(dir+'/data/projects.json')).projects;
   a.equal(state.find(v=>v.id===project.id).account,'agyswap:other@example.test');
   console.log('project accounts: local active login, remote refusal and inactive login preserved without switching');

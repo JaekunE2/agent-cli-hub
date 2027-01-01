@@ -36,11 +36,22 @@ pub(super) fn remember(src:Source){
     }
 }
 // Repeated polls for one open conversation never need a directory walk.
-pub fn lookup(id:&str)->Option<Source>{
+fn known(id:&str)->Option<Source>{
     if let Some(s)=BOUND.lock().ok()?.iter().find(|src|src.id==id){return Some(s.clone())}
-    let resolve=|l:&List|l.files.get(*l.by_id.get(id)?).cloned();
-    if let Some(src)=LIST.lock().ok()?.as_ref().and_then(resolve){return Some(src)}
-    resolve(&list(false)?)
+    LIST.lock().ok()?.as_ref()?.get(id).cloned()
+}
+pub fn lookup(id:&str)->Option<Source>{
+    known(id).or_else(||list(false)?.get(id).cloned())
+}
+// Never discover sessions on an overview poll. Revalidate the selected file
+// and reuse the preview cache without opening the AGY summary database.
+pub(super) fn live_model(id:&str,agent:&str)->Option<super::model::Hint>{
+    let mut src=known(id)?;
+    if src.agent!=agent{return None}
+    src.mtime=src.file()?.metadata().ok()?.modified().ok()?;
+    let info=previews::get(&src)?;
+    if info.auto{return None}
+    info.model
 }
 // Recheck the selected file, including sessions cached at first bind, without rescanning the tree.
 pub(crate) fn current(id:&str)->Option<Source>{

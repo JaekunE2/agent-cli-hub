@@ -1,5 +1,11 @@
 use super::*;
 
+// Routing hint only. Launch rereads the file and verifies every directory identity.
+pub(crate) fn managed(agent:&str,sid:&str)->bool{
+    crate::history::policy::load(store::FILE).is_some_and(|state|
+        state["sessionFolders"][format!("session:{agent}:{sid}")].is_object())
+}
+
 // A multi-root AGY conversation needs a saved primary, never an arbitrary first URI.
 pub(crate) fn agy_primary(sid:&str,dirs:&[String])->Option<String>{
     let state=crate::history::policy::load(store::FILE)?;

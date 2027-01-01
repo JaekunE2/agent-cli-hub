@@ -12,6 +12,7 @@ pub(crate) fn prepare(req:&mut V,b:&V)->std::result::Result<(),Reply>{
 pub(crate) mod display;
 mod error;
 mod http;
+mod group;
 mod rules;
 mod scope;
 mod session;
@@ -32,6 +33,7 @@ pub(crate) fn routes()->Router<Hub>{
         .route("/api/trusted-folders",get(http::index).post(http::index))
         .route("/api/trusted-folders/{id}",patch(http::change).delete(http::change))
         .route("/api/sessions/{key}/folders",get(http::folders).put(http::folders))
+        .route("/api/session-groups/{id}/folders",get(http::group_folders).put(http::group_folders))
         .layer(DefaultBodyLimit::max(65536))
         .route("/api/workspace/rules",get(http::rules).post(http::rules).layer(DefaultBodyLimit::max(3*1024*1024+4096)))
 }

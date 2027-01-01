@@ -50,7 +50,11 @@ pub fn list(q:&Params,remote:bool,apps:&HashSet<String>)->Option<V>{
             row["lastUserAt"]=info.gemini["updatedAt"].clone();
         }
         if let Some(owner)=policy.owners.get(id){row["projectId"]=json!(owner)}
-        if !remote{row["cwd"]=json!(info.cwd);row["firstPrompt"]=json!(info.first)}
+        if !remote{
+            row["cwd"]=json!(info.cwd);
+            row["firstPrompt"]=json!(info.first);
+            if let Some(hint)=&info.model{hint.apply(&mut row)}
+        }
         if !parent.is_null()||count>0{
             row["branch"]=json!({"isBranch":!parent.is_null(),"parentSessionId":parent["parentSessionId"],
                 "parentTitle":parent["parentTitle"],"childCount":count});

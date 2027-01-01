@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('../hub/node_modules/playwright');
 const base = 'http://127.0.0.1:7777';
-const files = new Set(['app.js','vault.js','schedules-ui.js','plugin-host.js','hub-integrity-ui.js','chat-progress-view.js','calendar.js','apps-ui.js', 'usage-ui.js', 'slash-actions.js', 'hub-ops-ui.js', 'structured-chat-ui.js', 'app-core.js', 'chat-ui.js','chat-queue-ui.js', 'chat-composer.js', 'terminals-ui.js', 'terminal-chat-controls.js','sidebar-ui.js','home-terms-ui.js','git-review-ui.js','project-floorplan.js','chat-work-card.js','chat-answer.js','interactive-ux.js','components.css','styles.css']);
+const files = new Set(['app.js','vault.js','schedules-ui.js','plugin-host.js','hub-integrity-ui.js','chat-progress-view.js','calendar.js','apps-ui.js', 'usage-ui.js', 'slash-actions.js', 'hub-ops-ui.js', 'structured-chat-ui.js', 'app-core.js', 'chat-ui.js','chat-queue-ui.js', 'chat-composer.js', 'terminals-ui.js', 'terminal-chat-controls.js','sidebar-ui.js','workspace-folder-edit.js','workspace-panel.js','memory-controls.js','memory-skills.js','home-terms-ui.js','git-review-ui.js','project-floorplan.js','chat-work-card.js','chat-answer.js','interactive-ux.js','components.css','styles.css']);
 
 async function open() {
   const ticket = fs.readFileSync(0, 'utf8');
@@ -41,6 +41,8 @@ async function open() {
   });
   page.on('console', msg => { if (msg.type() === 'error') {errors++; if(check) console.log('console',msg.text().match(/Failed to load resource|Refused to|Content Security Policy|TypeError|ReferenceError/)?.[0]||'other');} });
   const response = await page.goto(base+(installed?'/':'/?hubRetry=1'),{waitUntil:'load'});
+  // An older installed Hub still serves its own index and has no skill-learning endpoint.
+  if (!installed && !await page.locator('script[src="/memory-skills.js"]').count()) files.delete('memory-skills.js');
   async function verifyInstalled(){
     for(const name of files){
       const r=await context.request.get(base+'/'+name);
@@ -54,8 +56,9 @@ async function open() {
   await page.waitForSelector('#view > *',{timeout:15000});
   if (!response.ok() || loaded.size !== files.size) throw Error();
   if (check) {
-    if(process.env.HUB_STATUS_CHECK) {
-      await require('./local-status-check.cjs')(page);
+    if(process.env.HUB_STATUS_CHECK || process.env.HUB_USAGE_CHECK) {
+      if(process.env.HUB_USAGE_CHECK) await require('./local-usage-check.cjs').counts(page);
+      else await require('./local-status-check.cjs')(page);
       await browser.close();
       if(errors) throw Error();
       return;

@@ -7,7 +7,7 @@ mod edit;
 mod commands;
 mod frontmatter;
 mod catalog;
-pub(crate) use catalog::{project_vault,McpReader};
+pub(crate) use catalog::{project_vault,install_learned,learned_active,learning_vault,McpReader};
 pub(crate) mod playbook;
 pub(crate) use commands::slash;
 type Reply = (Code, Json<V>);
@@ -30,6 +30,9 @@ pub(crate) async fn run(b: Option<V>) -> Reply {
 }
 
 pub(crate) fn vault() -> Result<std::path::PathBuf, Fail> {
+    vault_selection().map(|(root,_)|root)
+}
+fn vault_selection() -> Result<(std::path::PathBuf,bool), Fail> {
     let config = File::open("config.json")?.read()?.unwrap_or(json!({}));
     if !config.is_object() { return Err(IO) }
     let dir = match &config["vaultDir"] {
@@ -43,7 +46,7 @@ pub(crate) fn vault() -> Result<std::path::PathBuf, Fail> {
     } else {
         std::path::absolute(cwd.join(dir)).map_err(|_| IO)?
     };
-    crate::library::files::absolute(root.to_str().ok_or(IO)?).map_err(|_| IO)
+    crate::library::files::absolute(root.to_str().ok_or(IO)?).map_err(|_| IO).map(|root|(root,dir.is_empty()))
 }
 
 pub(crate) fn merge(list:&mut Vec<V>, row:&V)->Result<(),Fail>{edit::apply(list,row)}

@@ -1654,25 +1654,22 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const sameConversation = term => !historySid || !term.sessionId || term.sessionId===historySid;
   const findLiveTerm = () => {
     if (consoleLink) return null;
-    if (activeTermId) {
-      const byId = state.terms.find((x) => String(x.id) === activeTermId && x.exited === null);
-      if (byId && sameConversation(byId)) return byId;
-    }
-    if (sid) return state.terms.find((x) => x.exited === null && !x.linkedTerm && x.sessionId === sid) || null;
-    return null;
+    const byId = activeTermId && state.terms.find(x => String(x.id) === activeTermId && x.exited === null);
+    if (byId && sameConversation(byId)) return byId;
+    return sid && state.terms.find(x => x.exited === null && !x.linkedTerm && x.sessionId === sid) || null;
   };
-
   const ltInit = findLiveTerm();
   const savedPref = prefKey ? chatLaunchPrefs.get(prefKey) : null;
-  const initAgent = ltInit?.agent || savedPref?.agent || baseAgent;
-  const savedCliDef = (!ltInit && typeof readSavedCliDefaults === 'function')
-    ? readSavedCliDefaults(initAgent)
-    : { account: '', model: '', effort: '' };
+  const recentModel = () => {
+    const r = sid && !activeConsolePid && (recentSession(sid) || state.sel.archivedRecord);
+    return r && r.sessionId === sid && r.agent === baseAgent && (r.model || r.effort) ? r : null;
+  };
+  const observed = ltInit || recentModel(), initAgent = observed?.agent || savedPref?.agent || baseAgent;
+  const savedCliDef = !ltInit && typeof readSavedCliDefaults === 'function' ? readSavedCliDefaults(initAgent) : {};
+  const initial = observed || savedPref || savedCliDef;
   const expectedAccount = savedPref?.agent === initAgent ? savedPref.account : savedCliDef.account;
   const verifyAccount = !!(sid && state.sel.kind === 'recent' && !ltInit && !activeConsolePid && initAgent !== 'local'
     && expectedAccount && !expectedAccount.startsWith('__cli__:'));
-  const initModel = ltInit ? (ltInit.model || '') : (savedPref ? (savedPref.model ?? '') : (savedCliDef.model || ''));
-  const initEffort = ltInit ? (ltInit.effort || '') : (savedPref ? (savedPref.effort ?? '') : (savedCliDef.effort || ''));
 
   barHost.innerHTML = `<div class="chat-reply-bar${compact ? ' compact' : ''}">
     <div class="chat-conn-bar">
@@ -1968,19 +1965,25 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   const settingsBar = $('[data-chat-me]', barHost);
   let earlierSettings, candidateRead, candidateTask, accountWait, accountNotice;
   let candidateFailed = false;
+  const effortSel = $('[data-chat-effort]', barHost);
+  const showExecution = (agent, {model,effort,serviceTier}) => {
+    meCtl?.syncFromTerm(agent, model, effort, serviceTier);
+    if (effort && !effortSel.value) effortSel.add(Object.assign(new Option(effort,effort,false,true),{disabled:true}));
+  };
   const hideSettings = () => {
     settingsBar.hidden = true;
     settingsBtn.setAttribute('aria-expanded', 'false');
     (settingsBtn.getClientRects().length ? settingsBtn : $('[data-chat-tools]', barHost)).focus({preventScroll:true});
   };
   const revertAndCloseSettings = () => {
+    syncSessionModel();
     const prior = earlierSettings;
     if (!prior || applyBtn.disabled) return hideSettings();
     accountWait = null;
     accSel.value = prior.accountId;
     userEditedSettings = prior.edited;
     void syncLocalChoice(prior);
-    if (!localSelected()) meCtl?.syncFromTerm(prior.agent, prior.model, prior.effort, prior.serviceTier);
+    if (!localSelected()) showExecution(prior.agent, prior);
     syncApplyBtn();
     hideSettings();
   };
@@ -1990,27 +1993,40 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     e.stopPropagation();
     revertAndCloseSettings();
   });
-  const rememberSettings = () => {
-    earlierSettings = {...getConfig(),accountId:accSel.value,edited:userEditedSettings};
-    const {model,effort} = earlierSettings;
-    $('[data-chat-saved]',settingsBar).textContent = '현재 · ' +
-      [accSel.selectedOptions[0]?.textContent,model || '기본 모델',effort].filter(Boolean).join(' · ');
+  const syncSessionModel = (lt = findLiveTerm(), force = false) => {
+    const source = lt || recentModel(), sig = termSigOf(source);
+    if (!force && sig === lastSyncedTermSig) return;
+    lastSyncedTermSig = sig;
+    const agent = source?.agent || initAgent;
+    const options = lt && [...accSel.options].filter(o => o.dataset.agent === agent);
+    const account = options && (options.find(o => o.value === (lt.account?.id || baselineAccId)) || options[0]);
+    if (source && !userEditedSettings) {
+      if (account) accSel.value = account.value;
+      showExecution(agent, source);
+    }
+    if (settingsBar.hidden) return;
+    if (!userEditedSettings || !earlierSettings) earlierSettings = {...getConfig(),accountId:accSel.value,edited:userEditedSettings};
+    const {model,effort,serviceTier} = source || earlierSettings;
+    const accountId = account?.value ?? earlierSettings.accountId;
+    if (source) earlierSettings = {agent,model,effort,serviceTier,accountId,edited:false};
+    const label = lt ? '현재' : source ? '최근 실행' : '다음 전송 설정';
+    const name = [...accSel.options].find(o => o.value === accountId)?.textContent;
+    $('[data-chat-saved]',settingsBar).textContent = [label, model || '기본 모델', effort, name].filter(Boolean).join(' · ');
   };
   settingsBtn.onclick = () => {
     if (!settingsBar.hidden) return revertAndCloseSettings();
     if (candidateFailed && !candidateTask) candidateTask = loadCandidates();
-    rememberSettings();
     settingsBar.hidden = false;
+    syncSessionModel(findLiveTerm(), true);
+    syncApplyBtn();
     settingsBar.scrollTop = 0;
     settingsBtn.setAttribute('aria-expanded', 'true');
     accSel.focus({preventScroll:true});
   };
 
   let baselineAccId = ltInit?.account?.id || `__cli__:${initAgent}`;
-  let meCtl = null;
-  let userEditedSettings = false;
-  const termSigOf = (t) => (t ? `${t.id}|${t.agent || baseAgent}|${t.account?.id || ''}|${t.model || ''}|${t.effort || ''}|${t.serviceTier || ''}` : '');
-  let lastSyncedTermSig = termSigOf(ltInit);
+  let meCtl = null, userEditedSettings = false, lastSyncedTermSig = '';
+  const termSigOf = t => t ? [t.id,t.startedAt,t.sessionId,t.agent,t.account?.id,t.model,t.effort,t.serviceTier].join('|') : '';
   const getSelectedAgent = () => accSel?.selectedOptions?.[0]?.dataset?.agent || initAgent;
   const localSelected = () => getSelectedAgent() === 'local';
   const localReady = () => !!(localServer.value && localModel.value && localEffort.value);
@@ -2148,9 +2164,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     meCtl = createCliModelEffortController({
       modelPick: $('[data-chat-model-pick]', barHost),
       modelIn: $('[data-chat-model]', barHost),
-      effortSel: $('[data-chat-effort]', barHost), fastChk: $('[data-chat-fast]', barHost), fastWrap: $('[data-chat-fast-wrap]', barHost),
-      initialKind: initAgent, initialModel: initModel, initialEffort: initEffort, initialServiceTier: (ltInit || savedPref || savedCliDef).serviceTier || '',
-      useSavedDefaults: !ltInit, persistDefaults: false, getAccount: () => accSel?.value || '',
+      effortSel, fastChk: $('[data-chat-fast]', barHost), fastWrap: $('[data-chat-fast-wrap]', barHost),
+      initialKind: initAgent, initialModel: initial.model || '', initialEffort: initial.effort || '', initialServiceTier: initial.serviceTier || '',
+      useSavedDefaults: !observed, persistDefaults: false, getAccount: () => accSel?.value || '',
+      onOptionsLoaded: () => { syncSessionModel(findLiveTerm(), true); syncApplyBtn(); },
       onChange: () => { userEditedSettings = true; syncApplyBtn(); },
     });
   }
@@ -2198,7 +2215,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const lt = findLiveTerm();
       const curTermAgent = lt?.agent || baseAgent;
       const curAccFromResp = r.candidates.find((c) => c.current && (c.agent || 'claude') === curTermAgent);
-      if (curAccFromResp) baselineAccId = curAccFromResp.id;
 
       const cliOrder = [curTermAgent, ...['claude', 'codex', 'agy'].filter((k) => k !== curTermAgent)];
       const frag = document.createDocumentFragment();
@@ -2206,12 +2222,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         const list = r.candidates.filter((c) => (c.agent || 'claude') === cliKey);
         const og = document.createElement('optgroup');
         og.label = providerName(cliKey);
-        if (list.length) {
-          for (const c of list) {
-            const opt = new Option(`${c.label}${c.current ? ' · 현재' : ''}`, c.id);
-            opt.dataset.agent = c.agent || cliKey;
-            og.appendChild(opt);
-          }
+        for (const c of list) {
+          const opt = new Option(`${c.label}${c.current ? ' · 현재' : ''}`, c.id);
+          opt.dataset.agent = c.agent || cliKey;
+          og.appendChild(opt);
         }
         if (!list.length || edited?.account === `__cli__:${cliKey}`) {
           const opt = new Option(`${providerName(cliKey)} (기본 로그인)`, `__cli__:${cliKey}`);
@@ -2228,12 +2242,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       accSel.replaceChildren(frag);
 
       const savedDefForInit = (!lt && typeof readSavedCliDefaults === 'function') ? readSavedCliDefaults(initAgent) : { account: '' };
-      const savedAccOpt = savedDefForInit.account
-        ? [...accSel.options].find((o) => o.value === savedDefForInit.account && o.dataset.agent === initAgent)
-        : null;
       const options = [...accSel.options];
       const accountOption = (cfg) => cfg && options.find(o => o.value === cfg.account && o.dataset.agent === cfg.agent);
-      const saved = verifyAccount && !lt ? { agent:initAgent, account:expectedAccount } : savedPref;
+      const savedAccOpt = savedDefForInit.account && accountOption({agent:initAgent,account:savedDefForInit.account});
+      const saved = verifyAccount && !lt ? { agent:initAgent, account:expectedAccount } : savedPref?.agent === initAgent && savedPref;
       const current = lt?.account?.id && { agent:curTermAgent, account:lt.account.id };
       const chosen = accountOption(explicit) || (explicit && options.find(o => o.dataset.agent === explicit.agent))
         || accountOption(current) || (!lt && accountOption(saved))
@@ -2258,14 +2270,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       const postDef = (!lt && typeof readSavedAccountPref === 'function')
         ? readSavedAccountPref(accSel.value, curSelectedAg)
         : ((!lt && typeof readSavedCliDefaults === 'function') ? readSavedCliDefaults(curSelectedAg) : { model: '', effort: '' });
-      const next = edited || lt || savedPref || postDef;
-      if (lt && !edited) meCtl?.syncFromTerm(curSelectedAg, lt.model, lt.effort, lt.serviceTier);
-      else meCtl?.setCli(curSelectedAg, next.model || '', next.effort || '', next.serviceTier || '');
-      if (lt) lastSyncedTermSig = termSigOf(lt);
-      if (!settingsBar.hidden) {
-        if (!edited) rememberSettings();
-        else if (!earlierSettings?.accountId && accountOption(saved)) earlierSettings.accountId = saved.account;
-      }
+      const next = edited || savedPref || postDef;
+      if (edited || !lt) meCtl?.setCli(curSelectedAg, next.model || '', next.effort || '', next.serviceTier || '');
+      if (!settingsBar.hidden && edited && !earlierSettings?.accountId && accountOption(saved)) earlierSettings.accountId = saved.account;
+      syncSessionModel(lt, true);
       syncApplyBtn();
     } catch {
       if (signal.aborted || !barHost.isConnected) return;
@@ -2348,20 +2356,9 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       }
     }
     const directRunning = typeof isDirectCallRunning === 'function' && isDirectCallRunning(resolveTermSessionId(lt) || sid || '', lt?.id || activeTermId || '');
+    syncSessionModel(lt);
     if (lt) {
       activeTermId = String(lt.id);
-      const curSig = termSigOf(lt);
-      if (curSig !== lastSyncedTermSig) {
-        lastSyncedTermSig = curSig;
-        if (!userEditedSettings) {
-          const ltAgent = lt.agent || baseAgent;
-          if (accSel) {
-            const wantOpt = [...accSel.options].find((o) => (lt.account?.id ? o.value === lt.account.id : o.dataset.agent === ltAgent));
-            if (wantOpt) accSel.value = wantOpt.value;
-          }
-          meCtl?.syncFromTerm(ltAgent, lt.model, lt.effort, lt.serviceTier);
-        }
-      }
       const meta = typeof termStatusMeta === 'function' ? termStatusMeta(lt) : null;
       const st = meta ? meta.state : termStateOf(lt);
       const dotCls = meta ? meta.dot : (st === 'busy' ? 'busy' : 'idle');
@@ -3019,7 +3016,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         rememberChoice();
         baselineAccId = cfg.account;
         userEditedSettings = false;
-        lastSyncedTermSig = termSigOf(res.term);
+        syncSessionModel(res.term, true);
         if (prefKey) chatLaunchPrefs.set(prefKey, cfg);
       }
       if (res.term?.id) res.term = await connectOpenedTerm(res.term, res.followUpSubmitted);
@@ -3042,7 +3039,8 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
           candidateTask = loadCandidates();
         }
       }
-      const meDesc = [providerName(cfg.agent), cfg.model || '', cfg.effort || ''].filter(Boolean).join(' · ');
+      const connected = res.term || cfg;
+      const meDesc = [providerName(connected.agent || cfg.agent), connected.model, connected.effort].filter(Boolean).join(' · ');
       const handoffNote = res.handoffFile ? ` (맥락 파일 전달)` : '';
       if (!pendingText) toast(`${meDesc} 설정으로 세션을 연결했습니다${handoffNote}`);
       return res.term;
@@ -3058,7 +3056,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       ...(cfg.effort ? { effort: cfg.effort } : {}),
       ...(cfg.agent === 'codex' && cfg.serviceTier ? { serviceTier: cfg.serviceTier } : {}),
       ...(resume && cfg.agent === baseAgent && $('[data-resume-auto]', barHost)?.checked ? { skipPermissions:true } : {}),
-      ...(cfg.agent === 'claude' ? { skipPermissions: true, fork: !!liveDesktop } : {}),
+      ...(cfg.agent === 'claude' ? { skipPermissions: !resume || !!liveDesktop || !recent?.folderContext?.managed, fork: !!liveDesktop } : {}),
     };
     let t = await api('/api/term/new', { method: 'POST', body });
     if (t.error || !t.id) throw Object.assign(new Error(t.error || '터미널을 열 수 없습니다.'), {
@@ -3095,7 +3093,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
   };
 
   applyBtn.onclick = async () => {
-    cancelSettings.disabled = applyBtn.disabled = true;
+    applyBtn.disabled = true;
     const prevTxt = applyBtn.textContent;
     applyBtn.textContent = '적용 중…';
     try {
@@ -3105,7 +3103,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       toast(er.message, 6000, 'danger');
     } finally {
       if (applyBtn.isConnected) {
-        cancelSettings.disabled = applyBtn.disabled = false;
+        applyBtn.disabled = false;
         applyBtn.textContent = prevTxt;
         syncApplyBtn();
       }
@@ -3446,6 +3444,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
         if (!adopt) resetComposerDraft();
         sid = term.sessionId || null;
         prefKey = sid || `term:${activeTermId}`;
+        if (!adopt) { userEditedSettings = false; syncSessionModel(term, true); }
         draftKey = key;
         repHist = bindHistory(key);
         if (adopt && draft && repHist?.saveDraftIfEmpty?.()) {

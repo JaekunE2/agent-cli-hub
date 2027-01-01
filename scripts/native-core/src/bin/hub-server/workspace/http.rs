@@ -25,6 +25,24 @@ pub async fn folders(State(h):State<Hub>,Key(key):Key<String>,m:Method,headers:H
     };
     answer(&headers,read(h,key,input).await,Code::OK)
 }
+pub async fn group_folders(State(h):State<Hub>,Key(id):Key<String>,m:Method,headers:HeaderMap,
+    Query(q):Query<std::collections::HashMap<String,String>>,b:Bytes)->Reply{
+    if !crate::sessions::local(&headers){return deny(&headers)}
+    let write=m==Method::PUT;
+    let input=if write{
+        match body(&headers,b,65536){Ok(v)=>Some(v),Err(e)=>return answer(&headers,Err(e),Code::OK)}
+    }else{None};
+    let default_only=!write&&q.get("default").is_some_and(|s|s=="1");
+    let terms=if default_only{vec![]}else{
+        let Ok(rows)=h.host.folders(&h.auth.token).await else{return answer(&headers,Err(IO),Code::OK)};
+        rows
+    };
+    let result=work(move||group::run(&id,&terms,default_only,input)).await;
+    if write&&result.is_ok(){
+        for event in ["overview","recent"]{crate::events::publish(&h.bus,event,&json!({}))}
+    }
+    answer(&headers,result,Code::OK)
+}
 pub async fn rules(m:Method,h:HeaderMap,Query(q):Query<std::collections::HashMap<String,String>>,b:Bytes)->Reply{
     if !crate::sessions::local(&h){return deny(&h)}
     let input=if m==Method::GET{Ok(None)}else{body(&h,b,3*1024*1024+4096).map(Some)};

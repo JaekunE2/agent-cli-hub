@@ -19,6 +19,10 @@ impl Monitor{
         self.sid=session.clone();
         self.selected=selection;
         let settled=crate::state::now().saturating_sub(started)>2500;
+        if values["model"].is_string()&&self.current["model"]!=values["model"]&&
+            values["effort"].is_null()&&(self.current["model"].is_string()||self.current["effort"].is_string()){
+            self.current["effort"]=json!("");
+        }
         let mut changes=vec![];
         for (key,label) in [("model","모델"),("effort","추론"),("mode","모드")]{
             let Some(next)=values[key].as_str()else{continue};
@@ -39,6 +43,11 @@ impl Monitor{
     }
     pub(super) fn decorate(&self,row:&mut V){
         if self.sid.is_string()&&self.sid!=row["sessionId"]{return}
+        if self.current["model"].is_string(){
+            row["modelObserved"]=json!(true);
+            if self.current["model"]!=row["model"]{row["effort"]=json!("")}
+        }
+        if self.current["effort"].is_string(){row["effortObserved"]=json!(true)}
         for k in ["model","effort","mode"]{
             if self.current[k].is_string(){row[k]=self.current[k].clone()}
         }

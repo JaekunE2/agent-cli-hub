@@ -18,7 +18,7 @@ pub(super) async fn run(r:&mut Live,b:&V,id:&str)->Result<V>{
             let results=p.check(&recipe,None).await?;
             let mut v=json!({"steps":p.actions.iter().map(|a|json!({"type":a["type"],"selector":a["selector"]})).collect::<Vec<_>>()});
             if r.scope["keep"]==true{
-                v["report"]=reports::save(&p.key,&reports::id()?,&p.entry,&recipe,&results,&V::Null)?;
+                v["report"]=reports::save(p,&reports::id()?,&recipe,&results,&V::Null)?;
             }
             v["results"]=V::Array(results);
             return Ok(v)
