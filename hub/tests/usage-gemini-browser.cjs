@@ -14,6 +14,12 @@ require('./phase-fixture.cjs')(()=>{},async({open,dir})=>{
     const use=node=>touch?node.tap():node.press('Enter');
     const filter=k=>touch?p.selectOption('#uFilter',k):use(p.locator('[data-ufilt='+k+']'));
     await require('./usage-gemini-views.cjs')(p,use,filter);
+    await use(p.locator('#uAddAccount'));
+    await p.locator('#acCodex').waitFor();
+    a.equal(await p.inputValue('#acProvider'),'codex');
+    a.ok(await p.locator('#acProvider').evaluate(el=>el.getBoundingClientRect().bottom<innerHeight));
+    await p.keyboard.press('Escape');
+    await p.locator('#acBody').waitFor({state:'detached'});
     await use(p.locator('#uAccounts'));
     await p.locator('#acBody [data-ac-agyswap]').waitFor();
     const accounts=p.locator('#acBody .swrow');

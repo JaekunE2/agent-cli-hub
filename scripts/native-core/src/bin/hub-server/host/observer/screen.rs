@@ -1,6 +1,10 @@
 use super::*;
 
 pub(super) async fn read(client:&reqwest::Client,port:u16,key:&str,t:&Target)->Option<V>{
+    extract(&capture(client,port,key,t).await?,t)
+}
+
+pub(super) async fn capture(client:&reqwest::Client,port:u16,key:&str,t:&Target)->Option<V>{
     let response=client.get(format!("http://127.0.0.1:{port}/screen"))
         .header("x-token",key).timeout(Duration::from_millis(400))
         .query(&[("id",t.id.as_str()),("lines","8"),("input","1"),
@@ -8,7 +12,7 @@ pub(super) async fn read(client:&reqwest::Client,port:u16,key:&str,t:&Target)->O
             ("expectedConsolePid",&t.pid.to_string())])
         .send().await.ok()?.error_for_status().ok()?;
     if response.content_length()?>64*1024{return None}
-    extract(&response.json::<V>().await.ok()?,t)
+    response.json::<V>().await.ok()
 }
 
 pub(super) fn extract(body:&V,target:&Target)->Option<V>{

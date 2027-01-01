@@ -1248,7 +1248,7 @@ function usageOverviewRingsHTML(allAccs, swapAccs, generatedAt, filter, showFall
 function paintUsage() {
   const u = state.usage;
   const readOnly = usageReadOnly();
-  const manage = readOnly ? '<span class="badge">읽기 전용</span>' : '<button class="btn-sm" id="uAccounts">계정 관리</button>';
+  const manage = readOnly ? '<span class="badge">읽기 전용</span>' : '<button type="button" class="btn-sm" id="uAddAccount" data-usage-connect="codex">계정 추가</button><button class="btn-sm" id="uAccounts">계정 관리</button>';
   const sysActs = `${manage}
     <button class="primary btn-sm" id="uRefresh" title="${readOnly?'사용량 새로고침':'사용량 대시보드와 Antigravity 한도, 이 PC의 토큰을 갱신합니다.'}" ${state.usageLoading?'disabled':''}>${ICO.refresh} ${state.usageLoading?'조회 중…':readOnly?'새로고침':'전체 조회'}</button>
     <button class="ghost icon-btn btn-sm" id="uMore" aria-label="AI 사용량 메뉴" aria-haspopup="menu" aria-expanded="false">${ICO.more}</button>`;
@@ -1260,7 +1260,7 @@ function paintUsage() {
       <div class="row" style="gap:8px"><span class="dot busy"></span><b style="font-size:15px">사용량을 불러오지 못했습니다.</b></div>
       <div class="ums" style="margin:0">${esc(u.error || 'AI 사용량 대시보드에 연결할 수 없습니다.')}</div>
       <div class="row" style="gap:8px;margin-top:4px">
-        ${!readOnly && computeHubHealth().usageOffline && state.services?.usage?.hasLocalServer ? `<button class="primary" id="btnUsageStartNow">${ICO.play} 사용량 서버 지금 켜기</button>` : ''}
+        ${!readOnly && !state.services?.usage?.ok && state.services?.usage?.hasLocalServer ? `<button class="primary" id="btnUsageStartNow">${ICO.play} 사용량 서버 지금 켜기</button>` : ''}
         <button id="btnUsageRetry" ${state.usageLoading?'disabled':''}>${ICO.refresh} 대시보드 다시 조회</button>
       </div>
     </div>${agy}</div></div></div>`);
@@ -1540,7 +1540,7 @@ async function openAccounts(onChange, defaultProvider = '') {
   const paint = async () => {
     const r = await api('/api/usage/accounts').catch((e) => ({ error: e.message }));
     const body = $('#acBody', d);
-    if (r.error) { body.innerHTML = `<div class="err">${esc(r.error)}</div>`; return; }
+    if (!d.isConnected) return;
     const source = state.usage?.registrations || state.usage?.accounts || [];
     const describe = a => {
       const info = source.find(x=>x.id===a.id && (x.type===a.type || usageKindOf(x)===a.type));
@@ -1576,6 +1576,8 @@ async function openAccounts(onChange, defaultProvider = '') {
       <div class="empty" id="acHelp" style="padding:0"></div>
       <div class="empty" style="padding:0">토큰·키는 이 PC의 AI 사용량 대시보드 설정 파일에만 저장되고, 화면에는 가려서 표시됩니다.</div>
       <button type="button" class="primary" id="acAdd">입력한 계정 추가</button></div></details>`;
+    if (defaultProvider || empty) body.prepend($('.ac-add',body));
+    if (r.error) body.insertAdjacentHTML('afterbegin', `<div class="err">${esc(r.error)}</div>`);
     const provider = $('#acProvider',d), method = $('#acType',d);
     if (defaultProvider && provider && [...provider.options].some(o => o.value === defaultProvider)) {
       provider.value = defaultProvider;
@@ -1598,7 +1600,7 @@ async function openAccounts(onChange, defaultProvider = '') {
       method.onchange = fields;
       fields();
     };
-    provider.onchange();
+    provider.onchange(); if (defaultProvider && d.contains(document.activeElement)) provider.focus();
     $('#acCodex', d).onclick = async () => {
       const t = await api('/api/codex/add', { method: 'POST', body: {} }).catch((e) => ({ error: e.message }));
       if (t.error) return toast(t.error, 6000, 'danger');
@@ -1629,7 +1631,8 @@ async function openAccounts(onChange, defaultProvider = '') {
       const account = { type: $('#acType', d).value, label: $('#acLabel', d).value.trim() };
       d.querySelectorAll('[data-f]').forEach((i) => { if (i.value.trim()) account[i.dataset.f] = i.type === 'number' ? Number(i.value) : i.value.trim(); });
       if (!account.label) return toast('이름을 입력하세요');
-      const x = await api('/api/usage/accounts', { method: 'POST', body: { account } });
+      const add = $('#acAdd',d); add.disabled = true;
+      const x = await api('/api/usage/accounts', { method: 'POST', body: { account } }).catch(e=>({error:e.message})); add.disabled = false;
       if (x.error) return toast(x.error, 8000, 'danger');
       toast('추가됨 — 사용량을 조회합니다');
       paint(); await refreshUsage(true);

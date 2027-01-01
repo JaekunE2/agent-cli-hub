@@ -43,6 +43,7 @@ pub async fn accounts(State(h):State<Hub>,req:axum::extract::Request)->(StatusCo
         };
         Some(v)
     }else{None};
+    h.dashboard.ready().await;
     let (code,data)=h.dashboard.usage.accounts(body).await;
     (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),Json(data))
 }
@@ -91,6 +92,13 @@ impl Service{
         });
         status
     }
+    // Let the first page load wait for the same local start as the background watcher.
+    // Never replay a registration or deletion.
+    async fn ready(&self){
+        if self.auto&&self.usage.local&&self.entry.is_some()&&self.usage.health(false).await["state"]=="offline"{
+            self.start(true).await;
+        }
+    }
     fn recover(self:&Arc<Self>){
         if !self.auto||!self.usage.local||self.entry.is_none(){return}
         let service=self.clone();
@@ -102,6 +110,7 @@ fn denied()->(StatusCode,Json<V>){
 }
 pub async fn usage(State(h):State<Hub>,headers:axum::http::HeaderMap,Query(q):Query<HashMap<String,String>>)->(StatusCode,Json<V>){
     if !crate::sessions::local(&headers){return denied()}
+    h.dashboard.ready().await;
     let mut v=h.dashboard.usage.report(q.contains_key("force")).await;
     if v["refused"]==true{h.dashboard.recover()}
     crate::projects::options::observe_usage(&v["data"]);

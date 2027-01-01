@@ -1,7 +1,7 @@
 use super::*;
 mod restart;
 
-pub(super) async fn apply(h:&Hub,t:&V,mut b:V)->Result<(V,bool)>{
+pub(super) async fn apply(h:&Hub,t:&V,mut b:V,explicit:bool)->Result<(V,bool)>{
     let sid=text(&t["sessionId"]);
     b["resume"]=sid.into();
     crate::term::keep_fast(t,&mut b);
@@ -31,7 +31,7 @@ pub(super) async fn apply(h:&Hub,t:&V,mut b:V)->Result<(V,bool)>{
         if spec["cwd"]!=row["cwd"]||spec["meta"]["sessionId"]!=row["sessionId"]{return Err(stale())}
         Ok(spec)
     }).await.map_err(|_|offline())??;
-    restart::swap(h,t,launch,live).await.map(|v|(v,false))
+    restart::swap(h,t,launch,live,explicit).await.map(|v|(v,false))
 }
 pub(super) fn public(t:&V)->V{
     let mut out=json!({});

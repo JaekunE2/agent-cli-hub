@@ -6,7 +6,7 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
   const app = await require('./browser-fixture')({list:()=>[],hidden:()=>new Set()},(url,req,res)=>{
     if(url.pathname!=='/api/overview') return false;
     res.setHeader('content-type','application/json');
-    res.end(JSON.stringify({terms:[{id:'1',claude:true,agent:'claude',title:'Test',sessionId:'fixture',exited:null}],consoles:[],live:[]}));
+    res.end(JSON.stringify({terms:[{id:'1',claude:true,agent:'claude',title:'Test',sessionId:'fixture',startedAt:42,exited:null}],consoles:[],live:[]}));
     return true;
   });
   try {
@@ -103,6 +103,9 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
         assert.equal(calls[5].account,'gpt-test');
         assert.equal(calls[5].termId,id);
         assert.equal(calls[5].cont,false);
+        assert.equal(calls[5].expectedSessionId,'fixture');
+        assert.equal(calls[5].expectedStartedAt,42);
+        assert.equal(calls[5].requestedAgent,'codex');
         response = {ok:true,term:{id},crossPlatform:true,account:{label:'GPT test'}};
         await page.locator('#swGo').click();
         await page.getByText('GPT test (교차 인계) 계정으로 이어서 실행',{exact:true}).waitFor();

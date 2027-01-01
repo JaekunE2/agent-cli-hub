@@ -36,6 +36,9 @@ fn legacy_screen_matches_workspace_above_notifications(){
         "first notification","second · notification"]);
     let result=screen::extract(&body,&target).unwrap();
     assert_eq!(result,json!({"model":"gpt-6.3-astra","effort":"high"}));
+    body["inputLines"]=json!(["› Ask Codex to do anything","────────",format!("GPT-6.3 Astra high fast · {}",path.display()),
+        "← for agents · ? for shortcuts", "⚠ 2 warnings · f2 to view"]);
+    assert_eq!(screen::extract(&body,&target),Some(result));
     body["inputLines"][0]="example in a previous turn".into();
     assert_eq!(screen::extract(&body,&target),Some(json!({})));
 }

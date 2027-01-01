@@ -22,6 +22,8 @@ const { chromium } = require(process.env.HUB_PLAYWRIGHT || 'playwright');
     await p.evaluate(()=>openNewTermDrawer('D:/work',null,'claude'));
     await p.click('#nManageAcc');
     await p.waitForSelector('#acProvider');
+    assert.equal(await p.inputValue('#acProvider'),'claude');
+    await p.selectOption('#acProvider','codex');
     assert.ok(await p.isVisible('#acCodex'));
     assert.equal(await p.isVisible('#acLabel'),false);
     await p.selectOption('#acProvider','gemini');

@@ -3,6 +3,7 @@ use super::*;
 fn workspace_footer(lines:&[&str])->Option<V>{
     let prompt=lines.iter().rposition(|s|s.starts_with('›'))?;
     let footer=lines.get(prompt+1..)?;
+    let footer=if footer.first()?.chars().all(|c|matches!(c,'─'|'━')){&footer[1..]}else{footer};
     if !(1..=3).contains(&footer.len())||footer.iter().any(|s|s.starts_with("~~~")||s.starts_with("```")){return None}
     let (head,path)=footer[0].split_once(" · ")?;
     if !std::path::Path::new(path.trim()).is_absolute(){return None}

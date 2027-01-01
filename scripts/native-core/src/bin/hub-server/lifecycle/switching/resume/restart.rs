@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) async fn swap(h:&Hub,t:&V,launch:V,live:bool)->Result<V>{
+pub(super) async fn swap(h:&Hub,t:&V,launch:V,live:bool,explicit:bool)->Result<V>{
     let id=text(&t["id"]);
     // Stage all validation and the original recovery pointer before retiring a live CLI.
     let prior=if live{
-        host::call(h,id,"check",t,&V::Null,false).await?;
+        host::call(h,id,"check",t,&V::Null,explicit).await?;
         recovery::store(t,true).await?;
-        if let Err(e)=host::call(h,id,"hibernate",t,&V::Null,false).await{
+        if let Err(e)=host::call(h,id,"hibernate",t,&V::Null,explicit).await{
             if e.0==Code::CONFLICT{recovery::store(t,false).await?}
             return Err(e)
         }

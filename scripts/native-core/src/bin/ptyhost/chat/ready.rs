@@ -4,6 +4,7 @@ mod startup;
 use crate::approval::agy;
 #[derive(Default)]
 pub(super) struct Screen{
+    model_prompt:bool,
     end:u64,at:u64,blank:bool,agy:agy::Signal,navigation:Option<String>,pub frame:Option<echo::Frame>,pub blocked:bool,pub busy:bool,pub prompt:bool,pub draft:bool,pub search:bool,pub steer:bool
 }
 pub(super) fn read(host:&Host,id:&str,b:&V)->Screen{
@@ -13,6 +14,10 @@ pub(super) fn read(host:&Host,id:&str,b:&V)->Screen{
         let mut s=Screen{end:u.end,at:u.at,blocked:crate::approval::waiting(lines),..Default::default()};
         if b["nativeChat"]==true&&s.blocked{s.navigation=crate::approval::startup::keys(lines)}
         s.draft=cache.parser.as_ref().is_some_and(|p|draft::present(p.screen()));
+        if agent=="codex"&&b["nativeSlash"]==true&&b["submit"]==true&&b["expectedSessionId"].is_string()&&
+            prompt::body(b).starts_with("/model ")&&!s.draft{
+            s.model_prompt=cache.parser.as_ref().is_some_and(|p|model_prompt(p.screen()));
+        }
         s.frame=echo::scan(lines,b,agent.as_str().unwrap_or(""));
         if agent=="codex"{s.busy=crate::approval::codex::signal(lines)==crate::approval::codex::Signal::Busy}
         if agent=="agy"{
@@ -42,6 +47,20 @@ pub(super) fn read(host:&Host,id:&str,b:&V)->Screen{
         s
     }).unwrap_or_else(|_|Screen{blocked:true,..Default::default()})
 }
+fn model_prompt(screen:&vt100::Screen)->bool{
+    let (row,col)=screen.cursor_position();
+    col==2&&screen.rows(0,screen.size().1.get()).nth(row as usize)
+        .is_some_and(|s|s.trim_end()=="›"||s.starts_with("› "))
+}
+#[test]
+fn codex_model_requires_cursor_in_empty_composer(){
+    for (raw,ok) in [("› Ask Codex to do anything\x1b[1;3H",true),("› draft",false),
+        ("› \r\n  ",false),("❯ ",false)]{
+        let mut p=vt100::Parser::default();
+        p.process(raw.as_bytes());
+        assert_eq!(model_prompt(p.screen())&&!draft::present(p.screen()),ok);
+    }
+}
 impl Screen{
     pub(super) fn empty_agy(&self)->bool{self.blank&&self.agy==agy::Signal::Ready}
     pub(super) fn verify(&mut self,t:&Term){
@@ -54,7 +73,8 @@ impl Screen{
         let last=t.write.max(t.meta["lastInputAt"].as_u64().unwrap_or_default());
         let ended=t.meta["turnEndedAt"].as_u64().unwrap_or_default();
         if ended>last||last==0&&t.meta["status"]=="idle"{return true}
-        self.prompt&&t.output_at>last&&now().saturating_sub(t.output_at)>=350&&
+        // Codex continues animating its terminal title even while idle.
+        self.prompt&&t.output_at>last&&(self.model_prompt&&t.meta["status"]=="idle"||now().saturating_sub(t.output_at)>=350)&&
             (last==0||now().saturating_sub(last)>=1000)
     }
 }

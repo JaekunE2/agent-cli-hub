@@ -43,7 +43,12 @@ async fn change(h:Hub,b:V,remote:bool)->Result<V>{
     let (term,reused)=if b["keepAccount"]==true&&t["agent"]=="codex"&&t["exited"].is_null(){
         if !prompt.is_empty(){return Err(stale())}
         inline::apply(&h,&t,&spec).await?
-    }else{resume::apply(&h,&t,spec).await?};
+    }else{
+        let explicit=b["termId"].is_string()&&b["termId"]==t["id"]&&b["expectedSessionId"]==sid&&
+            b["expectedStartedAt"].is_u64()&&b["expectedStartedAt"]==t["startedAt"]&&
+            (b["keepAccount"]==true||b["account"].as_str().is_some_and(|id|!id.is_empty()&&id!="auto"));
+        resume::apply(&h,&t,spec,explicit).await?
+    };
     let mut answer=json!({"ok":true,"term":term,"account":account,"existing":reused});
     if !reused&&!prompt.is_empty(){transfer::send(&h,&mut answer,prompt).await}
     crate::events::publish(&h.bus,"overview",&json!({}));

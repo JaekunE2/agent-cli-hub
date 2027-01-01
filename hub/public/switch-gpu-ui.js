@@ -90,6 +90,15 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     footerHTML: '<button data-drw-close>취소</button><button class="primary" id="swGo" disabled>이어하기</button>',
     width: 520,
   });
+  const live = state.terms?.find(t=>t.exited===null && t.sessionId===sid && (!termId || String(t.id)===String(termId)));
+  const expected = live?.startedAt && sid ? { termId:String(live.id), expectedSessionId:sid, expectedStartedAt:live.startedAt } : {};
+  if (!usageReadOnly()) {
+    const add = document.createElement('button'); add.type='button'; add.textContent='계정 추가';
+    add.onclick = () => openAccounts(() => {
+      if (d.isConnected) { d.close(); openSwitch(sid,termId,{workHandoff,artifactPath,brief}); }
+    },live?.agent || 'codex');
+    $('#swGo',d).before(add);
+  }
   const receivePrefs = window.beginAccountPrefsRead?.();
   const r = await api(`/api/switch/candidates?id=${encodeURIComponent(sid)}${termId ? `&term=${encodeURIComponent(termId)}` : ''}`).catch((e) => ({ error: e.message }));
   receivePrefs?.(r?.accountPrefs);
@@ -145,12 +154,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
       ${crossPlat.length ? `<div class="swgrp-hd">다른 플랫폼 · 맥락 교차 인계</div>${crossPlat.map(rowHTML).join('')}` : ''}
     </div>
     ${canSwitch ? meFieldsHTML : ''}
-    ${workHandoff || !canSwitch ? '' : `<div class="row" style="gap:14px;padding:6px 0 2px;flex-wrap:wrap">
-      <span class="ums" style="font-weight:600;color:var(--text)">열기 위치:</span>
-      <label class="row" style="gap:5px"><input type="radio" name="swMode" value="dashboard" checked> 대시보드 터미널</label>
-      <label class="row" style="gap:5px"><input type="radio" name="swMode" value="external"> 외부 Windows 콘솔 창</label>
-    </div>
-    <label class="row"><input type="checkbox" id="swCont" checked> 전환 후 즉시 “계속 진행해” 자동 실행 (교차 플랫폼은 미체크여도 맥락 파일은 항상 전달)</label>
+    ${workHandoff || !canSwitch ? '' : `<label class="row"><input type="checkbox" id="swCont" checked> 전환 후 즉시 “계속 진행해” 자동 실행 (교차 플랫폼은 미체크여도 맥락 파일은 항상 전달)</label>
     <label class="row" id="swSkipRow"><input type="checkbox" id="swSkip" checked> YOLO 모드 자동 승인으로 실행 (Claude · Codex · Antigravity)</label>`}
     <div id="swHint" class="empty" style="padding:4px 0 0"></div>`;
   const goBtn = $('#swGo', d);
@@ -182,8 +186,7 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     const targetAgent = sel?.dataset.agent || srcAgent;
     const accSaved = (sel?.value && typeof readSavedAccountPref === 'function') ? readSavedAccountPref(sel.value, targetAgent) : null;
     swMeCtl?.setCli(targetAgent, accSaved?.model, accSaved?.effort, accSaved?.serviceTier);
-    const mode = $('input[name=swMode]:checked', d)?.value || 'dashboard';
-    const whereTxt = mode === 'external' ? '새 Windows 외부 콘솔 창' : '대시보드 터미널';
+    const whereTxt = '대시보드 터미널';
     const skipRow = $('#swSkipRow', d);
     if (skipRow) skipRow.style.display = (targetAgent === 'claude' || targetAgent === 'agy') ? 'flex' : 'none';
     const hint = $('#swHint', d);
@@ -206,21 +209,19 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
         : `선택한 계정으로 ${whereTxt}에서 대화를 이어 실행합니다.${r.stale ? ' · 사용량 값이 오래됐을 수 있음' : ''}`;
     }
   };
-  d.querySelectorAll('input[name=acc], input[name=swMode]').forEach((el) => (el.onchange = updateHint));
+  d.querySelectorAll('input[name=acc]').forEach((el) => (el.onchange = updateHint));
   updateHint();
   $('#swGo', d).onclick = async () => {
     const sel = selected(), acc = sel?.value;
     if (!acc) return;
-    const openMode = $('input[name=swMode]:checked', d)?.value || 'dashboard';
+    const openMode = 'dashboard';
     const meVals = swMeCtl ? swMeCtl.getValues() : { model: '', effort: '', serviceTier: '' };
     const targetAg = sel.dataset.agent || srcAgent;
-    if (typeof saveAccountPref === 'function') saveAccountPref({ account: acc, cli: targetAg, model: meVals.model, effort: meVals.effort, serviceTier: meVals.serviceTier || '' });
-    else if (typeof saveCliDefaults === 'function') saveCliDefaults(targetAg, { account: acc, model: meVals.model, effort: meVals.effort });
     const go = $('#swGo', d); go.disabled = true; go.textContent = '전환 중…';
     const payload = {
       sessionId: sid || undefined,
-      termId: termId || undefined,
-      account: acc,
+      termId: termId || undefined, ...expected,
+      account: acc, requestedAgent: targetAg,
       model: meVals.model,
       effort: meVals.effort,
       ...(targetAg === 'codex' && meVals.serviceTier ? { serviceTier: meVals.serviceTier } : {}),
@@ -233,6 +234,8 @@ async function openSwitch(sid, termId = '', { workHandoff = false, artifactPath 
     try { res = workHandoff ? await api('/api/switch', { method: 'POST', body: payload }) : await runSwitchRequest(payload); }
     catch (e) { res = { ok: false, error: e.message }; }
     if (!res.ok) { go.disabled = false; go.textContent = '이어하기'; if (!res.busy) body.insertAdjacentHTML('afterbegin', `<div class="err" style="padding:0 0 8px">${esc(res.error)}</div>`); return; }
+    if (typeof saveAccountPref === 'function') saveAccountPref({ account: acc, cli: targetAg, model: meVals.model, effort: meVals.effort, serviceTier: meVals.serviceTier || '' });
+    else if (typeof saveCliDefaults === 'function') saveCliDefaults(targetAg, { account: acc, model: meVals.model, effort: meVals.effort });
     d.close();
     await refreshOverview();
     const shortLabel = candidates.find(c => c.agent === targetAg && c.id === acc)?.name || accountDisplayLabel(res.account || { id:acc }, targetAg, 0);

@@ -1,4 +1,20 @@
 use super::*;
+pub(super) fn switching(b:&V)->bool{
+    b["explicit"]==true&&matches!(b["op"].as_str(),Some("check"|"hibernate"))
+}
+fn viewing_blocks(b:&V,count:usize)->bool{
+    count!=0&&b["op"]!="close"&&!(count==1&&switching(b))
+}
+#[test]
+fn only_one_viewer_during_explicit_switch(){
+    for op in ["check","hibernate"]{
+        let b=json!({"op":op,"explicit":true});
+        assert!(!viewing_blocks(&b,1));
+        assert!(viewing_blocks(&b,2));
+        assert!(viewing_blocks(&json!({"op":op}),1));
+    }
+    assert!(viewing_blocks(&json!({"op":"dormant","explicit":true}),1));
+}
 pub(super) fn allow(s:&State,t:&Term,op:&str,b:&V)->Result<(),&'static str>{
     let m=&*t.meta;
     let sid=&b["expected"]["sessionId"];
@@ -36,7 +52,7 @@ pub(super) fn allow(s:&State,t:&Term,op:&str,b:&V)->Result<(),&'static str>{
     if t.write!=0&&(t.output_at<=t.write||now().saturating_sub(t.write)<1000){
         return Err("최근 입력이 처리될 때까지 기다려 주세요.")
     }
-    if op!="close"&&t.viewers.receiver_count()!=0{return Err("터미널을 보고 있습니다.")}
+    if viewing_blocks(b,t.viewers.receiver_count()){return Err("터미널을 보고 있습니다.")}
     if op=="discard"&&(m["projectAutoClose"]!=true||m["projectSubmitted"]==true||
         t.write>0||sid.is_string()||m["status"]!="idle"){return Err("미사용 터미널이 아닙니다.")}
     if matches!(op,"hibernate"|"check")&&(!sid.is_string()||m["sessionId"]!=*sid||

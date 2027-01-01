@@ -3,7 +3,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 static MODEL:LazyLock<Regex>=LazyLock::new(||Regex::new(concat!(
     r"(?i)^(?:(set model to|model changed to|switched model to)\s+)?",
-    r"(default|gpt-[a-z0-9.\-]{1,50}|o[1-9][a-z0-9.\-]{0,40}|claude-[a-z0-9.\-]{1,50}|",
+    r"(default|gpt-[a-z0-9.\-]{1,50}(?: (?:astra|sol|terra|luna))?|o[1-9][a-z0-9.\-]{0,40}|claude-[a-z0-9.\-]{1,50}|",
     r"(?:claude\s+)?(?:sonnet|opus|haiku|fable)(?:\s+[0-9.]+)?|gemini-[a-z0-9.\-]{1,50}|",
     r"gemini 4 (?:neon|carbon|argon|hydrogen)|gemini 3\.8 flash|gpt-oss 120b|",
     r"orchestrator(?: \((?:neon|carbon|argon)\))?)",

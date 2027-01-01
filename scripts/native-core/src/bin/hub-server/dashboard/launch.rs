@@ -14,7 +14,7 @@ impl Service{
     pub(super) async fn start(&self,automatic:bool)->V{
         let mut lock=self.pending.lock().await;
         if automatic&&lock.is_some_and(|t|t.elapsed()<Duration::from_secs(120)){return V::Null}
-        let state=self.usage.health(true).await;
+        let state=self.usage.health(!automatic).await;
         let url=&self.usage.base;
         if state["ok"]==true{return json!({"ok":true,"alreadyRunning":true,"url":url})}
         let Some(exe)=self.entry.as_ref().filter(|_|self.usage.local&&state["state"]=="offline") else{

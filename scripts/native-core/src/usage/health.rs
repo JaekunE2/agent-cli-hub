@@ -2,7 +2,9 @@ use super::*;
 impl Usage{
     pub fn status(&self)->V{self.status.lock().unwrap().clone()}
     async fn probe(&self)->&'static str{
-        let req=self.http.get(format!("{}/api/meta",self.base)).timeout(Duration::from_secs(2));
+        // Windows can take just over two seconds to report a refused loopback connection.
+        let timeout=if cfg!(windows)&&self.local{5}else{2};
+        let req=self.http.get(format!("{}/api/meta",self.base)).timeout(Duration::from_secs(timeout));
         match response(req).await{
             Ok((200,v)) if v["shareMode"].is_boolean()&&v["readOnly"].is_boolean()=>"online",
             Ok(_)=>"unexpected",
@@ -33,4 +35,12 @@ impl Usage{
         *old=v.clone();
         v
     }
+}
+
+#[tokio::test]
+async fn refused_loopback_is_offline_for_startup(){
+    let socket=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client=Usage::new(&format!("http://{}",socket.local_addr().unwrap())).unwrap();
+    drop(socket);
+    assert_eq!(client.health(true).await["state"],"offline");
 }

@@ -23,7 +23,7 @@ module.exports=async(p,mock,use,filter,dir)=>{
   a.match(summary.text,/Gemini API 1·AGY 2/);
   a.ok(summary.fits);
   mock.requests.length=0;
-  const blocked=p.locator('#uAccounts,[data-usage-connect],[data-agy-limit],[data-agy-swap],#drwAgySwap,#drwAgyRef,[data-ben-connect]');
+  const blocked=p.locator('#uAddAccount,#uAccounts,[data-usage-connect],[data-agy-limit],[data-agy-swap],#drwAgySwap,#drwAgyRef,[data-ben-connect]');
   for(const legacy of [false,true]){
     if(legacy){
       await use(p.locator('#uMore'));

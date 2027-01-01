@@ -32,6 +32,8 @@ fn reads_provider_footers_and_confirmations(){
     for (agent,line,model,effort) in [
         ("codex","? for shortcuts · GPT-6.3-Astra persistent · 75% left","gpt-6.3-astra","persistent"),
         ("codex",r"GPT-6.2-Sol minimal · D:\repo","gpt-6.2-sol","minimal"),
+        ("codex",r"GPT-6.3 Astra max fast · D:\repo","gpt-6.3-astra","max"),
+        ("codex",r"GPT-6.2 Sol high · D:\repo","gpt-6.2-sol","high"),
         ("codex","│ model: gpt-6.3-astra max   /model to change │","gpt-6.3-astra","max"),
         ("claude","⎿ Set model to sonnet (claude-sonnet-4-6) · high effort","claude-sonnet-4-6","high"),
         ("agy","esc to cancel       Gemini 4 Carbon · medium","gemini-4-carbon-medium","medium"),

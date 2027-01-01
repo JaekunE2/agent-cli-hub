@@ -1649,7 +1649,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     if (byId && sameConversation(byId)) return byId;
     return sid && state.terms.find(x => x.exited === null && !x.linkedTerm && x.sessionId === sid) || null;
   };
-  const ltInit = findLiveTerm();
+  const ltInit = findLiveTerm(), activeAccount = t => t?.accountId || t?.account?.id || '';
   const savedPref = prefKey ? chatLaunchPrefs.get(prefKey) : null;
   const recentModel = () => {
     const r = sid && !activeConsolePid && (recentSession(sid) || state.sel.archivedRecord);
@@ -1675,10 +1675,10 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     </div>
     <div class="chat-me-bar" data-chat-me hidden>
       <span data-chat-saved></span>
-      <label class="chat-me-field chat-me-account"><span>계정 · CLI</span><select data-chat-acc title="사용할 계정 · CLI 선택" aria-label="계정 및 CLI">
+      <div class="row chat-me-account" style="flex:1 1 14rem;min-width:0;align-items:end;flex-wrap:nowrap"><label class="chat-me-field" style="flex:1"><span>계정 · CLI</span><select data-chat-acc title="사용할 계정 · CLI 선택" aria-label="계정 및 CLI">
         ${verifyAccount ? `<option value="" data-agent="${esc(initAgent)}" selected disabled>저장 계정 확인 중…</option>` : ''}
-        <option value="__cli__:${esc(initAgent)}" data-agent="${esc(initAgent)}">${esc(providerName(initAgent))} (기본)</option>
-      </select></label>
+        <option value="${esc(activeAccount(ltInit) || '__cli__:'+initAgent)}" data-agent="${esc(initAgent)}">${esc(providerName(initAgent))} (${ltInit ? '현재' : '기본'})</option>
+      </select></label>${typeof openAccounts==='function' && typeof usageReadOnly==='function' && !usageReadOnly() ? '<button type="button" class="btn-sm" data-chat-add-account>계정 추가</button>' : ''}</div>
       <label class="chat-me-field" data-local-choice hidden><span>서버</span><select data-chat-local-server aria-label="로컬 LLM 서버"></select></label>
       <label class="chat-me-field chat-me-model" data-local-choice hidden><span>모델</span><select data-chat-local-model aria-label="모델"></select></label>
       <label class="chat-me-field" data-local-choice hidden><span>추론 성능</span><select data-chat-local-effort aria-label="추론 성능"></select></label>
@@ -2016,8 +2016,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     settingsBtn.setAttribute('aria-expanded', 'true');
     accSel.focus({preventScroll:true});
   };
-
-  const activeAccount = t => t?.accountId || t?.account?.id || '';
   let baselineAccId = activeAccount(ltInit) || `__cli__:${initAgent}`;
   const accountChanged = (cfg,t) => cfg.agent !== (t.agent || baseAgent) || cfg.account !== (activeAccount(t) || baselineAccId);
   let meCtl = null, userEditedSettings = false, lastSyncedTermSig = '';
@@ -2185,7 +2183,6 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
     slash?.syncCommand(true);
   };
-
   const loadCandidates = async () => {
     candidateFailed = false;
     accountNotice?.remove();
@@ -2284,7 +2281,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     }
   };
   candidateTask = loadCandidates();
-
+  $('[data-chat-add-account]',barHost)?.addEventListener('click',()=>openAccounts(()=>{if(barHost.isConnected) candidateTask=loadCandidates();},getSelectedAgent()));
   // A delayed lookup can only release the original action for this exact draft and account.
   const pendingAccount = () => needsAccount() && (candidateTask || candidateFailed);
   const awaitAccount = async (sending = false) => {
@@ -2838,6 +2835,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (!alreadySent) term = resumeTarget(term, current.sessionId);
       if (!term.startedAt) term = { ...term, startedAt: current.startedAt };
       const { lines, ...live } = current;
+      if (!alreadySent) for (const key of ['model','effort','serviceTier']) if (term[key] != null) live[key] = term[key];
       state.terms = [{ ...term, ...live }, ...state.terms.filter(row => String(row.id) !== openedId)];
     }
     activeTermId = openedId;
@@ -2976,7 +2974,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
     };
     const lt = findLiveTerm();
     const lastTerm = state.terms.find(t => String(t.id) === activeTermId);
-    const resume = sid || resolveTermSessionId(lastTerm);
+    const resume = sid || resolveTermSessionId(lt || lastTerm);
     const recent = resume && recentSession(resume);
     const isIdeOnly = !!recent?.ideOnly;
     if (!lt && cfg.agent === 'agy') await ensureAgyWorkspace(recent).catch(e=>{ throw Object.assign(e,{delivery:'not-sent'}); });
@@ -3029,7 +3027,7 @@ function mountChatComposer({ barHost, chatHost = null, sid = null, termId = null
       if (res.term) {
         if (barHost.isConnected && openTerm) {
           window.ACH_DOCK?.saveDockOpen('term', ['term', 'chat']);
-          openResumedTerm(res.term, { kind: cfg.agent, resume: res.crossPlatform ? undefined : sid }, openTerm ? 'split' : undefined);
+          openResumedTerm(res.term, { kind: cfg.agent, resume: res.crossPlatform ? undefined : resume }, openTerm ? 'split' : undefined);
         } else {
           syncConn();
           candidateTask = loadCandidates();

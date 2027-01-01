@@ -2,6 +2,7 @@ use crate::{gateway::Host,state::{Term,now}};
 use portable_pty::{ChildKiller,CommandBuilder,MasterPty,PtySize,native_pty_system};
 use std::sync::{Arc,Mutex,mpsc::SyncSender};
 use serde_json::{Value,json};
+mod codex;
 
 pub type Master=Arc<Mutex<Option<Box<dyn MasterPty+Send>>>>;
 pub struct Process{
@@ -34,6 +35,7 @@ pub fn open(host:Host,id:String,generation:u64,b:&Value)->Option<Term>{
     let pair=native_pty_system().openpty(size).ok()?;
     let read=pair.master.try_clone_reader().ok()?;
     let write=pair.master.take_writer().ok()?;
+    let write=if b["meta"]["agent"]=="codex"{Box::new(codex::Input(write))}else{write};
     let child=pair.slave.spawn_command(cmd).ok()?;
     drop(pair.slave);
     let pid=child.process_id().unwrap_or_default();

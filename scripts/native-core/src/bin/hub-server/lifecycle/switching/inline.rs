@@ -18,7 +18,11 @@ pub(super) async fn apply(h:&Hub,t:&V,spec:&V)->Result<(V,bool)>{
         }
         if now["lastOutputAt"]==t["lastOutputAt"]{continue}
         if now["modelObserved"]!=true{
-            let Some(seen)=h.host.confirm_model(&h.auth.token,&now).await else{continue};
+            let Some((seen,pending))=h.host.confirm_model(&h.auth.token,&now,&cmd).await else{continue};
+            if pending{
+                if ms==850{return Err(skip("터미널에 /model 명령이 남아 있습니다. 명령을 확인한 뒤 Enter를 눌러 적용하세요."))}
+                continue
+            }
             if !seen["model"].is_string(){continue}
             for k in ["model","effort"]{now[k]=seen[k].clone()}
         }

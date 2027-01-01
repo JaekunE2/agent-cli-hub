@@ -1459,7 +1459,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     <div class="nt-choices"><div class="nt-sec">
       <div class="row" style="justify-content:space-between;align-items:center">
         <div class="drw-lbl">AI CLI 에이전트</div>
-        <button type="button" class="ghost btn-sm" id="nManageAcc" ${usageReadOnly()?'hidden':''} style="min-height:22px;height:22px;padding:0 6px;font-size:11px">계정 관리 →</button>
+        <button type="button" class="ghost btn-sm" id="nManageAcc" ${usageReadOnly()?'hidden':''} style="min-height:22px;height:22px;padding:0 6px;font-size:11px">계정 추가</button>
       </div>
       <div class="nt-grid">
         ${agTile('claude', 'claude', 'Claude Code', claudeCnt ? `Anthropic CLI · 계정 ${claudeCnt}` : 'Anthropic CLI 에이전트', '', enabledAgent.claude)}
@@ -1810,7 +1810,7 @@ function openNewTermDrawer(projectCwd = '', onCreated = null, initialKind = null
     }
     accountKind = '';
     syncKindUI();
-  }));
+  }, kindOf() || 'codex'));
   $('#nAdmin', d)?.addEventListener('change', syncKindUI);
   $('#nStructured', d)?.addEventListener('change', syncKindUI);
   remoteHostSel?.addEventListener('change', () => {
